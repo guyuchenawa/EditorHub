@@ -1826,6 +1826,33 @@ pub fn decode_wav_file(path: &str, max_frames: usize) -> Result<(Vec<f32>, u32),
     Ok((pcm, sample_rate))
 }
 
+/// Exports interleaved float32 PCM (1 or 2 channels) to a standard 16-bit RIFF WAV file via C++20.
+pub fn export_wav_file(
+    path: &str,
+    interleaved_pcm: &[f32],
+    sample_rate: u32,
+    channels: u32,
+) -> Result<(), EngineError> {
+    if channels == 0 || channels > 2 || interleaved_pcm.is_empty() {
+        return Err(EngineError::InvalidArg);
+    }
+    let ch = channels as usize;
+    if interleaved_pcm.len() % ch != 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let frame_count = interleaved_pcm.len() / ch;
+    let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+    check_status(unsafe {
+        sys::nle_audio_export_wav_file(
+            c_path.as_ptr(),
+            interleaved_pcm.as_ptr(),
+            frame_count,
+            sample_rate,
+            channels,
+        )
+    })
+}
+
 /// Applies primary Lift/Gamma/Gain, BT.709 saturation, temperature, and opacity in-place via C++20.
 pub fn apply_color_grade_rgba8(
     grade: &nle_core::ColorGradeParams,
@@ -2257,5 +2284,16 @@ LUT_3D_SIZE 2
         let overlay = [240u8, 20, 20, 255];
         composite_overlay_rgba8(&mut frame, 2, 1, &overlay, 1, 1, 0.85).expect("overlay ffi");
         assert!(frame[0] > 200);
+
+        // S05: Export + decode WAV round-trip via C++20 FFI
+        let wav_path = std::env::temp_dir().join("nle_ffi_s05_roundtrip.wav");
+        let wav_s = wav_path.to_string_lossy().to_string();
+        let src_pcm = vec![0.5f32, -0.5, 0.25, -0.25, 0.75, -0.75, 0.0, 0.0];
+        export_wav_file(&wav_s, &src_pcm, 48_000, 2).expect("export wav ffi");
+        let (dec_pcm, dec_sr) = decode_wav_file(&wav_s, 32).expect("decode wav ffi");
+        assert_eq!(dec_sr, 48_000);
+        assert_eq!(dec_pcm.len(), 8);
+        assert!((dec_pcm[0] - 0.5).abs() < 0.01 && (dec_pcm[1] + 0.5).abs() < 0.01);
+        let _ = std::fs::remove_file(&wav_path);
     }
 }

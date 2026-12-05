@@ -1458,6 +1458,23 @@ NleStatus nle_audio_decode_wav_file(
     });
 }
 
+NleStatus nle_audio_export_wav_file(
+    const char* output_wav_path_utf8,
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels
+) {
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::export_wav_file_f32(
+            output_wav_path_utf8,
+            interleaved_pcm,
+            frame_count,
+            sample_rate,
+            channels);
+    });
+}
+
 NleStatus nle_apply_color_grade_rgba8(
     const NleColorGradeParams* params,
     uint8_t* rgba,

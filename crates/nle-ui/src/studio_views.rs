@@ -178,6 +178,15 @@ impl AudioWorkspaceState {
                         let _ = cmd_tx.send(UiCommand::ResetAudioSpectralBuffer);
                     }
                 });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, Some(Icon::Import), "Import WAV", true).clicked() {
+                        let _ = cmd_tx.send(UiCommand::ImportAudioWav { path: None });
+                    }
+                    if secondary_button(ui, Some(Icon::Export), "Export WAV", true).clicked() {
+                        let _ = cmd_tx.send(UiCommand::ExportAudioWav { path: None });
+                    }
+                });
             });
 
         // Bottom Panel: Embedded Piano Roll for seamless Audio + MIDI work

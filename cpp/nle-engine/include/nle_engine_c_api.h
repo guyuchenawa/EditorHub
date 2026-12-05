@@ -927,6 +927,18 @@ NleStatus nle_audio_decode_wav_file(
     uint32_t* out_sample_rate
 );
 
+/**
+ * Exports interleaved float32 PCM (1 or 2 channels) to a standard RIFF WAVE (.wav)
+ * 16-bit signed PCM file. Pure C++20.
+ */
+NleStatus nle_audio_export_wav_file(
+    const char* output_wav_path_utf8,
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels
+);
+
 /* ==================== Primary Color Grade & Scaled RGBA8 Compositor ==================== */
 
 /** Applies Lift/Gamma/Gain, BT.709 saturation, temperature, and opacity in-place on RGBA8. */

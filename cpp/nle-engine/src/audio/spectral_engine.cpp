@@ -697,4 +697,79 @@ NleStatus decode_wav_file_stereo_f32(
     return NLE_OK;
 }
 
+NleStatus export_wav_file_f32(
+    const char* output_wav_path_utf8,
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels
+) {
+    if (!output_wav_path_utf8 || output_wav_path_utf8[0] == '\0' || !interleaved_pcm ||
+        frame_count == 0 || sample_rate < 8000 || (channels != 1 && channels != 2)) {
+        return NLE_ERR_INVALID_ARG;
+    }
+
+    const uint64_t total_samples = static_cast<uint64_t>(frame_count) * static_cast<uint64_t>(channels);
+    const uint64_t data_bytes64 = total_samples * 2ull;
+    if (data_bytes64 > 0x7FFFFF00ull) {
+        return NLE_ERR_INVALID_ARG;
+    }
+
+    const uint32_t data_bytes = static_cast<uint32_t>(data_bytes64);
+    const uint32_t riff_size = 36u + data_bytes;
+    const uint32_t fmt_size = 16u;
+    const uint16_t pcm_tag = 1u;
+    const uint16_t num_ch = static_cast<uint16_t>(channels);
+    const uint16_t bits_per_sample = 16u;
+    const uint16_t block_align = static_cast<uint16_t>(num_ch * 2u);
+    const uint32_t byte_rate = sample_rate * static_cast<uint32_t>(block_align);
+
+    auto wr16 = [](std::ofstream& out, uint16_t v) {
+        const uint8_t b[2] = {
+            static_cast<uint8_t>(v & 0xFFu),
+            static_cast<uint8_t>((v >> 8) & 0xFFu),
+        };
+        out.write(reinterpret_cast<const char*>(b), 2);
+    };
+    auto wr32 = [](std::ofstream& out, uint32_t v) {
+        const uint8_t b[4] = {
+            static_cast<uint8_t>(v & 0xFFu),
+            static_cast<uint8_t>((v >> 8) & 0xFFu),
+            static_cast<uint8_t>((v >> 16) & 0xFFu),
+            static_cast<uint8_t>((v >> 24) & 0xFFu),
+        };
+        out.write(reinterpret_cast<const char*>(b), 4);
+    };
+
+    std::ofstream out(output_wav_path_utf8, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+        return NLE_ERR_IO;
+    }
+
+    out.write("RIFF", 4);
+    wr32(out, riff_size);
+    out.write("WAVE", 4);
+    out.write("fmt ", 4);
+    wr32(out, fmt_size);
+    wr16(out, pcm_tag);
+    wr16(out, num_ch);
+    wr32(out, sample_rate);
+    wr32(out, byte_rate);
+    wr16(out, block_align);
+    wr16(out, bits_per_sample);
+    out.write("data", 4);
+    wr32(out, data_bytes);
+
+    std::vector<int16_t> pcm16;
+    pcm16.resize(static_cast<size_t>(total_samples));
+    for (size_t i = 0; i < static_cast<size_t>(total_samples); ++i) {
+        const float clamped = std::clamp(interleaved_pcm[i], -1.0f, 1.0f);
+        const float scaled = std::round(clamped * 32767.0f);
+        pcm16[i] = static_cast<int16_t>(std::clamp(scaled, -32768.0f, 32767.0f));
+    }
+    out.write(reinterpret_cast<const char*>(pcm16.data()), static_cast<std::streamsize>(data_bytes));
+    out.flush();
+    return out.good() ? NLE_OK : NLE_ERR_IO;
+}
+
 } // namespace nle::audio

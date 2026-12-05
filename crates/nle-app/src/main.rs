@@ -13,26 +13,26 @@ use eframe::egui;
 use nle_core::{
     route_file_extension, ticks_from_seconds, AddClipCommand, AddMidiNoteCommand, AddTrackCommand,
     AddVst3SlotCommand, AiGenerationMetadata, AiGenerationMode, BlendMode, Clip, ClipId, ClipKind,
-    ColorGradeParams, CoreError, DeleteClipCommand, DeleteMidiNoteCommand, EditCommand,
-    FileDropRoute, FrameRate, ImportMidiFileCommand, InterpolationMode, Keyframe,
-    MarkPlaceholderFailedCommand, MidiClipData, MoveClipCommand, MoveResizeMidiNoteCommand,
-    Project, ProxyMediaState, ProxyResolution, QuantizeMidiClipCommand, RecentProjectEntry,
-    RecentProjectsList, ReplaceSubtitlesCommand, RippleTrimCommand, RollEditCommand,
-    SetBezierMaskCommand, SetHslSecondaryCommand, SetProxyMediaCommand, SetSmartMatteCommand,
-    SetTrackAudioMixerCommand, SlideEditCommand, SlipEditCommand, SplitClipCommand,
-    SwapPlaceholderToMediaCommand, TimeTicks, TrackKind, UndoStack, Vst3PluginSlot, WorkspaceMode,
-    TICKS_PER_SECOND,
+    ColorGradeParams, CoreError, DeleteClipCommand, DeleteMidiCcEventCommand,
+    DeleteMidiNoteCommand, EditCommand, FileDropRoute, FrameRate, ImportMidiFileCommand,
+    InterpolationMode, Keyframe, MarkPlaceholderFailedCommand, MidiCcEvent, MidiClipData,
+    MoveClipCommand, MoveResizeMidiNoteCommand, Project, ProxyMediaState, ProxyResolution,
+    QuantizeMidiClipCommand, RecentProjectEntry, RecentProjectsList, ReplaceSubtitlesCommand,
+    RippleTrimCommand, RollEditCommand, SetBezierMaskCommand, SetHslSecondaryCommand,
+    SetProxyMediaCommand, SetSmartMatteCommand, SetTrackAudioMixerCommand, SlideEditCommand,
+    SlipEditCommand, SplitClipCommand, SwapPlaceholderToMediaCommand, TimeTicks, TrackKind,
+    UndoStack, UpsertMidiCcEventCommand, Vst3PluginSlot, WorkspaceMode, TICKS_PER_SECOND,
 };
 use nle_engine_ffi::{
     apply_color_grade_rgba8, apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print,
     composite_overlay_rgba8, compute_peaks, decode_wav_file, encode_rgba8_to_base64_png,
-    has_onnxruntime, has_pocketfft, has_tinysoundfont, has_whisper, measure_loudness,
-    midi_export_smf_file, midi_import_smf_file, midi_list_input_devices, rasterize_bezier_mask,
-    render_spectrogram_rgba8, smart_matte_rgba8, spectral_attenuate_region, spectral_denoise,
-    track_patch_rgba8, transcribe_pcm_subtitles, vst3_scan_directory, AudioEngine, BrushStroke,
-    DspChainParams, EngineConfig, EngineError, LoudnessMetrics, Lut3D, MediaExportConfig,
-    MidiDeviceInfo, MidiSynthMode, NleEngine, PolySynthParams, RasterBlendMode, RasterDocument,
-    SpectralRegion, Vst3Plugin, Vst3PluginDescriptor,
+    export_wav_file, has_onnxruntime, has_pocketfft, has_tinysoundfont, has_whisper,
+    measure_loudness, midi_export_smf_file, midi_import_smf_file, midi_list_input_devices,
+    rasterize_bezier_mask, render_spectrogram_rgba8, smart_matte_rgba8, spectral_attenuate_region,
+    spectral_denoise, track_patch_rgba8, transcribe_pcm_subtitles, vst3_scan_directory,
+    AudioEngine, BrushStroke, DspChainParams, EngineConfig, EngineError, LoudnessMetrics, Lut3D,
+    MediaExportConfig, MidiDeviceInfo, MidiSynthMode, NleEngine, PolySynthParams, RasterBlendMode,
+    RasterDocument, SpectralRegion, Vst3Plugin, Vst3PluginDescriptor,
 };
 use nle_plugin::{
     load_manifests_from_dir, load_script_effects_from_dir, AiJobEvent, AiJobRequest, AiJobRunner,
@@ -1126,6 +1126,37 @@ impl AppController {
                         self.status_banner = format!("Delete note failed: {e}");
                     }
                 }
+                UiCommand::UpsertMidiCcEvent {
+                    clip_id,
+                    controller,
+                    tick,
+                    value,
+                } => {
+                    let ev = MidiCcEvent {
+                        tick,
+                        controller,
+                        value,
+                        channel: 0,
+                    };
+                    let cmd = UpsertMidiCcEventCommand::new(clip_id, ev);
+                    if let Err(e) = self.history.execute(&mut self.project, Box::new(cmd)) {
+                        self.status_banner = format!("Edit MIDI CC failed: {e}");
+                    } else {
+                        self.status_banner = format!("Set CC{controller} = {value} @ tick {tick}");
+                    }
+                }
+                UiCommand::DeleteMidiCcEvent {
+                    clip_id,
+                    controller,
+                    tick,
+                } => {
+                    let cmd = DeleteMidiCcEventCommand::new(clip_id, controller, tick);
+                    if let Err(e) = self.history.execute(&mut self.project, Box::new(cmd)) {
+                        self.status_banner = format!("Delete MIDI CC failed: {e}");
+                    } else {
+                        self.status_banner = format!("Deleted CC{controller} near tick {tick}");
+                    }
+                }
                 UiCommand::QuantizeMidiClip {
                     clip_id,
                     grid,
@@ -1275,6 +1306,49 @@ impl AppController {
                     self.spectral_pcm = self.spectral_orig_pcm.clone();
                     self.refresh_spectral_views();
                     self.status_banner = "Reset spectral audio buffer".to_string();
+                }
+                UiCommand::ImportAudioWav { path } => {
+                    let target = path.map(PathBuf::from).or_else(|| {
+                        let dir = self.project_dir.join("generated_media");
+                        let preferred = dir.join("audio_repaired.wav");
+                        if preferred.exists() {
+                            return Some(preferred);
+                        }
+                        std::fs::read_dir(&dir).ok().and_then(|rd| {
+                            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                                .find(|p| p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("wav")).unwrap_or(false))
+                        })
+                    });
+                    if let Some(wav_path) = target {
+                        match decode_wav_file(&wav_path.to_string_lossy(), 48_000 * 30) {
+                            Ok((pcm, sr)) if !pcm.is_empty() => {
+                                self.spectral_orig_pcm = pcm.clone();
+                                self.spectral_pcm = pcm;
+                                self.refresh_spectral_views();
+                                self.status_banner = format!(
+                                    "Imported WAV {} ({sr} Hz)",
+                                    wav_path.display()
+                                );
+                            }
+                            Ok(_) => self.status_banner = "WAV file contained zero frames".to_string(),
+                            Err(e) => self.status_banner = format!("WAV import failed: {e}"),
+                        }
+                    } else {
+                        self.status_banner = "Drop a .wav file onto the window or export one first".to_string();
+                    }
+                }
+                UiCommand::ExportAudioWav { path } => {
+                    let out_path = path.map(PathBuf::from).unwrap_or_else(|| {
+                        let out_dir = self.project_dir.join("generated_media");
+                        let _ = std::fs::create_dir_all(&out_dir);
+                        out_dir.join("audio_repaired.wav")
+                    });
+                    match export_wav_file(&out_path.to_string_lossy(), &self.spectral_pcm, 48_000, 2) {
+                        Ok(()) => {
+                            self.status_banner = format!("Exported WAV to {}", out_path.display());
+                        }
+                        Err(e) => self.status_banner = format!("WAV export failed: {e}"),
+                    }
                 }
                 UiCommand::PhotoAddLayer { name } => {
                     if let Err(e) = self.raster_doc.add_layer(&name) {
@@ -3663,6 +3737,75 @@ mod tests {
         let exported_mkv = dir.join("generated_media").join("editorhub_export.mkv");
         assert!(exported_mkv.exists());
         assert!(std::fs::metadata(&exported_mkv).unwrap().len() > 256);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s05_audio_wav_export_import_and_midi_cc_commands() {
+        let dir = std::env::temp_dir().join(format!("nle_s05_{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut ctrl = AppController::new(dir.clone()).expect("init app");
+        ctrl.cmd_tx
+            .send(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Audio,
+                preset: None,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+
+        let out_wav = dir.join("repaired_s05.wav");
+        ctrl.cmd_tx
+            .send(UiCommand::ExportAudioWav {
+                path: Some(out_wav.to_string_lossy().to_string()),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(out_wav.exists() && std::fs::metadata(&out_wav).unwrap().len() > 44);
+
+        ctrl.cmd_tx
+            .send(UiCommand::ImportAudioWav {
+                path: Some(out_wav.to_string_lossy().to_string()),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.spectrogram_frame.is_some());
+
+        let midi_clip_id = ctrl
+            .project
+            .active_sequence()
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Midi)
+            .unwrap()
+            .clips[0]
+            .id;
+        ctrl.cmd_tx
+            .send(UiCommand::UpsertMidiCcEvent {
+                clip_id: midi_clip_id,
+                controller: 1,
+                tick: 480,
+                value: 100,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let ClipKind::Midi(ref midi) = ctrl.project.active_sequence().clip(midi_clip_id).unwrap().kind else {
+            panic!("expected midi");
+        };
+        assert!(midi.cc_events.iter().any(|e| e.controller == 1 && e.value == 100));
+
+        ctrl.cmd_tx
+            .send(UiCommand::DeleteMidiCcEvent {
+                clip_id: midi_clip_id,
+                controller: 1,
+                tick: 480,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let ClipKind::Midi(ref midi) = ctrl.project.active_sequence().clip(midi_clip_id).unwrap().kind else {
+            panic!("expected midi");
+        };
+        assert!(!midi.cc_events.iter().any(|e| e.controller == 1 && e.tick == 480));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

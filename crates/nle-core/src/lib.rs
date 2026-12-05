@@ -17,10 +17,10 @@ pub use commands::{
     SplitClipCommand, SwapPlaceholderToMediaCommand, UndoStack,
 };
 pub use midi::{
-    AddMidiNoteCommand, AddTrackCommand, DeleteMidiNoteCommand, ImportMidiFileCommand,
-    MidiCcEvent, MidiClipData, MidiInstrumentSource, MidiNote, MidiNoteId, MidiPitchBendEvent,
-    MidiQuantizeGrid, MoveResizeMidiNoteCommand, QuantizeMidiClipCommand, TempoChange, TempoMap,
-    MIDI_PPQ,
+    AddMidiNoteCommand, AddTrackCommand, DeleteMidiCcEventCommand, DeleteMidiNoteCommand,
+    ImportMidiFileCommand, MidiCcEvent, MidiClipData, MidiInstrumentSource, MidiNote, MidiNoteId,
+    MidiPitchBendEvent, MidiQuantizeGrid, MoveResizeMidiNoteCommand, QuantizeMidiClipCommand,
+    TempoChange, TempoMap, UpsertMidiCcEventCommand, MIDI_PPQ,
 };
 pub use model::{
     route_file_extension, AdjustmentClipData, AiGenerationMetadata, AiGenerationMode,
@@ -947,5 +947,50 @@ mod tests {
         assert_eq!(loaded, list);
         loaded.remove_path("C:/proj/a.proj");
         assert_eq!(loaded.entries.len(), 1);
+    }
+
+    #[test]
+    fn s05_midi_cc_upsert_delete_undo_redo() {
+        let mut project = Project::new("CC Test");
+        let mut undo = UndoStack::new(64);
+        let track_id = project.active_sequence().tracks.iter().find(|t| t.kind == TrackKind::Midi).unwrap().id;
+        let clip = Clip::new_midi("Synth", 0, TICKS_PER_SECOND * 4, MidiClipData::default());
+        let clip_id = clip.id;
+        undo.execute(&mut project, Box::new(AddClipCommand::new(track_id, clip))).unwrap();
+
+        undo.execute(
+            &mut project,
+            Box::new(UpsertMidiCcEventCommand::new(
+                clip_id,
+                MidiCcEvent { tick: 480, controller: 1, value: 96, channel: 0 },
+            )),
+        )
+        .unwrap();
+        undo.execute(
+            &mut project,
+            Box::new(UpsertMidiCcEventCommand::new(
+                clip_id,
+                MidiCcEvent { tick: 500, controller: 1, value: 112, channel: 0 },
+            )),
+        )
+        .unwrap();
+        let ClipKind::Midi(ref midi) = project.active_sequence().clip(clip_id).unwrap().kind else {
+            panic!("expected midi");
+        };
+        assert_eq!(midi.cc_events.len(), 1);
+        assert_eq!(midi.cc_events[0].value, 112);
+
+        undo.execute(&mut project, Box::new(DeleteMidiCcEventCommand::new(clip_id, 1, 510))).unwrap();
+        let ClipKind::Midi(ref midi) = project.active_sequence().clip(clip_id).unwrap().kind else {
+            panic!("expected midi");
+        };
+        assert!(midi.cc_events.is_empty());
+
+        undo.undo(&mut project).unwrap();
+        let ClipKind::Midi(ref midi) = project.active_sequence().clip(clip_id).unwrap().kind else {
+            panic!("expected midi");
+        };
+        assert_eq!(midi.cc_events.len(), 1);
+        assert_eq!(midi.cc_events[0].value, 112);
     }
 }

@@ -918,6 +918,13 @@ extern "C" {
         out_frames_read: *mut usize,
         out_sample_rate: *mut u32,
     ) -> NleStatus;
+    pub fn nle_audio_export_wav_file(
+        output_wav_path_utf8: *const c_char,
+        interleaved_pcm: *const f32,
+        frame_count: usize,
+        sample_rate: u32,
+        channels: u32,
+    ) -> NleStatus;
     pub fn nle_apply_color_grade_rgba8(
         params: *const NleColorGradeParams,
         rgba: *mut u8,

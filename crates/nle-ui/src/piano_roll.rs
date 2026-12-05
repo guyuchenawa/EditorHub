@@ -24,10 +24,41 @@ use crate::widgets::{panel_section_header, secondary_button};
 const PITCH_MIN: u8 = 48; // C3
 const PITCH_MAX: u8 = 84; // C6 (37 rows)
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PianoRollLane {
+    Velocity,
+    Cc(u8),
+}
+
+impl PianoRollLane {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Velocity => "VEL",
+            Self::Cc(1) => "CC1 Mod",
+            Self::Cc(7) => "CC7 Vol",
+            Self::Cc(10) => "CC10 Pan",
+            Self::Cc(64) => "CC64 Sus",
+            Self::Cc(_) => "CC",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Velocity => "VEL",
+            Self::Cc(1) => "CC1",
+            Self::Cc(7) => "CC7",
+            Self::Cc(10) => "CC10",
+            Self::Cc(64) => "CC64",
+            Self::Cc(_) => "CC",
+        }
+    }
+}
+
 pub struct PianoRollState {
     pub active_clip: Option<ClipId>,
     pub selected_note: Option<MidiNoteId>,
     pub quantize_grid: MidiQuantizeGrid,
+    pub active_lane: PianoRollLane,
     pub pixels_per_beat: f32,
     pub auditioning_pitch: Option<u8>,
     pub sf2_path_draft: String,
@@ -47,6 +78,7 @@ impl Default for PianoRollState {
             active_clip: None,
             selected_note: None,
             quantize_grid: MidiQuantizeGrid::Sixteenth,
+            active_lane: PianoRollLane::Velocity,
             pixels_per_beat: 76.0,
             auditioning_pitch: None,
             sf2_path_draft: String::new(),
@@ -155,6 +187,20 @@ impl PianoRollState {
                 });
 
             if let Some(cid) = self.active_clip {
+                egui::ComboBox::from_id_salt("pr_bottom_lane")
+                    .selected_text(RichText::new(self.active_lane.label()).monospace())
+                    .width(86.0)
+                    .show_ui(ui, |ui| {
+                        for lane in [
+                            PianoRollLane::Velocity,
+                            PianoRollLane::Cc(1),
+                            PianoRollLane::Cc(7),
+                            PianoRollLane::Cc(10),
+                            PianoRollLane::Cc(64),
+                        ] {
+                            ui.selectable_value(&mut self.active_lane, lane, lane.label());
+                        }
+                    });
                 if secondary_button(ui, None, "Quantize", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::QuantizeMidiClip {
                         clip_id: cid,
@@ -432,22 +478,51 @@ impl PianoRollState {
                         egui::StrokeKind::Inside,
                     );
 
-                    // Velocity bar in bottom velocity lane
+                    // Velocity bar in bottom lane (when Velocity lane active)
                     let v_norm = (note.velocity as f32 / 127.0).clamp(0.05, 1.0);
                     let bar_h = v_norm * (vel_h - 6.0);
                     let vrect = Rect::from_min_max(
                         Pos2::new(x0, vel_rect.bottom() - bar_h),
                         Pos2::new(x0 + 7.0, vel_rect.bottom() - 1.0),
                     );
-                    painter.rect_filled(vrect, CornerRadius::same(1), fill);
+                    if self.active_lane == PianoRollLane::Velocity {
+                        painter.rect_filled(vrect, CornerRadius::same(1), fill);
+                    }
                     hit_rects.push((note.clone(), nrect, vrect));
                 }
 
-                // Velocity lane label
+                // Draw CC automation points/bars when a CC lane is active
+                if let PianoRollLane::Cc(cc_num) = self.active_lane {
+                    let mut cc_pts: Vec<Pos2> = Vec::new();
+                    for ev in &midi_data.cc_events {
+                        if ev.controller != cc_num {
+                            continue;
+                        }
+                        let cx = notes_rect.left()
+                            + (ev.tick as f32 / MIDI_PPQ as f32) * self.pixels_per_beat;
+                        let norm = (ev.value as f32 / 127.0).clamp(0.0, 1.0);
+                        let cy = vel_rect.bottom() - 3.0 - norm * (vel_h - 6.0);
+                        let stem = Rect::from_min_max(
+                            Pos2::new(cx - 2.0, cy),
+                            Pos2::new(cx + 2.0, vel_rect.bottom() - 1.0),
+                        );
+                        painter.rect_filled(stem, CornerRadius::same(1), FluentPalette::ACCENT_FILL);
+                        painter.circle_filled(Pos2::new(cx, cy), 3.0, FluentPalette::ACCENT_LIGHT);
+                        cc_pts.push(Pos2::new(cx, cy));
+                    }
+                    for pair in cc_pts.windows(2) {
+                        painter.line_segment(
+                            [pair[0], pair[1]],
+                            Stroke::new(1.25_f32, FluentPalette::ACCENT_LIGHT),
+                        );
+                    }
+                }
+
+                // Bottom lane label
                 painter.text(
                     Pos2::new(full_rect.left() + 6.0, vel_rect.center().y),
                     egui::Align2::LEFT_CENTER,
-                    "VEL",
+                    self.active_lane.short_label(),
                     FontId::monospace(9.5),
                     FluentPalette::TEXT_MUTED,
                 );
@@ -496,28 +571,60 @@ impl PianoRollState {
                         }
                     }
 
-                    // 3. Velocity bar drag/click editing
-                    if vel_rect.contains(pos) && (response.clicked() || response.dragged()) {
-                        if let Some((note, _, _)) = hit_rects.iter().min_by(|(_, _, ra), (_, _, rb)| {
-                            (ra.center().x - pos.x)
-                                .abs()
-                                .partial_cmp(&(rb.center().x - pos.x).abs())
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        }) {
-                            let dist = (note.start_tick as f32 / MIDI_PPQ as f32) * self.pixels_per_beat
-                                + notes_rect.left()
-                                - pos.x;
-                            if dist.abs() <= 20.0 {
-                                let ratio = ((vel_rect.bottom() - pos.y) / (vel_h - 4.0)).clamp(0.05, 1.0);
-                                let new_vel = (ratio * 127.0).round().clamp(1.0, 127.0) as u8;
-                                if new_vel != note.velocity {
-                                    let _ = cmd_tx.send(UiCommand::MoveResizeMidiNote {
+                    // 3. Bottom lane editing (Velocity bars or MIDI CC automation)
+                    if vel_rect.contains(pos) {
+                        match self.active_lane {
+                            PianoRollLane::Velocity => {
+                                if response.clicked() || response.dragged() {
+                                    if let Some((note, _, _)) = hit_rects.iter().min_by(|(_, _, ra), (_, _, rb)| {
+                                        (ra.center().x - pos.x)
+                                            .abs()
+                                            .partial_cmp(&(rb.center().x - pos.x).abs())
+                                            .unwrap_or(std::cmp::Ordering::Equal)
+                                    }) {
+                                        let dist = (note.start_tick as f32 / MIDI_PPQ as f32)
+                                            * self.pixels_per_beat
+                                            + notes_rect.left()
+                                            - pos.x;
+                                        if dist.abs() <= 20.0 {
+                                            let ratio = ((vel_rect.bottom() - pos.y) / (vel_h - 4.0))
+                                                .clamp(0.05, 1.0);
+                                            let new_vel =
+                                                (ratio * 127.0).round().clamp(1.0, 127.0) as u8;
+                                            if new_vel != note.velocity {
+                                                let _ = cmd_tx.send(UiCommand::MoveResizeMidiNote {
+                                                    clip_id,
+                                                    note_id: note.id,
+                                                    start_tick: note.start_tick,
+                                                    duration_tick: note.duration_tick,
+                                                    pitch: note.pitch,
+                                                    velocity: new_vel,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            PianoRollLane::Cc(cc_num) => {
+                                let raw_beats = ((pos.x - notes_rect.left()) / self.pixels_per_beat).max(0.0);
+                                let raw_tick = (raw_beats * MIDI_PPQ as f32).round() as i64;
+                                let snapped_tick =
+                                    ((raw_tick + grid_step_ticks / 2) / grid_step_ticks) * grid_step_ticks;
+                                if response.secondary_clicked() {
+                                    let _ = cmd_tx.send(UiCommand::DeleteMidiCcEvent {
                                         clip_id,
-                                        note_id: note.id,
-                                        start_tick: note.start_tick,
-                                        duration_tick: note.duration_tick,
-                                        pitch: note.pitch,
-                                        velocity: new_vel,
+                                        controller: cc_num,
+                                        tick: snapped_tick,
+                                    });
+                                } else if response.clicked() || response.dragged() {
+                                    let ratio = ((vel_rect.bottom() - pos.y) / (vel_h - 4.0))
+                                        .clamp(0.0, 1.0);
+                                    let val = (ratio * 127.0).round().clamp(0.0, 127.0) as u8;
+                                    let _ = cmd_tx.send(UiCommand::UpsertMidiCcEvent {
+                                        clip_id,
+                                        controller: cc_num,
+                                        tick: snapped_tick,
+                                        value: val,
                                     });
                                 }
                             }

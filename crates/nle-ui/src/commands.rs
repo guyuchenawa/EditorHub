@@ -381,6 +381,17 @@ pub enum UiCommand {
         clip_id: ClipId,
         note_id: MidiNoteId,
     },
+    UpsertMidiCcEvent {
+        clip_id: ClipId,
+        controller: u8,
+        tick: i64,
+        value: u8,
+    },
+    DeleteMidiCcEvent {
+        clip_id: ClipId,
+        controller: u8,
+        tick: i64,
+    },
     QuantizeMidiClip {
         clip_id: ClipId,
         grid: MidiQuantizeGrid,
@@ -421,6 +432,12 @@ pub enum UiCommand {
         attenuation_db: f32,
     },
     ResetAudioSpectralBuffer,
+    ImportAudioWav {
+        path: Option<String>,
+    },
+    ExportAudioWav {
+        path: Option<String>,
+    },
     PhotoAddLayer {
         name: String,
     },

@@ -573,3 +573,133 @@ impl EditCommand for ImportMidiFileCommand {
         Ok(())
     }
 }
+
+/// Inserts or updates a MIDI CC event (snapping/replacing within `±60` ticks on the same controller & channel).
+pub struct UpsertMidiCcEventCommand {
+    clip_id: ClipId,
+    event: MidiCcEvent,
+    prev_events: Option<Vec<MidiCcEvent>>,
+}
+
+impl UpsertMidiCcEventCommand {
+    pub fn new(clip_id: ClipId, event: MidiCcEvent) -> Self {
+        Self {
+            clip_id,
+            event: MidiCcEvent {
+                tick: event.tick.max(0),
+                controller: event.controller.min(127),
+                value: event.value.min(127),
+                channel: event.channel & 0x0F,
+            },
+            prev_events: None,
+        }
+    }
+}
+
+impl EditCommand for UpsertMidiCcEventCommand {
+    fn description(&self) -> &str {
+        "Edit MIDI CC Automation"
+    }
+
+    fn execute(&mut self, project: &mut Project) -> Result<(), CoreError> {
+        let (_, clip) = project
+            .active_sequence_mut()
+            .find_clip_mut(self.clip_id)
+            .ok_or(CoreError::ClipNotFound(self.clip_id))?;
+        let ClipKind::Midi(ref mut midi) = clip.kind else {
+            return Err(CoreError::UntrimmableClip(self.clip_id));
+        };
+        self.prev_events = Some(midi.cc_events.clone());
+        if let Some(existing) = midi.cc_events.iter_mut().find(|e| {
+            e.controller == self.event.controller
+                && e.channel == self.event.channel
+                && (e.tick - self.event.tick).abs() <= 60
+        }) {
+            existing.tick = self.event.tick;
+            existing.value = self.event.value;
+        } else {
+            midi.cc_events.push(self.event);
+        }
+        midi.cc_events.sort_by_key(|e| (e.tick, e.controller));
+        Ok(())
+    }
+
+    fn undo(&mut self, project: &mut Project) -> Result<(), CoreError> {
+        let Some(prev) = self.prev_events.clone() else {
+            return Err(CoreError::ClipNotFound(self.clip_id));
+        };
+        let (_, clip) = project
+            .active_sequence_mut()
+            .find_clip_mut(self.clip_id)
+            .ok_or(CoreError::ClipNotFound(self.clip_id))?;
+        if let ClipKind::Midi(ref mut midi) = clip.kind {
+            midi.cc_events = prev;
+        }
+        Ok(())
+    }
+}
+
+/// Removes the nearest MIDI CC event matching controller & tick within `±120` ticks.
+pub struct DeleteMidiCcEventCommand {
+    clip_id: ClipId,
+    controller: u8,
+    tick: i64,
+    prev_events: Option<Vec<MidiCcEvent>>,
+}
+
+impl DeleteMidiCcEventCommand {
+    pub fn new(clip_id: ClipId, controller: u8, tick: i64) -> Self {
+        Self {
+            clip_id,
+            controller: controller.min(127),
+            tick: tick.max(0),
+            prev_events: None,
+        }
+    }
+}
+
+impl EditCommand for DeleteMidiCcEventCommand {
+    fn description(&self) -> &str {
+        "Delete MIDI CC Automation"
+    }
+
+    fn execute(&mut self, project: &mut Project) -> Result<(), CoreError> {
+        let (_, clip) = project
+            .active_sequence_mut()
+            .find_clip_mut(self.clip_id)
+            .ok_or(CoreError::ClipNotFound(self.clip_id))?;
+        let ClipKind::Midi(ref mut midi) = clip.kind else {
+            return Err(CoreError::UntrimmableClip(self.clip_id));
+        };
+        self.prev_events = Some(midi.cc_events.clone());
+        let mut best_idx: Option<usize> = None;
+        let mut best_dist: i64 = 121;
+        for (idx, ev) in midi.cc_events.iter().enumerate() {
+            if ev.controller == self.controller {
+                let d = (ev.tick - self.tick).abs();
+                if d < best_dist {
+                    best_dist = d;
+                    best_idx = Some(idx);
+                }
+            }
+        }
+        if let Some(idx) = best_idx {
+            midi.cc_events.remove(idx);
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, project: &mut Project) -> Result<(), CoreError> {
+        let Some(prev) = self.prev_events.clone() else {
+            return Err(CoreError::ClipNotFound(self.clip_id));
+        };
+        let (_, clip) = project
+            .active_sequence_mut()
+            .find_clip_mut(self.clip_id)
+            .ok_or(CoreError::ClipNotFound(self.clip_id))?;
+        if let ClipKind::Midi(ref mut midi) = clip.kind {
+            midi.cc_events = prev;
+        }
+        Ok(())
+    }
+}

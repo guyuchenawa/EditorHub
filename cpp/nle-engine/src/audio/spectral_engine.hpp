@@ -101,4 +101,16 @@ NleStatus decode_wav_file_stereo_f32(
     uint32_t& out_sample_rate
 );
 
+/**
+ * Exports interleaved float32 PCM (1 or 2 channels) to a standard RIFF WAVE (.wav)
+ * 16-bit signed PCM file. Pure C++20, zero external dependencies.
+ */
+NleStatus export_wav_file_f32(
+    const char* output_wav_path_utf8,
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels
+);
+
 } // namespace nle::audio

@@ -888,6 +888,23 @@ void test_s01_raster_image_color_adjust_and_wav_decode() {
     NLE_EXPECT(got_frames == 128 && got_sr == 48000);
     NLE_EXPECT(decoded[0] > 0.45f && decoded[1] < -0.45f);
     std::filesystem::remove(wav_path, ec);
+
+    // 3. S05: Export stereo float32 PCM via nle_audio_export_wav_file and round-trip decode
+    const auto exp_wav_path = std::filesystem::temp_directory_path() / "nle_s05_export_test.wav";
+    std::vector<float> src_pcm(192 * 2, 0.0f);
+    for (size_t i = 0; i < 192; ++i) {
+        src_pcm[i * 2 + 0] = 0.6f;
+        src_pcm[i * 2 + 1] = -0.35f;
+    }
+    NLE_EXPECT(nle_audio_export_wav_file(exp_wav_path.string().c_str(), src_pcm.data(), 192, 48000, 2) == NLE_OK);
+    NLE_EXPECT(nle_audio_export_wav_file(nullptr, src_pcm.data(), 192, 48000, 2) == NLE_ERR_INVALID_ARG);
+    std::vector<float> rt_pcm(256 * 2, 0.0f);
+    size_t rt_frames = 0;
+    uint32_t rt_sr = 0;
+    NLE_EXPECT(nle_audio_decode_wav_file(exp_wav_path.string().c_str(), rt_pcm.data(), 256, &rt_frames, &rt_sr) == NLE_OK);
+    NLE_EXPECT(rt_frames == 192 && rt_sr == 48000);
+    NLE_EXPECT(std::fabs(rt_pcm[0] - 0.6f) < 0.01f && std::fabs(rt_pcm[1] + 0.35f) < 0.01f);
+    std::filesystem::remove(exp_wav_path, ec);
 }
 
 } // namespace
