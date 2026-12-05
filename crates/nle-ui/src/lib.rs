@@ -4,15 +4,20 @@
 //! Communicates with engine crates exclusively via non-blocking channels and immutable snapshots.
 
 pub mod commands;
+pub mod piano_roll;
+pub mod studio_views;
 pub mod theme;
 pub mod workspace;
 
 pub use commands::{
-    AiFrameSlot, AudioMeterView, ModelEntryView, ParamFieldView, ParamKindView, PluginSummaryView,
-    PreviewFrame, ScriptEffectView, TimelineTool, UiCommand, UiSnapshot, VramPoolView,
-    Vst3EntryView,
+    AiFrameSlot, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
+    ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView,
+    ScriptEffectView, TimelineTool, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
+    WorkspaceMode,
 };
-pub use theme::{apply_windows_fluent_theme, FluentPalette};
+pub use theme::{
+    apply_apple_hig_dark_theme, apply_windows_fluent_theme, AppleHigPalette, FluentPalette,
+};
 pub use workspace::{NleWorkspaceUi, RightPanelTab};
 
 pub fn crate_name() -> &'static str {
@@ -77,6 +82,57 @@ mod tests {
             }],
             active_script_effect: None,
             script_effect_mix: 0.75,
+            midi_devices: vec![MidiDeviceView {
+                device_index: 0,
+                name: "Virtual MIDI Keyboard".into(),
+            }],
+            active_midi_input_device: None,
+            tsf_enabled: true,
+            soundfont_loaded: false,
+            midi_synth_mode: 0,
+            polysynth_waveform: 1,
+            pocketfft_enabled: true,
+            spectrogram_frame: Some(PreviewFrame {
+                width: 64,
+                height: 32,
+                pts_ticks: 0,
+                rgba: std::sync::Arc::new(vec![40u8; 64 * 32 * 4]),
+            }),
+            loudness: LoudnessMetricsView {
+                momentary_lufs: -15.2,
+                short_term_lufs: -14.8,
+                integrated_lufs: -14.1,
+                true_peak_dbtp: -1.4,
+            },
+            noise_print_captured: true,
+            photo_frame: Some(PreviewFrame {
+                width: 64,
+                height: 36,
+                pts_ticks: 0,
+                rgba: std::sync::Arc::new(vec![60u8; 64 * 36 * 4]),
+            }),
+            photo_layers: vec![
+                RasterLayerView {
+                    id: 1,
+                    name: "Background".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: 0,
+                    has_mask: false,
+                    allocated_tiles: 1,
+                },
+                RasterLayerView {
+                    id: 2,
+                    name: "Paint Layer 1".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    blend_mode: 0,
+                    has_mask: false,
+                    allocated_tiles: 1,
+                },
+            ],
+            photo_allocated_tiles: 2,
+            photo_overlay_on_video: false,
         }
     }
 
@@ -375,5 +431,67 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn phase5_piano_roll_metronome_and_midi_controls_emit_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let mut project = Project::new("Phase 5 MIDI UI");
+        let midi_track = project
+            .active_sequence()
+            .tracks
+            .iter()
+            .find(|t| t.kind == nle_core::TrackKind::Midi)
+            .unwrap()
+            .id;
+        let clip = Clip::new_midi(
+            "Starter Arp",
+            0,
+            4 * TICKS_PER_SECOND,
+            nle_core::MidiClipData::default(),
+        );
+        project
+            .active_sequence_mut()
+            .track_mut(midi_track)
+            .unwrap()
+            .clips
+            .push(clip);
+
+        let snap = base_snapshot(&project);
+        let ctx = egui::Context::default();
+
+        click_label(&ctx, &mut ui_state, &snap, "Metronome");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::ToggleMetronome)));
+
+        ui_state.set_show_piano_roll(true);
+        click_label(&ctx, &mut ui_state, &snap, "Quantize");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::QuantizeMidiClip { .. })));
+
+        click_label(&ctx, &mut ui_state, &snap, "Bounce -> Audio");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::BounceMidiClipToAudio { .. })));
+    }
+
+    #[test]
+    fn phase6_workspace_switcher_audio_spectral_and_photo_controls() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("Phase 6 Suite UI");
+        let snap = base_snapshot(&project);
+        let ctx = egui::Context::default();
+
+        // Switch to Audio workspace and trigger Noise Print + Spectral Denoise
+        ui_state.set_workspace_mode(WorkspaceMode::Audio);
+        click_label(&ctx, &mut ui_state, &snap, "Capture Noise Print");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::CaptureAudioNoisePrint)));
+        click_label(&ctx, &mut ui_state, &snap, "Apply Spectral Denoise");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::ApplyAudioSpectralDenoise { .. })));
+
+        // Switch to Photo workspace and trigger Live Link + Export PSD
+        ui_state.set_workspace_mode(WorkspaceMode::Photo);
+        click_label(&ctx, &mut ui_state, &snap, "Live Link -> Video Timeline");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::TogglePhotoOverlayOnVideo)));
+        click_label(&ctx, &mut ui_state, &snap, "Export .PSD (8BPS)");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoExportPsd)));
     }
 }

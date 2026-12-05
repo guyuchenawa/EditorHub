@@ -49,6 +49,14 @@ public:
         const NleProxyConfig& config,
         std::string& out_proxy_uri
     );
+    NleStatus export_video_audio(
+        const std::string& output_path,
+        const NleMediaExportConfig& config,
+        const uint8_t* const* video_frames_rgba8,
+        size_t video_frame_count,
+        const float* interleaved_audio_pcm,
+        size_t audio_frame_count
+    );
 
     uint64_t cache_hits() const noexcept;
     size_t cache_entries() const;

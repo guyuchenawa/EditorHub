@@ -16,8 +16,10 @@ use serde_json::{Map, Value};
 
 use crate::commands::{
     AiFrameSlot, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, TimelineTool,
-    UiCommand, UiSnapshot,
+    UiCommand, UiSnapshot, WorkspaceMode,
 };
+use crate::piano_roll::PianoRollState;
+use crate::studio_views::{AudioWorkspaceState, PhotoWorkspaceState};
 use crate::theme::{apply_windows_fluent_theme, FluentPalette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,11 @@ pub struct NleWorkspaceUi {
     ripple_all_unlocked_tracks: bool,
     show_shortcuts_modal: bool,
     right_tab: RightPanelTab,
+    workspace_mode: WorkspaceMode,
+    show_piano_roll: bool,
+    piano_roll: PianoRollState,
+    audio_ws: AudioWorkspaceState,
+    photo_ws: PhotoWorkspaceState,
 }
 
 impl NleWorkspaceUi {
@@ -76,7 +83,24 @@ impl NleWorkspaceUi {
             ripple_all_unlocked_tracks: false,
             show_shortcuts_modal: false,
             right_tab: RightPanelTab::AiPlugins,
+            workspace_mode: WorkspaceMode::Video,
+            show_piano_roll: false,
+            piano_roll: PianoRollState::default(),
+            audio_ws: AudioWorkspaceState::default(),
+            photo_ws: PhotoWorkspaceState::default(),
         }
+    }
+
+    pub fn set_workspace_mode(&mut self, mode: WorkspaceMode) {
+        self.workspace_mode = mode;
+    }
+
+    pub fn workspace_mode(&self) -> WorkspaceMode {
+        self.workspace_mode
+    }
+
+    pub fn set_show_piano_roll(&mut self, show: bool) {
+        self.show_piano_roll = show;
     }
 
     pub fn set_right_tab(&mut self, tab: RightPanelTab) {
@@ -114,10 +138,42 @@ impl NleWorkspaceUi {
         self.sync_preview_texture(ctx, snap.preview_frame.as_ref());
 
         self.render_top_menu_and_toolbar(ctx, snap);
-        self.render_bottom_timeline(ctx, snap);
-        self.render_left_media_bin(ctx, snap);
-        self.render_right_ai_plugin_panel(ctx, snap);
-        self.render_center_program_monitor(ctx, snap);
+        match self.workspace_mode {
+            WorkspaceMode::Video => {
+                self.render_bottom_timeline(ctx, snap);
+                if self.show_piano_roll {
+                    egui::TopBottomPanel::bottom("nle_piano_roll_panel")
+                        .resizable(true)
+                        .default_height(260.0)
+                        .min_height(180.0)
+                        .frame(
+                            Frame::new()
+                                .fill(FluentPalette::SURFACE_LAYER1)
+                                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
+                                .inner_margin(egui::Margin::same(8)),
+                        )
+                        .show(ctx, |ui| {
+                            self.piano_roll
+                                .render(ui, snap, self.selected_clip, &self.cmd_tx);
+                        });
+                }
+                self.render_left_media_bin(ctx, snap);
+                self.render_right_ai_plugin_panel(ctx, snap);
+                self.render_center_program_monitor(ctx, snap);
+            }
+            WorkspaceMode::Audio => {
+                self.audio_ws.render(
+                    ctx,
+                    snap,
+                    &mut self.piano_roll,
+                    self.selected_clip,
+                    &self.cmd_tx,
+                );
+            }
+            WorkspaceMode::Photo => {
+                self.photo_ws.render(ctx, snap, &self.cmd_tx);
+            }
+        }
 
         if self.show_shortcuts_modal {
             egui::Window::new("Keyboard Shortcuts (Windows)")
@@ -257,6 +313,10 @@ impl NleWorkspaceUi {
                             self.emit(UiCommand::ExportCurrentFramePpm);
                             ui.close_menu();
                         }
+                        if ui.button("Export Video + Audio/MIDI (.mkv)").clicked() {
+                            self.emit(UiCommand::ExportTimelineVideoAudio);
+                            ui.close_menu();
+                        }
                     });
 
                     ui.menu_button("Edit", |ui| {
@@ -323,6 +383,12 @@ impl NleWorkspaceUi {
                             ui.close_menu();
                         }
                     });
+
+                    ui.separator();
+                    // Classic Apple HIG Segmented Suite Workspace Switcher: [ Photo | Video | Audio ]
+                    ui.selectable_value(&mut self.workspace_mode, WorkspaceMode::Photo, "Photo");
+                    ui.selectable_value(&mut self.workspace_mode, WorkspaceMode::Video, "Video");
+                    ui.selectable_value(&mut self.workspace_mode, WorkspaceMode::Audio, "Audio");
 
                     ui.menu_button("Help", |ui| {
                         if ui.button("Keyboard Shortcuts...").clicked() {
@@ -409,6 +475,54 @@ impl NleWorkspaceUi {
                                 asset_path: "synthetic://bars?w=640&h=360&fps=30&dur=4".to_string(),
                             });
                         }
+                    }
+                    if ui.button("+ MIDI Track").clicked() {
+                        self.emit(UiCommand::AddMidiTrack);
+                    }
+                    if ui.toggle_value(&mut self.show_piano_roll, "Piano Roll").changed() {}
+
+                    ui.separator();
+
+                    // Monospaced BPM / Time Signature / Metronome Transport Controls
+                    let mut bpm = snap.sequence.tempo_map.primary_bpm();
+                    let (mut ts_num, mut ts_den) = snap.sequence.tempo_map.primary_time_signature();
+                    let bpm_resp = ui.add(
+                        egui::DragValue::new(&mut bpm)
+                            .range(20.0..=300.0)
+                            .speed(0.5)
+                            .fixed_decimals(1)
+                            .suffix(" BPM"),
+                    );
+                    if bpm_resp.changed() {
+                        self.emit(UiCommand::SetTempo {
+                            bpm,
+                            numerator: ts_num,
+                            denominator: ts_den,
+                        });
+                    }
+                    let ts_label = format!("{ts_num}/{ts_den}");
+                    egui::ComboBox::from_id_salt("toolbar_time_sig")
+                        .selected_text(RichText::new(ts_label).monospace().size(11.5))
+                        .width(46.0)
+                        .show_ui(ui, |ui| {
+                            for (n, d) in [(4, 4), (3, 4), (6, 8), (2, 4)] {
+                                if ui
+                                    .selectable_label(ts_num == n && ts_den == d, format!("{n}/{d}"))
+                                    .clicked()
+                                {
+                                    ts_num = n;
+                                    ts_den = d;
+                                    self.emit(UiCommand::SetTempo {
+                                        bpm,
+                                        numerator: ts_num,
+                                        denominator: ts_den,
+                                    });
+                                }
+                            }
+                        });
+                    let mut metro = snap.sequence.tempo_map.metronome_enabled;
+                    if ui.toggle_value(&mut metro, "Metronome").changed() {
+                        self.emit(UiCommand::ToggleMetronome);
                     }
 
                     if ui.add_enabled(snap.can_undo, egui::Button::new("Undo")).clicked() {
@@ -1805,10 +1919,10 @@ impl NleWorkspaceUi {
                                 RichText::new(&track.name)
                                     .strong()
                                     .size(11.5)
-                                    .color(if track.kind == TrackKind::Video {
-                                        FluentPalette::ACCENT_LIGHT
-                                    } else {
-                                        FluentPalette::CLIP_AUDIO_ACCENT
+                                    .color(match track.kind {
+                                        TrackKind::Video => FluentPalette::ACCENT_LIGHT,
+                                        TrackKind::Audio => FluentPalette::CLIP_AUDIO_ACCENT,
+                                        TrackKind::Midi => FluentPalette::CLIP_MIDI_ACCENT,
                                     }),
                             );
                             ui.horizontal(|ui| {
@@ -1859,6 +1973,10 @@ impl NleWorkspaceUi {
                                 _ if track.kind == TrackKind::Audio => (
                                     FluentPalette::CLIP_AUDIO_BG,
                                     FluentPalette::CLIP_AUDIO_ACCENT,
+                                ),
+                                ClipKind::Midi(_) | _ if track.kind == TrackKind::Midi => (
+                                    FluentPalette::CLIP_MIDI_BG,
+                                    FluentPalette::CLIP_MIDI_ACCENT,
                                 ),
                                 _ => (FluentPalette::CLIP_VIDEO_BG, FluentPalette::CLIP_VIDEO_ACCENT),
                             };
@@ -1936,6 +2054,29 @@ impl NleWorkspaceUi {
                                         [Pos2::new(x, mid_y - dy), Pos2::new(x, mid_y + dy)],
                                         Stroke::new(1.5_f32, FluentPalette::CLIP_AUDIO_ACCENT),
                                     );
+                                }
+                            }
+
+                            // Phase 5: Miniature MIDI note roll preview inside MIDI clips
+                            if let ClipKind::Midi(ref midi_data) = clip.kind {
+                                let mr = Rect::from_min_max(
+                                    Pos2::new(clip_rect.left() + 4.0, clip_rect.top() + 20.0),
+                                    Pos2::new(clip_rect.right() - 4.0, clip_rect.bottom() - 3.0),
+                                );
+                                let max_tick = midi_data
+                                    .notes
+                                    .iter()
+                                    .map(|n| n.end_tick())
+                                    .max()
+                                    .unwrap_or(3840)
+                                    .max(960) as f32;
+                                for note in &midi_data.notes {
+                                    let nx0 = mr.left() + (note.start_tick as f32 / max_tick) * mr.width();
+                                    let nw = ((note.duration_tick as f32 / max_tick) * mr.width()).max(3.0);
+                                    let norm_p = ((note.pitch as f32 - 36.0) / 48.0).clamp(0.0, 1.0);
+                                    let ny = mr.bottom() - norm_p * (mr.height() - 3.0) - 2.0;
+                                    let r = Rect::from_min_size(Pos2::new(nx0, ny), Vec2::new(nw, 2.5));
+                                    painter.rect_filled(r, CornerRadius::same(1), FluentPalette::CLIP_MIDI_ACCENT);
                                 }
                             }
 

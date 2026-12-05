@@ -247,6 +247,7 @@ fn append_sequence_layers(
                     nested_pts,
                 }
             }
+            ClipKind::Midi(_) => continue,
         };
 
         let id = layers.len();

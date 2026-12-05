@@ -26,7 +26,7 @@ void check(bool cond, const char* expr, int line) {
 void test_engine_lifecycle_and_null_guards() {
     uint32_t maj = 99, min = 99, pat = 99;
     nle_engine_version(&maj, &min, &pat);
-    NLE_EXPECT(maj == 0 && min == 1 && pat == 0);
+    NLE_EXPECT(maj == 0 && min == 2 && pat == 0);
 
     NLE_EXPECT(nle_engine_create(nullptr, nullptr) == NLE_ERR_INVALID_ARG);
     NLE_EXPECT(nle_media_probe(nullptr, "synthetic://bars", nullptr) == NLE_ERR_INVALID_ARG);
@@ -555,6 +555,237 @@ void test_phase4_proxy_smart_matting_and_vst3_host() {
     nle_vst3_unload_plugin(vst);
 }
 
+void test_phase5_eval_png_midi_synth_smf_bounce_and_export() {
+    // 1. Tempo Map 960 PPQ Tick <-> 48kHz sample precision (with mid-song tempo change)
+    NleTempoChange tempos[2] = {
+        {0, 120.0, 4, 4},     // 0.5s per beat (960 ticks) -> 1920 ticks = 1.0s = 48000 samples
+        {1920, 60.0, 4, 4},   // 1.0s per beat after tick 1920 -> tick 2880 = 2.0s = 96000 samples
+    };
+    int64_t s1 = 0, s2 = 0, back_tick = 0;
+    NLE_EXPECT(nle_eval_midi_tick_to_sample(tempos, 2, 1920, 48000, &s1) == NLE_OK);
+    NLE_EXPECT(s1 == 48000);
+    NLE_EXPECT(nle_eval_midi_tick_to_sample(tempos, 2, 2880, 48000, &s2) == NLE_OK);
+    NLE_EXPECT(s2 == 96000);
+    NLE_EXPECT(nle_eval_sample_to_midi_tick(tempos, 2, 96000, 48000, &back_tick) == NLE_OK);
+    NLE_EXPECT(back_tick == 2880);
+    const float bez = nle_eval_cubic_bezier(0.25f, 0.1f, 0.25f, 1.0f, 0.5f);
+    NLE_EXPECT(bez > 0.7f && bez < 0.9f);
+
+    // 2. C++20 PNG & Base64 encoding (stb_image_write when enabled, RFC 2083 fallback otherwise)
+    std::vector<uint8_t> rgba(4 * 4 * 4, 0xA0);
+    std::vector<uint8_t> png_buf(4096);
+    size_t png_len = 0;
+    NLE_EXPECT(nle_proc_encode_rgba8_to_png(rgba.data(), 4, 4, png_buf.data(), png_buf.size(), &png_len) == NLE_OK);
+    NLE_EXPECT(png_len > 32 && png_buf[0] == 0x89 && png_buf[1] == 'P' && png_buf[2] == 'N' && png_buf[3] == 'G');
+
+    std::vector<char> b64_buf(8192);
+    size_t b64_len = 0;
+    NLE_EXPECT(nle_proc_encode_rgba8_to_base64_png(rgba.data(), 4, 4, b64_buf.data(), b64_buf.size(), &b64_len) == NLE_OK);
+    NLE_EXPECT(b64_len > 40 && std::strncmp(b64_buf.data(), "iVBORw0KGgo", 11) == 0);
+
+    // 3. SMF (.mid) Format 1 export & import round-trip + quantization
+    NleMidiNote src_notes[3] = {
+        {12, 480, 60, 100, 0, 0},
+        {475, 480, 64, 96, 0, 0},
+        {970, 960, 67, 110, 0, 0},
+    };
+    NLE_EXPECT(nle_midi_quantize_notes(src_notes, 3, 240, 1.0f) == NLE_OK);
+    NLE_EXPECT(src_notes[0].start_tick == 0 && src_notes[1].start_tick == 480 && src_notes[2].start_tick == 960);
+
+    const auto mid_path = std::filesystem::temp_directory_path() / "nle_test_phase5.mid";
+    NLE_EXPECT(nle_midi_export_smf_file(mid_path.string().c_str(), src_notes, 3, nullptr, 0, tempos, 1) == NLE_OK);
+
+    NleMidiNote loaded_notes[16]{};
+    NleTempoChange loaded_tempos[8]{};
+    size_t loaded_note_count = 0, loaded_tempo_count = 0;
+    int64_t loaded_dur = 0;
+    NLE_EXPECT(nle_midi_import_smf_file(
+        mid_path.string().c_str(),
+        loaded_notes, 16, &loaded_note_count,
+        loaded_tempos, 8, &loaded_tempo_count,
+        &loaded_dur
+    ) == NLE_OK);
+    NLE_EXPECT(loaded_note_count == 3);
+    NLE_EXPECT(loaded_notes[0].pitch == 60 && loaded_notes[1].pitch == 64 && loaded_notes[2].pitch == 67);
+    NLE_EXPECT(loaded_notes[2].start_tick == 960 && loaded_notes[2].duration_tick == 960);
+    NLE_EXPECT(loaded_dur == 1920);
+    std::error_code ec;
+    std::filesystem::remove(mid_path, ec);
+
+    // 4. PolySynth offline clip render (non-silent) + WAV bounce + VSTi sample-accurate MIDI render
+    NleMidiEngineHandle* midi = nullptr;
+    NLE_EXPECT(nle_midi_create(48000, &midi) == NLE_OK && midi != nullptr);
+    std::vector<float> clip_pcm(24000 * 2, 0.0f);
+    NLE_EXPECT(nle_midi_render_clip_pcm(
+        midi, src_notes, 3, nullptr, 0, nullptr, 0, tempos, 1, nullptr, clip_pcm.data(), 24000
+    ) == NLE_OK);
+    float peak = 0.0f;
+    for (float s : clip_pcm) peak = std::max(peak, std::fabs(s));
+    NLE_EXPECT(peak > 0.02f && peak <= 1.0f);
+
+    const auto wav_path = std::filesystem::temp_directory_path() / "nle_test_phase5_bounce.wav";
+    NLE_EXPECT(nle_midi_bounce_clip_wav(
+        midi, src_notes, 3, nullptr, 0, nullptr, 0, tempos, 1, nullptr, 24000, wav_path.string().c_str()
+    ) == NLE_OK);
+    NLE_EXPECT(std::filesystem::exists(wav_path) && std::filesystem::file_size(wav_path) == 44 + 24000 * 4);
+    std::filesystem::remove(wav_path, ec);
+
+    // VSTi sample-accurate MIDI render
+    NleVst3PluginHandle* vsti = nullptr;
+    NLE_EXPECT(nle_vst3_load_plugin("builtin://polysynth-vsti", &vsti) == NLE_OK && vsti != nullptr);
+    NLE_EXPECT(nle_midi_set_synth_mode(midi, NLE_MIDI_SYNTH_VSTI) == NLE_OK);
+    std::vector<float> vsti_pcm(4800 * 2, 0.0f);
+    NLE_EXPECT(nle_midi_render_clip_pcm(
+        midi, src_notes, 3, nullptr, 0, nullptr, 0, tempos, 1, vsti, vsti_pcm.data(), 4800
+    ) == NLE_OK);
+    float vsti_peak = 0.0f;
+    for (float s : vsti_pcm) vsti_peak = std::max(vsti_peak, std::fabs(s));
+    NLE_EXPECT(vsti_peak > 0.02f);
+    nle_vst3_unload_plugin(vsti);
+    nle_midi_destroy(midi);
+
+    // 5. Real-time lock-free AudioEngine + embedded MIDI synth + Metronome
+    NleAudioEngineHandle* audio = nullptr;
+    NLE_EXPECT(nle_audio_create(48000, 2, 4096, &audio) == NLE_OK && audio != nullptr);
+    NleMidiEngineHandle* live_midi = nle_audio_get_midi_engine(audio);
+    NLE_EXPECT(live_midi != nullptr);
+    NLE_EXPECT(nle_midi_note_on(live_midi, 0, 69, 110) == NLE_OK);
+    NLE_EXPECT(nle_midi_set_metronome(live_midi, 1, 120.0, 4, 0.4f) == NLE_OK);
+    NLE_EXPECT(nle_midi_set_transport_playing(live_midi, 1) == NLE_OK);
+    std::vector<float> live_out(1024 * 2, 0.0f);
+    NLE_EXPECT(nle_audio_render_mix(audio, live_out.data(), 1024) == NLE_OK);
+    float live_peak = 0.0f;
+    for (float s : live_out) live_peak = std::max(live_peak, std::fabs(s));
+    NLE_EXPECT(live_peak > 0.02f);
+    NleAudioMeterLevels meters{};
+    NLE_EXPECT(nle_audio_get_meter_levels(audio, &meters) == NLE_OK);
+    NLE_EXPECT(meters.peak_l > 0.02f);
+    nle_audio_destroy(audio);
+
+    // 6. Hardware MIDI enumeration (must succeed cleanly even with 0 connected keyboards)
+    NleMidiDeviceInfo devs[8]{};
+    size_t dev_count = 999;
+    NLE_EXPECT(nle_midi_list_input_devices(devs, 8, &dev_count) == NLE_OK);
+    NLE_EXPECT(dev_count <= 8);
+
+    // 7. Multi-track Video + Audio/MIDI FFmpeg Export
+    NleEngineConfig ecfg{};
+    NleEngineHandle* eng = nullptr;
+    NLE_EXPECT(nle_engine_create(&ecfg, &eng) == NLE_OK);
+    std::vector<uint8_t> vf0(64 * 64 * 4, 0x80);
+    std::vector<uint8_t> vf1(64 * 64 * 4, 0xC0);
+    const uint8_t* vptrs[2] = {vf0.data(), vf1.data()};
+    NleMediaExportConfig xcfg{64, 64, 30, 1, 800, 48000, 2, 128};
+    const auto exp_path = std::filesystem::temp_directory_path() / "nle_test_phase5_export.mkv";
+    NLE_EXPECT(nle_media_export_video_audio(eng, exp_path.string().c_str(), &xcfg, vptrs, 2, clip_pcm.data(), 4800) == NLE_OK);
+    NLE_EXPECT(std::filesystem::exists(exp_path) && std::filesystem::file_size(exp_path) > 32);
+    std::filesystem::remove(exp_path, ec);
+    nle_engine_destroy(eng);
+}
+
+void test_phase6_spectral_lufs_and_sparse_raster() {
+    // 1. AU Spectral Spectrogram + Noise Print Denoise + Region Attenuation + EBU R128 LUFS
+    const uint32_t sr = 48000;
+    const size_t n = 24000; // 0.5s stereo
+    std::vector<float> noise_only(n * 2, 0.0f);
+    std::vector<float> signal_plus_hum(n * 2, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(sr);
+        const float hum = 0.25f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 3000.0 * t));
+        const float voice = 0.35f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * t));
+        noise_only[i * 2 + 0] = hum;
+        noise_only[i * 2 + 1] = hum;
+        signal_plus_hum[i * 2 + 0] = voice + hum;
+        signal_plus_hum[i * 2 + 1] = voice + hum;
+    }
+
+    std::vector<uint8_t> spec_rgba(128 * 64 * 4, 0);
+    NLE_EXPECT(nle_audio_render_spectrogram_rgba8(
+        signal_plus_hum.data(), n, 2, 512, 128, 128, 64, spec_rgba.data()
+    ) == NLE_OK);
+    NLE_EXPECT(spec_rgba[3] == 255);
+
+    std::vector<float> noise_prof(257, 0.0f);
+    NLE_EXPECT(nle_audio_capture_noise_print(noise_only.data(), n, 2, 512, noise_prof.data(), noise_prof.size()) == NLE_OK);
+
+    std::vector<float> denoised(n * 2, 0.0f);
+    NLE_EXPECT(nle_audio_spectral_denoise(
+        noise_only.data(), denoised.data(), n, 2, 512, noise_prof.data(), noise_prof.size(), 1.0f
+    ) == NLE_OK);
+    double orig_e = 0.0, den_e = 0.0;
+    for (size_t i = 2048; i < n - 2048; ++i) {
+        orig_e += noise_only[i * 2] * noise_only[i * 2];
+        den_e += denoised[i * 2] * denoised[i * 2];
+    }
+    NLE_EXPECT(den_e < orig_e * 0.15);
+
+    // Region attenuation removing 2800..3200 Hz tone
+    std::vector<float> repaired(n * 2, 0.0f);
+    NleSpectralRegion reg{0, n, 2500.0f, 3500.0f, -48.0f};
+    NLE_EXPECT(nle_audio_spectral_attenuate_region(
+        noise_only.data(), repaired.data(), n, sr, 2, 512, &reg
+    ) == NLE_OK);
+    double rep_e = 0.0;
+    for (size_t i = 2048; i < n - 2048; ++i) {
+        rep_e += repaired[i * 2] * repaired[i * 2];
+    }
+    NLE_EXPECT(rep_e < orig_e * 0.05);
+
+    // EBU R128 LUFS & True Peak check
+    NleLoudnessMetrics lufs{};
+    NLE_EXPECT(nle_audio_measure_loudness(signal_plus_hum.data(), n, sr, 2, &lufs) == NLE_OK);
+    NLE_EXPECT(lufs.integrated_lufs > -30.0f && lufs.integrated_lufs < 0.0f);
+    NLE_EXPECT(lufs.true_peak_dbtp > -12.0f && lufs.true_peak_dbtp < 0.5f);
+
+    // 2. PS 256x256 CoW Sparse Tile Document: Brush, Mask, CoW Undo/Redo, PNG & PSD Round-Trip
+    NleRasterDocHandle* doc = nullptr;
+    NLE_EXPECT(nle_raster_create(640, 360, &doc) == NLE_OK && doc != nullptr);
+    NLE_EXPECT(nle_raster_width(doc) == 640 && nle_raster_height(doc) == 360);
+    NLE_EXPECT(nle_raster_layer_count(doc) == 2);
+    const size_t tiles_before = nle_raster_allocated_tiles(doc);
+
+    NleBrushStroke stroke{40.0f, 40.0f, 120.0f, 120.0f, 18.0f, 0.7f, 240, 80, 40, 255, 0, 0};
+    NLE_EXPECT(nle_raster_paint_stroke(doc, 1, &stroke) == NLE_OK);
+    NLE_EXPECT(nle_raster_allocated_tiles(doc) == tiles_before + 1); // sparse: only tile (0,0) allocated!
+    NLE_EXPECT(nle_raster_composite(doc) == NLE_OK);
+    const uint8_t* comp = nle_raster_composite_data(doc);
+    NLE_EXPECT(comp != nullptr && nle_raster_composite_len(doc) == 640u * 360u * 4u);
+    const size_t px_off = (80u * 640u + 80u) * 4u;
+    NLE_EXPECT(comp[px_off + 0] > 200 && comp[px_off + 1] < 120);
+
+    // CoW Undo restores untouched background
+    NLE_EXPECT(nle_raster_undo(doc) == 1u);
+    NLE_EXPECT(nle_raster_composite(doc) == NLE_OK);
+    NLE_EXPECT(comp[px_off + 0] < 60);
+    // Redo restores stroke
+    NLE_EXPECT(nle_raster_redo(doc) == 1u);
+    NLE_EXPECT(nle_raster_composite(doc) == NLE_OK);
+    NLE_EXPECT(comp[px_off + 0] > 200);
+
+    // Paint layer mask (erase center of stroke via mask)
+    NleBrushStroke mask_stroke{80.0f, 80.0f, 80.0f, 80.0f, 12.0f, 1.0f, 0, 0, 0, 255, 1, 1};
+    NLE_EXPECT(nle_raster_paint_stroke(doc, 1, &mask_stroke) == NLE_OK);
+    NLE_EXPECT(nle_raster_composite(doc) == NLE_OK);
+    NLE_EXPECT(comp[px_off + 0] < 60);
+
+    // Export PNG & Export/Import PSD (8BPS)
+    std::error_code ec;
+    const auto png_path = std::filesystem::temp_directory_path() / "nle_phase6_photo.png";
+    const auto psd_path = std::filesystem::temp_directory_path() / "nle_phase6_photo.psd";
+    NLE_EXPECT(nle_raster_export_png(doc, png_path.string().c_str()) == NLE_OK);
+    NLE_EXPECT(std::filesystem::exists(png_path) && std::filesystem::file_size(png_path) > 64);
+    NLE_EXPECT(nle_raster_export_psd(doc, psd_path.string().c_str()) == NLE_OK);
+    NLE_EXPECT(std::filesystem::exists(psd_path) && std::filesystem::file_size(psd_path) > 128);
+
+    NleRasterDocHandle* imported_doc = nullptr;
+    NLE_EXPECT(nle_raster_import_psd(psd_path.string().c_str(), &imported_doc) == NLE_OK && imported_doc != nullptr);
+    NLE_EXPECT(nle_raster_width(imported_doc) == 640 && nle_raster_height(imported_doc) == 360);
+    nle_raster_destroy(imported_doc);
+    nle_raster_destroy(doc);
+    std::filesystem::remove(png_path, ec);
+    std::filesystem::remove(psd_path, ec);
+}
+
 } // namespace
 
 int main() {
@@ -568,10 +799,15 @@ int main() {
     test_phase3_audio_dsp_chain_meters_and_mixer();
     test_phase3_offline_vad_subtitles();
     test_phase4_proxy_smart_matting_and_vst3_host();
+    test_phase5_eval_png_midi_synth_smf_bounce_and_export();
+    test_phase6_spectral_lufs_and_sparse_raster();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "
-                  << nle_engine_has_ffmpeg() << ", Whisper enabled: "
+                  << nle_engine_has_ffmpeg() << ", TSF enabled: "
+                  << nle_midi_has_tsf() << ", PocketFFT enabled: "
+                  << nle_audio_has_pocketfft() << ", stb_png enabled: "
+                  << nle_proc_has_stb_image_write() << ", Whisper enabled: "
                   << nle_subtitle_has_whisper() << ", ONNX enabled: "
                   << nle_matting_has_onnxruntime() << ").\n";
         return 0;

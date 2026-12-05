@@ -29,6 +29,8 @@ typedef struct NleFrameBuffer NleFrameBuffer;
 typedef struct NleAudioEngineHandle NleAudioEngineHandle;
 typedef struct NleLutHandle NleLutHandle;
 typedef struct NleVst3PluginHandle NleVst3PluginHandle;
+typedef struct NleMidiEngineHandle NleMidiEngineHandle;
+typedef struct NleRasterDocHandle NleRasterDocHandle;
 
 /** Configuration for creating the core media/processing engine instance. */
 typedef struct NleEngineConfig {
@@ -168,6 +170,148 @@ typedef struct NleVst3PluginInfo {
     char path[512];
     uint32_t is_builtin;
 } NleVst3PluginInfo;
+
+/** Tempo & time-signature marker on the 960 PPQ musical timeline. */
+typedef struct NleTempoChange {
+    int64_t tick;
+    double bpm;
+    uint32_t numerator;
+    uint32_t denominator;
+} NleTempoChange;
+
+/** MIDI Note event on a 960 PPQ timeline. */
+typedef struct NleMidiNote {
+    int64_t start_tick;
+    int64_t duration_tick;
+    uint8_t pitch;
+    uint8_t velocity;
+    uint8_t channel;
+    uint8_t _pad;
+} NleMidiNote;
+
+/** MIDI Control Change (CC) automation event. */
+typedef struct NleMidiCcEvent {
+    int64_t tick;
+    uint8_t controller;
+    uint8_t value;
+    uint8_t channel;
+    uint8_t _pad;
+} NleMidiCcEvent;
+
+/** MIDI 14-bit signed Pitch Bend event (value in [-8192, +8191]). */
+typedef struct NleMidiPitchBendEvent {
+    int64_t tick;
+    int16_t value;
+    uint8_t channel;
+    uint8_t _pad;
+} NleMidiPitchBendEvent;
+
+/** Sample-accurate real-time MIDI message for PolySynth, SoundFont, and VSTi routing. */
+typedef struct NleMidiRealtimeEvent {
+    uint32_t sample_offset;
+    uint8_t status;
+    uint8_t data1;
+    uint8_t data2;
+    uint8_t _pad;
+} NleMidiRealtimeEvent;
+
+/** Built-in PolySynth oscillator waveform selector. */
+typedef enum NleMidiOscWaveform {
+    NLE_MIDI_OSC_SINE = 0,
+    NLE_MIDI_OSC_SAW = 1,
+    NLE_MIDI_OSC_SQUARE = 2,
+    NLE_MIDI_OSC_TRIANGLE = 3
+} NleMidiOscWaveform;
+
+/** Active MIDI synthesis engine mode. */
+typedef enum NleMidiSynthMode {
+    NLE_MIDI_SYNTH_POLYSYNTH = 0,
+    NLE_MIDI_SYNTH_SOUNDFONT = 1,
+    NLE_MIDI_SYNTH_VSTI = 2
+} NleMidiSynthMode;
+
+/** Real-time 64-voice PolySynth parameters. */
+typedef struct NlePolySynthParams {
+    uint32_t waveform;
+    float attack_sec;
+    float decay_sec;
+    float sustain_level;
+    float release_sec;
+    float filter_cutoff_hz;
+    float filter_resonance;
+    float master_gain;
+} NlePolySynthParams;
+
+/** Enumerated hardware MIDI input device descriptor. */
+typedef struct NleMidiDeviceInfo {
+    uint32_t device_index;
+    char name[128];
+} NleMidiDeviceInfo;
+
+/** Multi-track Video + Audio/MIDI FFmpeg export configuration. */
+typedef struct NleMediaExportConfig {
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    uint32_t video_bitrate_kbps;
+    uint32_t audio_sample_rate;
+    uint32_t audio_channels;
+    uint32_t audio_bitrate_kbps;
+} NleMediaExportConfig;
+
+/** EBU R128 / ITU-R BS.1770-4 Loudness and True Peak metrics. */
+typedef struct NleLoudnessMetrics {
+    float momentary_lufs;
+    float short_term_lufs;
+    float integrated_lufs;
+    float true_peak_dbtp;
+} NleLoudnessMetrics;
+
+/** Rectangular time-frequency selection on the STFT spectrogram for spectral repair. */
+typedef struct NleSpectralRegion {
+    size_t start_frame;
+    size_t end_frame;
+    float min_freq_hz;
+    float max_freq_hz;
+    float attenuation_db;
+} NleSpectralRegion;
+
+/** PS Sparse Tile Layer blend modes. */
+typedef enum NleRasterBlendMode {
+    NLE_RASTER_BLEND_NORMAL = 0,
+    NLE_RASTER_BLEND_MULTIPLY = 1,
+    NLE_RASTER_BLEND_SCREEN = 2,
+    NLE_RASTER_BLEND_OVERLAY = 3,
+    NLE_RASTER_BLEND_ADD = 4
+} NleRasterBlendMode;
+
+/** Brush / mask stroke descriptor for the 256x256 CoW sparse tile engine. */
+typedef struct NleBrushStroke {
+    float x0;
+    float y0;
+    float x1;
+    float y1;
+    float radius_px;
+    float hardness;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+    uint32_t eraser;
+    uint32_t paint_mask;
+} NleBrushStroke;
+
+/** Metadata for a single sparse tile raster layer. */
+typedef struct NleRasterLayerInfo {
+    uint32_t id;
+    char name[128];
+    uint32_t visible;
+    float opacity;
+    NleRasterBlendMode blend_mode;
+    uint32_t has_mask;
+    uint32_t allocated_tiles;
+} NleRasterLayerInfo;
 
 /* ==================== Lifecycle & Capabilities ==================== */
 
@@ -466,6 +610,291 @@ NleStatus nle_vst3_process_stereo(
     float* interleaved_stereo,
     size_t frame_count
 );
+
+/** Sample-accurate MIDI event delivery and stereo audio synthesis for VSTi plugins. */
+NleStatus nle_vst3_process_midi_stereo(
+    NleVst3PluginHandle* handle,
+    const NleMidiRealtimeEvent* events,
+    size_t event_count,
+    float* interleaved_stereo,
+    size_t frame_count,
+    uint32_t sample_rate
+);
+
+/* ==================== Timeline Evaluation, Tempo Map & PNG/Base64 ==================== */
+
+float nle_eval_cubic_bezier(float x1, float y1, float x2, float y2, float t);
+
+NleStatus nle_eval_midi_tick_to_seconds(
+    const NleTempoChange* changes,
+    size_t change_count,
+    int64_t midi_tick,
+    double* out_seconds
+);
+
+NleStatus nle_eval_midi_tick_to_sample(
+    const NleTempoChange* changes,
+    size_t change_count,
+    int64_t midi_tick,
+    uint32_t sample_rate,
+    int64_t* out_sample
+);
+
+NleStatus nle_eval_sample_to_midi_tick(
+    const NleTempoChange* changes,
+    size_t change_count,
+    int64_t sample_index,
+    uint32_t sample_rate,
+    int64_t* out_midi_tick
+);
+
+uint32_t nle_proc_has_stb_image_write(void);
+
+NleStatus nle_proc_encode_rgba8_to_png(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len
+);
+
+NleStatus nle_proc_encode_rgba8_to_base64_png(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    char* out_ascii,
+    size_t out_cap,
+    size_t* out_len
+);
+
+/**
+ * Exports a sequence of RGBA8 video frames and interleaved stereo f32 PCM audio
+ * (mixed audio tracks + bounced MIDI) via FFmpeg muxer (or WAV fallback if FFmpeg disabled).
+ */
+NleStatus nle_media_export_video_audio(
+    NleEngineHandle* handle,
+    const char* output_path_utf8,
+    const NleMediaExportConfig* config,
+    const uint8_t* const* video_frames_rgba8,
+    size_t video_frame_count,
+    const float* interleaved_audio_pcm,
+    size_t audio_frame_count
+);
+
+/* ==================== Phase 5: MIDI Engine, Synth, SMF & Hardware MIDI ==================== */
+
+uint32_t nle_midi_has_tsf(void);
+
+NleStatus nle_midi_create(uint32_t sample_rate, NleMidiEngineHandle** out_handle);
+void nle_midi_destroy(NleMidiEngineHandle* handle);
+
+/**
+ * Returns a borrowed pointer to the AudioEngine's embedded lock-free MIDI engine
+ * (valid for the lifetime of `audio_handle`; DO NOT call `nle_midi_destroy` on it).
+ */
+NleMidiEngineHandle* nle_audio_get_midi_engine(NleAudioEngineHandle* audio_handle);
+
+NleStatus nle_midi_set_synth_mode(NleMidiEngineHandle* handle, NleMidiSynthMode mode);
+NleMidiSynthMode nle_midi_get_synth_mode(const NleMidiEngineHandle* handle);
+NleStatus nle_midi_set_polysynth_params(NleMidiEngineHandle* handle, const NlePolySynthParams* params);
+NleStatus nle_midi_get_polysynth_params(const NleMidiEngineHandle* handle, NlePolySynthParams* out_params);
+NleStatus nle_midi_load_soundfont(NleMidiEngineHandle* handle, const char* sf2_path_utf8);
+uint32_t nle_midi_is_soundfont_loaded(const NleMidiEngineHandle* handle);
+NleStatus nle_midi_set_soundfont_preset(NleMidiEngineHandle* handle, uint8_t channel, uint32_t preset_index);
+
+NleStatus nle_midi_set_metronome(
+    NleMidiEngineHandle* handle,
+    uint32_t enabled,
+    double bpm,
+    uint32_t numerator,
+    float gain
+);
+NleStatus nle_midi_set_transport_playing(NleMidiEngineHandle* handle, uint32_t playing);
+
+NleStatus nle_midi_send_realtime_event(NleMidiEngineHandle* handle, const NleMidiRealtimeEvent* ev);
+NleStatus nle_midi_note_on(NleMidiEngineHandle* handle, uint8_t channel, uint8_t pitch, uint8_t velocity);
+NleStatus nle_midi_note_off(NleMidiEngineHandle* handle, uint8_t channel, uint8_t pitch);
+NleStatus nle_midi_all_notes_off(NleMidiEngineHandle* handle);
+
+NleStatus nle_midi_list_input_devices(
+    NleMidiDeviceInfo* out_devices,
+    size_t max_devices,
+    size_t* out_count
+);
+NleStatus nle_midi_open_input_device(NleMidiEngineHandle* handle, uint32_t device_index);
+void nle_midi_close_input_device(NleMidiEngineHandle* handle);
+uint32_t nle_midi_is_input_device_open(const NleMidiEngineHandle* handle);
+NleStatus nle_midi_poll_recorded_events(
+    NleMidiEngineHandle* handle,
+    NleMidiRealtimeEvent* out_events,
+    size_t max_events,
+    size_t* out_count
+);
+
+NleStatus nle_midi_quantize_notes(
+    NleMidiNote* notes,
+    size_t note_count,
+    int64_t grid_ticks,
+    float strength
+);
+
+NleStatus nle_midi_import_smf_file(
+    const char* path_utf8,
+    NleMidiNote* out_notes,
+    size_t max_notes,
+    size_t* out_note_count,
+    NleTempoChange* out_tempos,
+    size_t max_tempos,
+    size_t* out_tempo_count,
+    int64_t* out_duration_ticks
+);
+
+NleStatus nle_midi_export_smf_file(
+    const char* path_utf8,
+    const NleMidiNote* notes,
+    size_t note_count,
+    const NleMidiCcEvent* cc_events,
+    size_t cc_count,
+    const NleTempoChange* tempo_changes,
+    size_t tempo_count
+);
+
+NleStatus nle_midi_render_clip_pcm(
+    NleMidiEngineHandle* handle,
+    const NleMidiNote* notes,
+    size_t note_count,
+    const NleMidiCcEvent* cc_events,
+    size_t cc_count,
+    const NleMidiPitchBendEvent* bend_events,
+    size_t bend_count,
+    const NleTempoChange* tempo_changes,
+    size_t tempo_count,
+    NleVst3PluginHandle* vsti_optional,
+    float* out_interleaved_stereo,
+    size_t frame_count
+);
+
+NleStatus nle_midi_bounce_clip_wav(
+    NleMidiEngineHandle* handle,
+    const NleMidiNote* notes,
+    size_t note_count,
+    const NleMidiCcEvent* cc_events,
+    size_t cc_count,
+    const NleMidiPitchBendEvent* bend_events,
+    size_t bend_count,
+    const NleTempoChange* tempo_changes,
+    size_t tempo_count,
+    NleVst3PluginHandle* vsti_optional,
+    size_t frame_count,
+    const char* output_wav_path_utf8
+);
+
+/* ==================== Phase 6.1: AU Spectral View, Repair & EBU R128 LUFS ==================== */
+
+uint32_t nle_audio_has_pocketfft(void);
+
+NleStatus nle_audio_render_spectrogram_rgba8(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t fft_size,
+    uint32_t hop_size,
+    uint32_t out_width,
+    uint32_t out_height,
+    uint8_t* out_rgba
+);
+
+NleStatus nle_audio_capture_noise_print(
+    const float* noise_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t fft_size,
+    float* out_profile,
+    size_t profile_len
+);
+
+NleStatus nle_audio_spectral_denoise(
+    const float* in_pcm,
+    float* out_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t fft_size,
+    const float* noise_profile,
+    size_t profile_len,
+    float reduction_strength
+);
+
+NleStatus nle_audio_spectral_attenuate_region(
+    const float* in_pcm,
+    float* out_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels,
+    uint32_t fft_size,
+    const NleSpectralRegion* region
+);
+
+NleStatus nle_audio_measure_loudness(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels,
+    NleLoudnessMetrics* out_metrics
+);
+
+/* ==================== Phase 6.2: PS 256x256 CoW Sparse Tile Raster Engine ==================== */
+
+NleStatus nle_raster_create(uint32_t width, uint32_t height, NleRasterDocHandle** out_handle);
+void nle_raster_destroy(NleRasterDocHandle* handle);
+
+uint32_t nle_raster_width(const NleRasterDocHandle* handle);
+uint32_t nle_raster_height(const NleRasterDocHandle* handle);
+size_t nle_raster_layer_count(const NleRasterDocHandle* handle);
+size_t nle_raster_allocated_tiles(const NleRasterDocHandle* handle);
+
+NleStatus nle_raster_add_layer(
+    NleRasterDocHandle* handle,
+    const char* name_utf8,
+    uint32_t* out_layer_index
+);
+NleStatus nle_raster_remove_layer(NleRasterDocHandle* handle, uint32_t layer_index);
+NleStatus nle_raster_set_layer_props(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t visible,
+    float opacity,
+    NleRasterBlendMode blend_mode
+);
+NleStatus nle_raster_get_layer_info(
+    const NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    NleRasterLayerInfo* out_info
+);
+NleStatus nle_raster_fill_layer_solid(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+);
+
+NleStatus nle_raster_paint_stroke(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    const NleBrushStroke* stroke
+);
+uint32_t nle_raster_undo(NleRasterDocHandle* handle);
+uint32_t nle_raster_redo(NleRasterDocHandle* handle);
+
+NleStatus nle_raster_composite(NleRasterDocHandle* handle);
+const uint8_t* nle_raster_composite_data(const NleRasterDocHandle* handle);
+size_t nle_raster_composite_len(const NleRasterDocHandle* handle);
+
+NleStatus nle_raster_export_png(NleRasterDocHandle* handle, const char* output_png_path_utf8);
+NleStatus nle_raster_export_psd(NleRasterDocHandle* handle, const char* output_psd_path_utf8);
+NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHandle** out_handle);
 
 #ifdef __cplusplus
 }

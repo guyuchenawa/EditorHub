@@ -1,11 +1,17 @@
 #include "nle_engine_c_api.h"
 
 #include "audio/audio_engine.hpp"
+#include "audio/spectral_engine.hpp"
 #include "audio/vst3_host.hpp"
+#include "eval/timeline_eval.hpp"
 #include "media/media_engine.hpp"
+#include "midi/midi_engine.hpp"
+#include "midi/tsf_bridge.hpp"
 #include "processing/color_processing.hpp"
+#include "processing/image_encode.hpp"
 #include "processing/matting_engine.hpp"
 #include "processing/subtitle_engine.hpp"
+#include "raster/raster_engine.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -22,8 +28,14 @@ struct NleFrameBuffer {
     std::shared_ptr<const nle::media::FrameData> frame;
 };
 
+struct NleMidiEngineHandle {
+    std::unique_ptr<nle::midi::MidiEngine> owned;
+    nle::midi::MidiEngine* ptr = nullptr;
+};
+
 struct NleAudioEngineHandle {
     std::unique_ptr<nle::audio::AudioEngine> audio;
+    NleMidiEngineHandle embedded_midi;
 };
 
 struct NleLutHandle {
@@ -32,6 +44,10 @@ struct NleLutHandle {
 
 struct NleVst3PluginHandle {
     std::unique_ptr<nle::audio::Vst3PluginInstance> plugin;
+};
+
+struct NleRasterDocHandle {
+    std::unique_ptr<nle::raster::RasterDocument> doc;
 };
 
 namespace {
@@ -53,7 +69,7 @@ extern "C" {
 
 void nle_engine_version(uint32_t* major, uint32_t* minor, uint32_t* patch) {
     if (major) *major = 0;
-    if (minor) *minor = 1;
+    if (minor) *minor = 2;
     if (patch) *patch = 0;
 }
 
@@ -241,6 +257,7 @@ NleStatus nle_audio_create(
         handle->audio = std::make_unique<nle::audio::AudioEngine>(
             sample_rate, channels, ring_capacity_frames
         );
+        handle->embedded_midi.ptr = handle->audio->midi_engine();
         *out_handle = handle.release();
         return NLE_OK;
     });
@@ -646,6 +663,744 @@ NleStatus nle_vst3_process_stereo(
         return NLE_ERR_INVALID_ARG;
     }
     return handle->plugin->process_stereo(interleaved_stereo, frame_count);
+}
+
+NleStatus nle_vst3_process_midi_stereo(
+    NleVst3PluginHandle* handle,
+    const NleMidiRealtimeEvent* events,
+    size_t event_count,
+    float* interleaved_stereo,
+    size_t frame_count,
+    uint32_t sample_rate
+) {
+    if (!handle || !handle->plugin) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return handle->plugin->process_midi_stereo(events, event_count, interleaved_stereo, frame_count, sample_rate);
+}
+
+/* ==================== Timeline Evaluation, Tempo Map & PNG/Base64 ==================== */
+
+float nle_eval_cubic_bezier(float x1, float y1, float x2, float y2, float t) {
+    return nle::eval::evaluate_cubic_bezier(x1, y1, x2, y2, t);
+}
+
+NleStatus nle_eval_midi_tick_to_seconds(
+    const NleTempoChange* changes,
+    size_t change_count,
+    int64_t midi_tick,
+    double* out_seconds
+) {
+    if (!out_seconds) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::eval::TempoMap tm(changes, change_count);
+        *out_seconds = tm.midi_tick_to_seconds(midi_tick);
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_eval_midi_tick_to_sample(
+    const NleTempoChange* changes,
+    size_t change_count,
+    int64_t midi_tick,
+    uint32_t sample_rate,
+    int64_t* out_sample
+) {
+    if (!out_sample || sample_rate == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::eval::TempoMap tm(changes, change_count);
+        *out_sample = tm.midi_tick_to_sample(midi_tick, sample_rate);
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_eval_sample_to_midi_tick(
+    const NleTempoChange* changes,
+    size_t change_count,
+    int64_t sample_index,
+    uint32_t sample_rate,
+    int64_t* out_midi_tick
+) {
+    if (!out_midi_tick || sample_rate == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::eval::TempoMap tm(changes, change_count);
+        *out_midi_tick = tm.sample_to_midi_tick(sample_index, sample_rate);
+        return NLE_OK;
+    });
+}
+
+uint32_t nle_proc_has_stb_image_write(void) {
+    return nle::processing::has_stb_image_write() ? 1u : 0u;
+}
+
+NleStatus nle_proc_encode_rgba8_to_png(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* out_buf,
+    size_t out_cap,
+    size_t* out_len
+) {
+    if (!out_len) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_len = 0;
+    return ffi_guard([&]() -> NleStatus {
+        std::vector<uint8_t> png;
+        const NleStatus st = nle::processing::encode_rgba8_to_png(rgba, width, height, png);
+        if (st != NLE_OK) {
+            return st;
+        }
+        *out_len = png.size();
+        if (!out_buf || out_cap < png.size()) {
+            return NLE_ERR_OUT_OF_MEMORY;
+        }
+        std::memcpy(out_buf, png.data(), png.size());
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_proc_encode_rgba8_to_base64_png(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    char* out_ascii,
+    size_t out_cap,
+    size_t* out_len
+) {
+    if (!out_len) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_len = 0;
+    return ffi_guard([&]() -> NleStatus {
+        std::string b64;
+        const NleStatus st = nle::processing::encode_rgba8_to_base64_png(rgba, width, height, b64);
+        if (st != NLE_OK) {
+            return st;
+        }
+        *out_len = b64.size();
+        if (!out_ascii || out_cap < b64.size() + 1) {
+            return NLE_ERR_OUT_OF_MEMORY;
+        }
+        std::memcpy(out_ascii, b64.data(), b64.size());
+        out_ascii[b64.size()] = '\0';
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_media_export_video_audio(
+    NleEngineHandle* handle,
+    const char* output_path_utf8,
+    const NleMediaExportConfig* config,
+    const uint8_t* const* video_frames_rgba8,
+    size_t video_frame_count,
+    const float* interleaved_audio_pcm,
+    size_t audio_frame_count
+) {
+    if (!handle || !handle->media || !output_path_utf8 || !config) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->media->export_video_audio(
+            output_path_utf8,
+            *config,
+            video_frames_rgba8,
+            video_frame_count,
+            interleaved_audio_pcm,
+            audio_frame_count
+        );
+    });
+}
+
+/* ==================== Phase 5: MIDI Engine ==================== */
+
+uint32_t nle_midi_has_tsf(void) {
+    return nle::midi::SoundFontSynth::has_tsf() ? 1u : 0u;
+}
+
+NleStatus nle_midi_create(uint32_t sample_rate, NleMidiEngineHandle** out_handle) {
+    if (!out_handle || sample_rate == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto h = std::make_unique<NleMidiEngineHandle>();
+        h->owned = std::make_unique<nle::midi::MidiEngine>(sample_rate);
+        h->ptr = h->owned.get();
+        *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+void nle_midi_destroy(NleMidiEngineHandle* handle) {
+    if (handle && handle->owned) {
+        delete handle;
+    }
+}
+
+NleMidiEngineHandle* nle_audio_get_midi_engine(NleAudioEngineHandle* audio_handle) {
+    if (!audio_handle || !audio_handle->embedded_midi.ptr) {
+        return nullptr;
+    }
+    return &audio_handle->embedded_midi;
+}
+
+NleStatus nle_midi_set_synth_mode(NleMidiEngineHandle* handle, NleMidiSynthMode mode) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    handle->ptr->set_synth_mode(mode);
+    return NLE_OK;
+}
+
+NleMidiSynthMode nle_midi_get_synth_mode(const NleMidiEngineHandle* handle) {
+    if (!handle || !handle->ptr) {
+        return NLE_MIDI_SYNTH_POLYSYNTH;
+    }
+    return handle->ptr->synth_mode();
+}
+
+NleStatus nle_midi_set_polysynth_params(NleMidiEngineHandle* handle, const NlePolySynthParams* params) {
+    if (!handle || !handle->ptr || !params) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    handle->ptr->set_polysynth_params(*params);
+    return NLE_OK;
+}
+
+NleStatus nle_midi_get_polysynth_params(const NleMidiEngineHandle* handle, NlePolySynthParams* out_params) {
+    if (!handle || !handle->ptr || !out_params) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    handle->ptr->get_polysynth_params(*out_params);
+    return NLE_OK;
+}
+
+NleStatus nle_midi_load_soundfont(NleMidiEngineHandle* handle, const char* sf2_path_utf8) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return handle->ptr->load_soundfont(sf2_path_utf8);
+}
+
+uint32_t nle_midi_is_soundfont_loaded(const NleMidiEngineHandle* handle) {
+    if (!handle || !handle->ptr) {
+        return 0u;
+    }
+    return handle->ptr->is_soundfont_loaded() ? 1u : 0u;
+}
+
+NleStatus nle_midi_set_soundfont_preset(NleMidiEngineHandle* handle, uint8_t channel, uint32_t preset_index) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    handle->ptr->set_soundfont_preset(channel, preset_index);
+    return NLE_OK;
+}
+
+NleStatus nle_midi_set_metronome(
+    NleMidiEngineHandle* handle,
+    uint32_t enabled,
+    double bpm,
+    uint32_t numerator,
+    float gain
+) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    handle->ptr->set_metronome(enabled != 0, bpm, numerator, gain);
+    return NLE_OK;
+}
+
+NleStatus nle_midi_set_transport_playing(NleMidiEngineHandle* handle, uint32_t playing) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    handle->ptr->set_transport_playing(playing != 0);
+    return NLE_OK;
+}
+
+NleStatus nle_midi_send_realtime_event(NleMidiEngineHandle* handle, const NleMidiRealtimeEvent* ev) {
+    if (!handle || !handle->ptr || !ev) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return handle->ptr->enqueue_realtime_event(*ev) ? NLE_OK : NLE_ERR_OUT_OF_MEMORY;
+}
+
+NleStatus nle_midi_note_on(NleMidiEngineHandle* handle, uint8_t channel, uint8_t pitch, uint8_t velocity) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return handle->ptr->enqueue_note_on(channel, pitch, velocity) ? NLE_OK : NLE_ERR_OUT_OF_MEMORY;
+}
+
+NleStatus nle_midi_note_off(NleMidiEngineHandle* handle, uint8_t channel, uint8_t pitch) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return handle->ptr->enqueue_note_off(channel, pitch) ? NLE_OK : NLE_ERR_OUT_OF_MEMORY;
+}
+
+NleStatus nle_midi_all_notes_off(NleMidiEngineHandle* handle) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    handle->ptr->enqueue_all_notes_off();
+    return NLE_OK;
+}
+
+NleStatus nle_midi_list_input_devices(
+    NleMidiDeviceInfo* out_devices,
+    size_t max_devices,
+    size_t* out_count
+) {
+    if (!out_count) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::midi::MidiEngine::list_input_devices(out_devices, max_devices, *out_count);
+    });
+}
+
+NleStatus nle_midi_open_input_device(NleMidiEngineHandle* handle, uint32_t device_index) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->ptr->open_input_device(device_index);
+    });
+}
+
+void nle_midi_close_input_device(NleMidiEngineHandle* handle) {
+    if (handle && handle->ptr) {
+        handle->ptr->close_input_device();
+    }
+}
+
+uint32_t nle_midi_is_input_device_open(const NleMidiEngineHandle* handle) {
+    if (!handle || !handle->ptr) {
+        return 0u;
+    }
+    return handle->ptr->is_input_device_open() ? 1u : 0u;
+}
+
+NleStatus nle_midi_poll_recorded_events(
+    NleMidiEngineHandle* handle,
+    NleMidiRealtimeEvent* out_events,
+    size_t max_events,
+    size_t* out_count
+) {
+    if (!handle || !handle->ptr || !out_events || !out_count) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_count = handle->ptr->poll_recorded_events(out_events, max_events);
+    return NLE_OK;
+}
+
+NleStatus nle_midi_quantize_notes(
+    NleMidiNote* notes,
+    size_t note_count,
+    int64_t grid_ticks,
+    float strength
+) {
+    return nle::midi::MidiEngine::quantize_notes(notes, note_count, grid_ticks, strength);
+}
+
+NleStatus nle_midi_import_smf_file(
+    const char* path_utf8,
+    NleMidiNote* out_notes,
+    size_t max_notes,
+    size_t* out_note_count,
+    NleTempoChange* out_tempos,
+    size_t max_tempos,
+    size_t* out_tempo_count,
+    int64_t* out_duration_ticks
+) {
+    if (!out_note_count) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_note_count = 0;
+    if (out_tempo_count) *out_tempo_count = 0;
+    if (out_duration_ticks) *out_duration_ticks = 0;
+
+    return ffi_guard([&]() -> NleStatus {
+        nle::midi::SmfDocument doc;
+        const NleStatus st = nle::midi::MidiEngine::parse_smf_file(path_utf8, doc);
+        if (st != NLE_OK) {
+            return st;
+        }
+        const size_t n_copy = (out_notes && max_notes > 0) ? std::min(doc.notes.size(), max_notes) : 0;
+        if (n_copy > 0) {
+            std::memcpy(out_notes, doc.notes.data(), n_copy * sizeof(NleMidiNote));
+        }
+        *out_note_count = n_copy;
+
+        if (out_tempo_count) {
+            const size_t t_copy = (out_tempos && max_tempos > 0) ? std::min(doc.tempo_changes.size(), max_tempos) : 0;
+            if (t_copy > 0) {
+                std::memcpy(out_tempos, doc.tempo_changes.data(), t_copy * sizeof(NleTempoChange));
+            }
+            *out_tempo_count = t_copy;
+        }
+        if (out_duration_ticks) {
+            *out_duration_ticks = doc.duration_ticks;
+        }
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_midi_export_smf_file(
+    const char* path_utf8,
+    const NleMidiNote* notes,
+    size_t note_count,
+    const NleMidiCcEvent* cc_events,
+    size_t cc_count,
+    const NleTempoChange* tempo_changes,
+    size_t tempo_count
+) {
+    return ffi_guard([&]() -> NleStatus {
+        nle::midi::SmfDocument doc;
+        if (notes && note_count > 0) {
+            doc.notes.assign(notes, notes + note_count);
+        }
+        if (cc_events && cc_count > 0) {
+            doc.cc_events.assign(cc_events, cc_events + cc_count);
+        }
+        if (tempo_changes && tempo_count > 0) {
+            doc.tempo_changes.assign(tempo_changes, tempo_changes + tempo_count);
+        }
+        return nle::midi::MidiEngine::export_smf_file(path_utf8, doc);
+    });
+}
+
+NleStatus nle_midi_render_clip_pcm(
+    NleMidiEngineHandle* handle,
+    const NleMidiNote* notes,
+    size_t note_count,
+    const NleMidiCcEvent* cc_events,
+    size_t cc_count,
+    const NleMidiPitchBendEvent* bend_events,
+    size_t bend_count,
+    const NleTempoChange* tempo_changes,
+    size_t tempo_count,
+    NleVst3PluginHandle* vsti_optional,
+    float* out_interleaved_stereo,
+    size_t frame_count
+) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->ptr->render_clip_pcm(
+            notes, note_count,
+            cc_events, cc_count,
+            bend_events, bend_count,
+            tempo_changes, tempo_count,
+            vsti_optional ? vsti_optional->plugin.get() : nullptr,
+            out_interleaved_stereo,
+            frame_count
+        );
+    });
+}
+
+NleStatus nle_midi_bounce_clip_wav(
+    NleMidiEngineHandle* handle,
+    const NleMidiNote* notes,
+    size_t note_count,
+    const NleMidiCcEvent* cc_events,
+    size_t cc_count,
+    const NleMidiPitchBendEvent* bend_events,
+    size_t bend_count,
+    const NleTempoChange* tempo_changes,
+    size_t tempo_count,
+    NleVst3PluginHandle* vsti_optional,
+    size_t frame_count,
+    const char* output_wav_path_utf8
+) {
+    if (!handle || !handle->ptr) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->ptr->bounce_clip_to_wav(
+            notes, note_count,
+            cc_events, cc_count,
+            bend_events, bend_count,
+            tempo_changes, tempo_count,
+            vsti_optional ? vsti_optional->plugin.get() : nullptr,
+            frame_count,
+            output_wav_path_utf8
+        );
+    });
+}
+
+/* ==================== Phase 6.1: AU Spectral & EBU R128 LUFS ==================== */
+
+uint32_t nle_audio_has_pocketfft(void) {
+    return nle::audio::has_pocketfft() ? 1u : 0u;
+}
+
+NleStatus nle_audio_render_spectrogram_rgba8(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t fft_size,
+    uint32_t hop_size,
+    uint32_t out_width,
+    uint32_t out_height,
+    uint8_t* out_rgba
+) {
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::render_spectrogram_rgba8(
+            interleaved_pcm, frame_count, channels, fft_size, hop_size, out_width, out_height, out_rgba
+        );
+    });
+}
+
+NleStatus nle_audio_capture_noise_print(
+    const float* noise_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t fft_size,
+    float* out_profile,
+    size_t profile_len
+) {
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::capture_noise_print(
+            noise_pcm, frame_count, channels, fft_size, out_profile, profile_len
+        );
+    });
+}
+
+NleStatus nle_audio_spectral_denoise(
+    const float* in_pcm,
+    float* out_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t fft_size,
+    const float* noise_profile,
+    size_t profile_len,
+    float reduction_strength
+) {
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::spectral_denoise_with_print(
+            in_pcm, out_pcm, frame_count, channels, fft_size, noise_profile, profile_len, reduction_strength
+        );
+    });
+}
+
+NleStatus nle_audio_spectral_attenuate_region(
+    const float* in_pcm,
+    float* out_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels,
+    uint32_t fft_size,
+    const NleSpectralRegion* region
+) {
+    if (!region) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::spectral_attenuate_region(
+            in_pcm, out_pcm, frame_count, sample_rate, channels, fft_size, *region
+        );
+    });
+}
+
+NleStatus nle_audio_measure_loudness(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels,
+    NleLoudnessMetrics* out_metrics
+) {
+    if (!out_metrics) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::measure_ebu_r128_loudness(
+            interleaved_pcm, frame_count, sample_rate, channels, *out_metrics
+        );
+    });
+}
+
+/* ==================== Phase 6.2: PS Sparse Tile Raster Engine ==================== */
+
+NleStatus nle_raster_create(uint32_t width, uint32_t height, NleRasterDocHandle** out_handle) {
+    if (!out_handle || width < 16 || height < 16) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto h = std::make_unique<NleRasterDocHandle>();
+        h->doc = std::make_unique<nle::raster::RasterDocument>(width, height);
+        *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+void nle_raster_destroy(NleRasterDocHandle* handle) {
+    delete handle;
+}
+
+uint32_t nle_raster_width(const NleRasterDocHandle* handle) {
+    return (handle && handle->doc) ? handle->doc->width() : 0u;
+}
+
+uint32_t nle_raster_height(const NleRasterDocHandle* handle) {
+    return (handle && handle->doc) ? handle->doc->height() : 0u;
+}
+
+size_t nle_raster_layer_count(const NleRasterDocHandle* handle) {
+    return (handle && handle->doc) ? handle->doc->layer_count() : 0u;
+}
+
+size_t nle_raster_allocated_tiles(const NleRasterDocHandle* handle) {
+    return (handle && handle->doc) ? handle->doc->allocated_tile_count() : 0u;
+}
+
+NleStatus nle_raster_add_layer(
+    NleRasterDocHandle* handle,
+    const char* name_utf8,
+    uint32_t* out_layer_index
+) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        const uint32_t idx = handle->doc->add_layer(name_utf8 ? std::string(name_utf8) : std::string());
+        if (out_layer_index) {
+            *out_layer_index = idx;
+        }
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_raster_remove_layer(NleRasterDocHandle* handle, uint32_t layer_index) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->remove_layer(layer_index);
+    });
+}
+
+NleStatus nle_raster_set_layer_props(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t visible,
+    float opacity,
+    NleRasterBlendMode blend_mode
+) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return handle->doc->set_layer_props(layer_index, visible != 0, opacity, blend_mode);
+}
+
+NleStatus nle_raster_get_layer_info(
+    const NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    NleRasterLayerInfo* out_info
+) {
+    if (!handle || !handle->doc || !out_info) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return handle->doc->get_layer_info(layer_index, *out_info);
+}
+
+NleStatus nle_raster_fill_layer_solid(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->fill_layer_solid(layer_index, r, g, b, a);
+    });
+}
+
+NleStatus nle_raster_paint_stroke(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    const NleBrushStroke* stroke
+) {
+    if (!handle || !handle->doc || !stroke) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->paint_stroke(layer_index, *stroke);
+    });
+}
+
+uint32_t nle_raster_undo(NleRasterDocHandle* handle) {
+    return (handle && handle->doc && handle->doc->undo()) ? 1u : 0u;
+}
+
+uint32_t nle_raster_redo(NleRasterDocHandle* handle) {
+    return (handle && handle->doc && handle->doc->redo()) ? 1u : 0u;
+}
+
+NleStatus nle_raster_composite(NleRasterDocHandle* handle) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->composite();
+    });
+}
+
+const uint8_t* nle_raster_composite_data(const NleRasterDocHandle* handle) {
+    return (handle && handle->doc) ? handle->doc->composite_rgba_data() : nullptr;
+}
+
+size_t nle_raster_composite_len(const NleRasterDocHandle* handle) {
+    return (handle && handle->doc) ? handle->doc->composite_rgba_len() : 0u;
+}
+
+NleStatus nle_raster_export_png(NleRasterDocHandle* handle, const char* output_png_path_utf8) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->export_png(output_png_path_utf8);
+    });
+}
+
+NleStatus nle_raster_export_psd(NleRasterDocHandle* handle, const char* output_psd_path_utf8) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->export_psd(output_psd_path_utf8);
+    });
+}
+
+NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHandle** out_handle) {
+    if (!out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto h = std::make_unique<NleRasterDocHandle>();
+        const NleStatus st = nle::raster::RasterDocument::import_psd(input_psd_path_utf8, h->doc);
+        if (st != NLE_OK) {
+            return st;
+        }
+        *out_handle = h.release();
+        return NLE_OK;
+    });
 }
 
 } // extern "C"

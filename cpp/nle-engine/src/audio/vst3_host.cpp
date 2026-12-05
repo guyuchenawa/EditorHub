@@ -1,4 +1,5 @@
 #include "audio/vst3_host.hpp"
+#include "midi/midi_engine.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -62,8 +63,16 @@ Vst3PluginInstance::Vst3PluginInstance(
         param_count_ = 2;
         params_[0].store(0.3f, std::memory_order_relaxed); // drive
         params_[1].store(0.8f, std::memory_order_relaxed); // output trim
+    } else if (kind_ == Kind::BuiltinPolySynthVsti) {
+        param_count_ = 4;
+        params_[0].store(0.45f, std::memory_order_relaxed); // filter cutoff norm
+        params_[1].store(0.25f, std::memory_order_relaxed); // resonance
+        params_[2].store(0.20f, std::memory_order_relaxed); // release
+        params_[3].store(0.65f, std::memory_order_relaxed); // gain
+        vsti_synth_ = std::make_unique<nle::midi::PolySynth>(48000);
     } else {
         param_count_ = 4;
+        vsti_synth_ = std::make_unique<nle::midi::PolySynth>(48000);
     }
 }
 
@@ -130,6 +139,69 @@ NleStatus Vst3PluginInstance::process_stereo(float* interleaved_stereo, size_t f
     return NLE_OK;
 }
 
+NleStatus Vst3PluginInstance::process_midi_stereo(
+    const NleMidiRealtimeEvent* events,
+    size_t event_count,
+    float* interleaved_stereo,
+    size_t frame_count,
+    uint32_t sample_rate
+) noexcept {
+    if (!interleaved_stereo) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    if (frame_count == 0) {
+        return NLE_OK;
+    }
+    if (!vsti_synth_) {
+        return process_stereo(interleaved_stereo, frame_count);
+    }
+
+    if (sample_rate > 0) {
+        vsti_synth_->set_sample_rate(sample_rate);
+    }
+    NlePolySynthParams sp{};
+    sp.waveform = NLE_MIDI_OSC_SAW;
+    sp.attack_sec = 0.008f;
+    sp.decay_sec = 0.16f;
+    sp.sustain_level = 0.65f;
+    sp.release_sec = 0.05f + params_[2].load(std::memory_order_relaxed) * 1.5f;
+    sp.filter_cutoff_hz = 250.0f + params_[0].load(std::memory_order_relaxed) * 10000.0f;
+    sp.filter_resonance = params_[1].load(std::memory_order_relaxed) * 0.85f;
+    sp.master_gain = 0.15f + params_[3].load(std::memory_order_relaxed) * 0.6f;
+    vsti_synth_->set_params(sp);
+
+    // Sample-accurate sub-block splitting (strictly zero heap allocations)
+    size_t cursor = 0;
+    if (events) {
+        for (size_t i = 0; i < event_count; ++i) {
+            const auto& ev = events[i];
+            const size_t ev_pos = std::min<size_t>(ev.sample_offset, frame_count);
+            if (ev_pos > cursor) {
+                vsti_synth_->render_stereo_add(interleaved_stereo + cursor * 2, ev_pos - cursor);
+                cursor = ev_pos;
+            }
+            const uint8_t type = ev.status & 0xF0u;
+            const uint8_t ch = ev.status & 0x0Fu;
+            if (type == 0x90u && ev.data2 > 0) {
+                vsti_synth_->note_on(ch, ev.data1, ev.data2);
+            } else if (type == 0x80u || (type == 0x90u && ev.data2 == 0)) {
+                vsti_synth_->note_off(ch, ev.data1);
+            } else if (type == 0xB0u) {
+                vsti_synth_->control_change(ch, ev.data1, ev.data2);
+            } else if (type == 0xE0u) {
+                const int16_t bend = static_cast<int16_t>(
+                    ((static_cast<int>(ev.data2 & 0x7Fu) << 7) | static_cast<int>(ev.data1 & 0x7Fu)) - 8192
+                );
+                vsti_synth_->pitch_bend(ch, bend);
+            }
+        }
+    }
+    if (cursor < frame_count) {
+        vsti_synth_->render_stereo_add(interleaved_stereo + cursor * 2, frame_count - cursor);
+    }
+    return NLE_OK;
+}
+
 NleStatus Vst3PluginInstance::scan_directory(
     const char* dir_utf8,
     NleVst3PluginInfo* out_plugins,
@@ -151,9 +223,10 @@ NleStatus Vst3PluginInstance::scan_directory(
         ++out_count;
     };
 
-    // Always expose built-in reference host DSP plugins first
+    // Always expose built-in reference host DSP & VSTi plugins first
     emit("Stereo Widener (VST3 Host Ref)", "builtin://stereo-widener", 1);
     emit("Warm Tape Saturator (VST3 Host Ref)", "builtin://warm-tape", 1);
+    emit("Analog PolySynth (VSTi Ref)", "builtin://polysynth-vsti", 1);
 
     if (!dir_utf8 || dir_utf8[0] == '\0') {
         return NLE_OK;
@@ -195,6 +268,12 @@ NleStatus Vst3PluginInstance::load(
     if (path == "builtin://warm-tape") {
         out_instance = std::make_unique<Vst3PluginInstance>(
             path, "Warm Tape Saturator", Kind::BuiltinWarmTape, nullptr
+        );
+        return NLE_OK;
+    }
+    if (path == "builtin://polysynth-vsti") {
+        out_instance = std::make_unique<Vst3PluginInstance>(
+            path, "Analog PolySynth VSTi", Kind::BuiltinPolySynthVsti, nullptr
         );
         return NLE_OK;
     }

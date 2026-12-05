@@ -32,10 +32,13 @@ graph TD
     end
 
     subgraph Cpp["C++20 Core Engine (cpp/nle-engine, CMake)"]
-        capi["include/nle_engine_c_api.h (Pure C ABI, Opaque Handles, Zero-Copy Buffers)"]
-        media["src/media/ (FFmpeg C API HW Decode, LRU Cache, GOP Look-Ahead, Proxy, Muxer)"]
-        audio["src/audio/ (miniaudio 48kHz, Lock-Free RingBuffer, Master Clock, .peak, DSP, VST3 Hook)"]
+        capi["include/nle_engine_c_api.h (Pure C11 ABI, Opaque Handles, Zero-Copy Buffers)"]
+        eval["src/eval/ (Timeline Eval, Tempo Map, 960 PPQ Tick<->Sample, Cubic Bezier)"]
+        media["src/media/ (FFmpeg HW Decode/Mux Export, LRU Cache, Proxy, stb PNG/Base64)"]
+        audio["src/audio/ (miniaudio 48kHz, Lock-Free SPSC, DSP, VST3/VSTi, PocketFFT STFT, EBU R128 LUFS)"]
+        midi["src/midi/ (960 PPQ Sequencer, SMF .mid I/O, PolySynth, TinySoundFont, winmm Hardware MIDI)"]
         proc["src/processing/ (3D .cube LUT, YUV/NV12->RGBA, Bezier Mask, whisper.cpp / ORT)"]
+        raster["src/raster/ (PS 256x256 CoW Sparse Tile Layer Tree, Brush/Mask, Image/PSD I/O)"]
     end
 
     app --> ui
@@ -50,9 +53,12 @@ graph TD
     ffi --> core
 
     ffi -. "C ABI (static/shared link)" .-> capi
+    capi --> eval
     capi --> media
     capi --> audio
+    capi --> midi
     capi --> proc
+    capi --> raster
 ```
 
 ### Strict Cross-Language Isolation Rules
@@ -176,3 +182,11 @@ Reference template: [plugins/openai_compat_video.json](./plugins/openai_compat_v
 - **Phase 2**: Ripple/roll/slip/slide trim, nested sequences, keyframe Bezier editor, GPU WGSL blend/transitions/color wheels, I2V & First-Last Frame capture via C++20 engine.
 - **Phase 3**: HSL secondary, Bezier mask rasterizer + tracking, full `miniaudio` live device I/O + RNNoise/EQ/Compressor DSP, `cosmic-text` titles & C++ `whisper.cpp` offline captions.
 - **Phase 4**: Proxy transcoding pipeline, 4K/8K GPU zero-copy surface interop, on-demand ONNX Runtime C++ matting, VST3 host & Lua/WASM plugin ecosystem.
+- **Phase 5 (C++20 Core Expansion & Pro Audio MIDI Engine)**:
+  - Unified `src/eval/` (Tempo Map, 960 PPQ Tick <-> 48kHz Sample exact conversion, cubic Bezier keyframe evaluator), FFmpeg multi-track video+audio+MIDI export & C++ `stb_image_write` PNG/Base64 I2V encoder.
+  - Full `src/midi/` sequencer, SMF `.mid` Format 0/1 parser & writer, note quantizer, built-in metronome, 64-voice PolySynth + optional `TinySoundFont` (`tsf.h`) `.sf2` playback, sample-accurate VSTi MIDI routing in `vst3_host`, MIDI Bounce to PCM/WAV, and zero-bloat `winmm` hardware MIDI input via lock-free SPSC queues.
+  - Rust `nle-core` MIDI domain + Undo/Redo, `nle-engine-ffi` RAII MIDI bindings, Classic Apple HIG Solid Dark theme (`theme.rs`), and interactive Piano Roll + BPM/Metronome UI in `nle-ui`/`nle-app`.
+- **Phase 6 (AU Spectral Repair & PS Sparse Tile Raster Engine — 3-in-1 Suite)**:
+  - **P6.1 (AU Spectral & Mastering)**: `PocketFFT` STFT spectrogram heatmap, Noise Print capture & spectral denoising, spectral region attenuation repair, EBU R128 LUFS / True Peak metering, and dedicated `Audio` workspace in `nle-ui`.
+  - **P6.2 (PS Sparse Tile Engine)**: `256x256` Copy-on-Write (CoW) sparse tile layer tree in `src/raster/`, brush & mask engine, PNG/PSD I/O, `[ Photo | Video | Audio ]` top segmented workspace switcher, and zero-copy Photo canvas -> Video timeline preview integration.
+  - **P6.3 (Verification & Size Audit)**: Full CTest + `cargo test --workspace` + `--headless-smoke` + Release packaging & `< 400 MB` footprint audit.

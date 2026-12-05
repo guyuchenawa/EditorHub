@@ -10,6 +10,10 @@
 #include <mutex>
 #include <vector>
 
+namespace nle::midi {
+class MidiEngine;
+}
+
 namespace nle::audio {
 
 struct AudioDeviceBackend;
@@ -75,6 +79,8 @@ public:
 
     uint32_t sample_rate() const noexcept { return sample_rate_; }
     uint32_t channels() const noexcept { return channels_; }
+    nle::midi::MidiEngine* midi_engine() noexcept { return midi_engine_.get(); }
+    const nle::midi::MidiEngine* midi_engine() const noexcept { return midi_engine_.get(); }
 
     uint64_t clock_samples() const noexcept;
     double clock_seconds() const noexcept;
@@ -160,6 +166,9 @@ private:
     std::atomic<float> meter_rms_r_{0.0f};
 
     std::atomic<bool> device_running_{false};
+
+    // Embedded lock-free MIDI engine (destroyed AFTER device_backend_ stops)
+    std::unique_ptr<nle::midi::MidiEngine> midi_engine_;
 
     mutable std::mutex device_mutex_;
     // Declared AFTER ring_ and master_clock_samples_ so even fallback member destruction

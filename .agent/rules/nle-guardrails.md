@@ -28,11 +28,15 @@ Total distributable package size MUST remain strictly under **400MB**:
 
 Enforce strict separation between the C++20 engine and Rust application crates. Circular dependencies or upward coupling are FORBIDDEN:
 
-### C++20 Core Engine (`cpp/nle-engine`, CMake)
-- **`src/media/`**: Native FFmpeg C API (`libavformat`, `libavcodec`, `libswscale`, `libswresample`) with HW decode (D3D11VA/NVDEC/VideoToolbox/VAAPI), decode thread pool, LRU frame cache, GOP look-ahead, single-frame PNG/RGBA extraction (for AI I2V), Proxy transcoding, and multi-format export muxing.
-- **`src/audio/`**: `miniaudio` 48kHz low-latency I/O, lock-free SPSC ring buffers, Master Audio Clock (`std::atomic<uint64_t>`), multi-track mixer, SIMD-friendly `.peak` waveform peak computation, built-in DSP chain (EQ, compressor, limiter, RNNoise), and reserved VST3 host interface.
-- **`src/processing/`**: 3D `.cube` LUT parser & trilinear/tetrahedral evaluator, YUV/NV12 -> RGBA8/RGBA16F pixel conversion, Bezier mask rasterizer, and `whisper.cpp` / ONNX Runtime local inference wrappers.
-- **`include/nle_engine_c_api.h`**: Pure C99/C11 ABI with opaque handles (`NleEngineHandle*`, `NleAudioEngineHandle*`, `NleLutHandle*`) and contiguous buffer pointers / shared GPU texture handles.
+### C++20 Core Engine (`cpp/nle-engine`, CMake — Primary Compute Layer)
+- **MinGW-w64 Compatibility Rule**: All optional third-party C/C++ libraries (`miniaudio`, `TinySoundFont`, `stb_image_write`, `PocketFFT`) MUST be provisioned via `scripts/setup_native_deps.ps1` into gitignored `cpp/nle-engine/third_party/` and compile cleanly with zero warnings under MinGW-w64 GCC (`x86_64-pc-windows-gnu`). Never introduce MSVC/WinRT-only dependencies.
+- **`src/eval/`**: Unified timeline evaluation, Tempo Map (BPM/time signatures), exact 960 PPQ MIDI Tick <-> 48kHz sample conversion, and cubic Bezier keyframe solver.
+- **`src/media/`**: Native FFmpeg C API (`libavformat`, `libavcodec`, `libswscale`, `libswresample`) with HW decode (D3D11VA/NVDEC/VideoToolbox/VAAPI), decode thread pool, LRU frame cache, GOP look-ahead, single-frame PNG/Base64 & PPM extraction (`stb_image_write`), Proxy transcoding, and multi-track video+audio+MIDI export muxing.
+- **`src/audio/`**: `miniaudio` 48kHz low-latency I/O, lock-free SPSC ring buffers, Master Audio Clock (`std::atomic<uint64_t>`), multi-track mixer, SIMD-friendly `.peak` waveform peak computation, built-in DSP chain (EQ, compressor, limiter, denoiser), VST3/VSTi host interface with sample-accurate MIDI dispatch, `PocketFFT` STFT spectrogram & noise-print/region spectral repair, and EBU R128 LUFS / True Peak metering.
+- **`src/midi/`**: 960 PPQ sequencer, SMF `.mid` Format 0/1 read/write, note quantization, metronome, 64-voice virtual-analog PolySynth, optional `TinySoundFont` (`.sf2`), MIDI bounce to PCM/WAV, and `winmm` (Windows) / CoreMIDI / ALSA lock-free hardware MIDI input.
+- **`src/processing/`**: 3D `.cube` LUT parser & trilinear evaluator, YUV/NV12 -> RGBA8 pixel conversion, HSL secondary, Bezier mask rasterizer, SAD tracker, and `whisper.cpp` / ONNX Runtime local inference wrappers.
+- **`src/raster/`**: `256x256` Copy-on-Write (CoW) sparse tile layer tree, brush & layer mask engine, PNG/PSD read/write, and zero-copy composite buffer export for Video timeline layers.
+- **`include/nle_engine_c_api.h`**: Pure C11 ABI (`gcc -std=c11 -Wall -Wextra -Wpedantic -Werror`) with opaque handles and contiguous buffer pointers.
   - *Constraint*: **NEVER** pass C++ STL types across FFI. **NEVER** let C++ exceptions escape `extern "C"` functions (catch all exceptions at the boundary and return explicit `NleStatus` error codes).
 
 ### Rust Upper Application (`crates/`)
@@ -54,7 +58,8 @@ Enforce strict separation between the C++20 engine and Rust application crates. 
 
 1. **Zero UI Blocking**: Inside `egui` UI update functions, NEVER perform disk I/O, synchronous network calls, video decoding, or heavy allocations. Target `< 8ms` per UI frame.
 2. **Audio Clock Master**: The C++20 `miniaudio` output callback owns the master timeline clock (`std::atomic<uint64_t>` sample counter at 48kHz). Video PTS synchronizes to this clock.
-3. **Real-Time Audio Safety**: Inside the C++ `miniaudio` audio callback thread, NEVER allocate heap memory (`new`, `malloc`, `std::vector` growth), acquire blocking mutexes, or perform I/O. Use lock-free ring buffers.
+3. **Real-Time Audio Safety**: Inside the C++ `miniaudio` audio callback thread (including MIDI event dispatch, PolySynth/TinySoundFont rendering, VSTi audio render, and spectral ring capture), NEVER allocate heap memory (`new`, `malloc`, `std::vector` growth), acquire blocking mutexes, or perform I/O. Use lock-free SPSC queues/ring buffers.
+4. **Classic Apple HIG Solid Dark UI**: `nle-ui` uses opaque, high-contrast Classic Apple HIG Dark surfaces with crisp 1px borders and pro control density; Liquid Glass / frosted blur / translucent chrome are strictly prohibited.
 4. **C++ RAII & Memory Safety**: Manage all FFmpeg `AVFormatContext` / `AVCodecContext` / `AVFrame` and engine resources using custom-deleter `std::unique_ptr` RAII wrappers.
 5. **GPU-First Video Compositing**: Timeline compositing, scaling, rotation, blending, transitions, and viewport rendering run on GPU via `wgpu` WGSL shaders; heavy codec/color/audio/local-AI kernels run in C++20 with zero unnecessary copies across the C ABI.
 

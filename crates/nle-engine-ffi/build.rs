@@ -62,20 +62,35 @@ fn main() {
         "CMakeLists.txt",
         "include/nle_engine_c_api.h",
         "src/c_api.cpp",
+        "src/eval/timeline_eval.hpp",
+        "src/eval/timeline_eval.cpp",
         "src/media/media_engine.hpp",
         "src/media/media_engine.cpp",
         "src/audio/audio_engine.hpp",
         "src/audio/audio_engine.cpp",
         "src/audio/audio_device_miniaudio.cpp",
+        "src/audio/spectral_engine.hpp",
+        "src/audio/spectral_engine.cpp",
         "src/audio/vst3_host.cpp",
         "src/audio/vst3_host.hpp",
+        "src/midi/midi_engine.hpp",
+        "src/midi/midi_engine.cpp",
+        "src/midi/tsf_bridge.hpp",
+        "src/midi/tsf_bridge.cpp",
         "src/processing/color_processing.hpp",
         "src/processing/color_processing.cpp",
+        "src/processing/image_encode.hpp",
+        "src/processing/image_encode.cpp",
         "src/processing/matting_engine.hpp",
         "src/processing/matting_engine.cpp",
         "src/processing/subtitle_engine.hpp",
         "src/processing/subtitle_engine.cpp",
+        "src/raster/raster_engine.hpp",
+        "src/raster/raster_engine.cpp",
         "third_party/miniaudio/miniaudio.h",
+        "third_party/tsf/tsf.h",
+        "third_party/stb/stb_image_write.h",
+        "third_party/pocketfft/pocketfft_hdronly.h",
     ] {
         println!("cargo:rerun-if-changed={}", cpp_dir.join(rel).display());
     }
@@ -157,11 +172,13 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     }
 
-    // Link system audio libraries when miniaudio is compiled in
+    // Link system audio & hardware MIDI libraries
+    if target.contains("windows") {
+        println!("cargo:rustc-link-lib=winmm");
+    }
     if miniaudio_enabled {
         if target.contains("windows") {
             println!("cargo:rustc-link-lib=ole32");
-            println!("cargo:rustc-link-lib=winmm");
             println!("cargo:rustc-link-lib=uuid");
         } else if target.contains("linux") {
             println!("cargo:rustc-link-lib=pthread");

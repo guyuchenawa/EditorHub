@@ -2,12 +2,12 @@
 .SYNOPSIS
   Packages EditorHub for Windows (x86_64):
     1. Standalone portable folder: dist/EditorHub/EditorHub.exe (+ 5 FFmpeg DLLs + plugins/)
-    2. Portable ZIP archive: dist/EditorHub-0.1.0-win64-portable.zip
-    3. Single-file Windows Setup EXE: dist/EditorHub-0.1.0-win64-Setup.exe (native C++20 SFX stub)
+    2. Portable ZIP archive: dist/EditorHub-0.2.0-win64-portable.zip
+    3. Single-file Windows Setup EXE: dist/EditorHub-0.2.0-win64-Setup.exe (native C++20 SFX stub)
 #>
 param(
     [switch]$SkipBuild,
-    [string]$Version = "0.1.0"
+    [string]$Version = "0.2.0"
 )
 
 $ErrorActionPreference = "Stop"

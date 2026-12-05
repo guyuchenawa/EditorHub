@@ -1,10 +1,10 @@
-//! Memory-safe RAII Rust wrapper over the C++20 `nle-engine` C ABI (`nle_engine_c_api.h`).
+﻿//! Memory-safe RAII Rust wrapper over the C++20 `nle-engine` C ABI (`nle_engine_c_api.h`).
 
 pub mod sys;
 
-use std::ffi::{c_char, CString};
+use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 use std::slice;
 
 use nle_core::TimeTicks;
@@ -12,9 +12,13 @@ use thiserror::Error;
 
 pub use sys::{
     NleAudioMeterLevels as AudioMeterLevels, NleBezierVertex as BezierVertex,
-    NleDspChainParams as DspChainParams, NleDspParams as DspParams,
-    NleHslSecondaryParams as HslSecondaryParamsC, NleMediaInfo as MediaInfo,
-    NlePeakBin as PeakBin, NleVec2 as Vec2,
+    NleBrushStroke as BrushStroke, NleDspChainParams as DspChainParams, NleDspParams as DspParams,
+    NleHslSecondaryParams as HslSecondaryParamsC, NleLoudnessMetrics as LoudnessMetrics,
+    NleMediaExportConfig as MediaExportConfig, NleMediaInfo as MediaInfo,
+    NleMidiRealtimeEvent as MidiRealtimeEvent, NleMidiSynthMode as MidiSynthMode,
+    NlePeakBin as PeakBin, NlePolySynthParams as PolySynthParams,
+    NleRasterBlendMode as RasterBlendMode, NleSpectralRegion as SpectralRegion, NleStatus,
+    NleVec2 as Vec2,
 };
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -846,6 +850,906 @@ impl Vst3Plugin {
         };
         check_status(status)
     }
+
+    pub fn process_midi_stereo(
+        &self,
+        events: &[MidiRealtimeEvent],
+        interleaved_stereo: &mut [f32],
+        sample_rate: u32,
+    ) -> Result<(), EngineError> {
+        if interleaved_stereo.len() % 2 != 0 {
+            return Err(EngineError::InvalidArg);
+        }
+        let frames = interleaved_stereo.len() / 2;
+        check_status(unsafe {
+            sys::nle_vst3_process_midi_stereo(
+                self.raw.as_ptr(),
+                if events.is_empty() { ptr::null() } else { events.as_ptr() },
+                events.len(),
+                interleaved_stereo.as_mut_ptr(),
+                frames,
+                sample_rate,
+            )
+        })
+    }
+
+    pub(crate) fn as_raw_ptr(&self) -> *mut sys::NleVst3PluginHandle {
+        self.raw.as_ptr()
+    }
+}
+
+/* ==================== Phase 5: Eval, PNG/Base64, Export & MIDI FFI ==================== */
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidiDeviceInfo {
+    pub device_index: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImportedMidiFile {
+    pub notes: Vec<nle_core::MidiNote>,
+    pub tempos: Vec<nle_core::TempoChange>,
+    pub duration_ticks: i64,
+}
+
+fn to_c_tempos(changes: &[nle_core::TempoChange]) -> Vec<sys::NleTempoChange> {
+    changes
+        .iter()
+        .map(|c| sys::NleTempoChange {
+            tick: c.tick,
+            bpm: c.bpm,
+            numerator: c.numerator,
+            denominator: c.denominator,
+        })
+        .collect()
+}
+
+fn to_c_notes(notes: &[nle_core::MidiNote]) -> Vec<sys::NleMidiNote> {
+    notes
+        .iter()
+        .map(|n| sys::NleMidiNote {
+            start_tick: n.start_tick,
+            duration_tick: n.duration_tick,
+            pitch: n.pitch,
+            velocity: n.velocity,
+            channel: n.channel,
+            _pad: 0,
+        })
+        .collect()
+}
+
+fn to_c_cc(cc_events: &[nle_core::MidiCcEvent]) -> Vec<sys::NleMidiCcEvent> {
+    cc_events
+        .iter()
+        .map(|c| sys::NleMidiCcEvent {
+            tick: c.tick,
+            controller: c.controller,
+            value: c.value,
+            channel: c.channel,
+            _pad: 0,
+        })
+        .collect()
+}
+
+fn to_c_bends(bends: &[nle_core::MidiPitchBendEvent]) -> Vec<sys::NleMidiPitchBendEvent> {
+    bends
+        .iter()
+        .map(|b| sys::NleMidiPitchBendEvent {
+            tick: b.tick,
+            value: b.value,
+            channel: b.channel,
+            _pad: 0,
+        })
+        .collect()
+}
+
+pub fn eval_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    unsafe { sys::nle_eval_cubic_bezier(x1, y1, x2, y2, t) }
+}
+
+pub fn eval_midi_tick_to_sample(
+    changes: &[nle_core::TempoChange],
+    midi_tick: i64,
+    sample_rate: u32,
+) -> Result<i64, EngineError> {
+    let c_tempos = to_c_tempos(changes);
+    let mut out = 0i64;
+    check_status(unsafe {
+        sys::nle_eval_midi_tick_to_sample(
+            if c_tempos.is_empty() { ptr::null() } else { c_tempos.as_ptr() },
+            c_tempos.len(),
+            midi_tick,
+            sample_rate,
+            &mut out,
+        )
+    })?;
+    Ok(out)
+}
+
+pub fn eval_sample_to_midi_tick(
+    changes: &[nle_core::TempoChange],
+    sample_index: i64,
+    sample_rate: u32,
+) -> Result<i64, EngineError> {
+    let c_tempos = to_c_tempos(changes);
+    let mut out = 0i64;
+    check_status(unsafe {
+        sys::nle_eval_sample_to_midi_tick(
+            if c_tempos.is_empty() { ptr::null() } else { c_tempos.as_ptr() },
+            c_tempos.len(),
+            sample_index,
+            sample_rate,
+            &mut out,
+        )
+    })?;
+    Ok(out)
+}
+
+pub fn has_stb_image_write() -> bool {
+    unsafe { sys::nle_proc_has_stb_image_write() != 0 }
+}
+
+pub fn encode_rgba8_to_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, EngineError> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(EngineError::InvalidArg)?;
+    if rgba.len() < expected || width == 0 || height == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let mut out = vec![0u8; expected + 1024];
+    let mut len = 0usize;
+    let st = unsafe {
+        sys::nle_proc_encode_rgba8_to_png(rgba.as_ptr(), width, height, out.as_mut_ptr(), out.len(), &mut len)
+    };
+    if st == NleStatus::ErrOutOfMemory && len > 0 {
+        out.resize(len, 0);
+        check_status(unsafe {
+            sys::nle_proc_encode_rgba8_to_png(rgba.as_ptr(), width, height, out.as_mut_ptr(), out.len(), &mut len)
+        })?;
+    } else {
+        check_status(st)?;
+    }
+    out.truncate(len);
+    Ok(out)
+}
+
+pub fn encode_rgba8_to_base64_png(rgba: &[u8], width: u32, height: u32) -> Result<String, EngineError> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or(EngineError::InvalidArg)?;
+    if rgba.len() < expected || width == 0 || height == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let mut out = vec![0u8; (expected * 4 / 3) + 2048];
+    let mut len = 0usize;
+    let st = unsafe {
+        sys::nle_proc_encode_rgba8_to_base64_png(
+            rgba.as_ptr(),
+            width,
+            height,
+            out.as_mut_ptr() as *mut c_char,
+            out.len(),
+            &mut len,
+        )
+    };
+    if st == NleStatus::ErrOutOfMemory && len > 0 {
+        out.resize(len + 1, 0);
+        check_status(unsafe {
+            sys::nle_proc_encode_rgba8_to_base64_png(
+                rgba.as_ptr(),
+                width,
+                height,
+                out.as_mut_ptr() as *mut c_char,
+                out.len(),
+                &mut len,
+            )
+        })?;
+    } else {
+        check_status(st)?;
+    }
+    out.truncate(len);
+    String::from_utf8(out).map_err(|_| EngineError::Internal)
+}
+
+impl NleEngine {
+    pub fn export_video_audio(
+        &self,
+        output_path: &str,
+        config: MediaExportConfig,
+        video_frames_rgba8: &[&[u8]],
+        interleaved_audio_pcm: &[f32],
+    ) -> Result<(), EngineError> {
+        let c_out = CString::new(output_path).map_err(|_| EngineError::InteriorNul)?;
+        let ptrs: Vec<*const u8> = video_frames_rgba8.iter().map(|f| f.as_ptr()).collect();
+        let ch = config.audio_channels.max(1) as usize;
+        let audio_frames = interleaved_audio_pcm.len() / ch;
+        check_status(unsafe {
+            sys::nle_media_export_video_audio(
+                self.raw.as_ptr(),
+                c_out.as_ptr(),
+                &config,
+                if ptrs.is_empty() { ptr::null() } else { ptrs.as_ptr() },
+                ptrs.len(),
+                if interleaved_audio_pcm.is_empty() {
+                    ptr::null()
+                } else {
+                    interleaved_audio_pcm.as_ptr()
+                },
+                audio_frames,
+            )
+        })
+    }
+}
+
+pub fn has_tinysoundfont() -> bool {
+    unsafe { sys::nle_midi_has_tsf() != 0 }
+}
+
+pub fn midi_list_input_devices() -> Result<Vec<MidiDeviceInfo>, EngineError> {
+    let mut raw = vec![
+        sys::NleMidiDeviceInfo {
+            device_index: 0,
+            name: [0; 128],
+        };
+        32
+    ];
+    let mut count = 0usize;
+    check_status(unsafe {
+        sys::nle_midi_list_input_devices(raw.as_mut_ptr(), raw.len(), &mut count)
+    })?;
+    Ok(raw[..count]
+        .iter()
+        .map(|d| MidiDeviceInfo {
+            device_index: d.device_index,
+            name: unsafe { CStr::from_ptr(d.name.as_ptr()) }
+                .to_string_lossy()
+                .into_owned(),
+        })
+        .collect())
+}
+
+pub fn midi_import_smf_file(path: &str) -> Result<ImportedMidiFile, EngineError> {
+    let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+    let mut raw_notes = vec![sys::NleMidiNote::default(); 4096];
+    let mut note_count = 0usize;
+    let mut raw_tempos = vec![sys::NleTempoChange::default(); 128];
+    let mut tempo_count = 0usize;
+    let mut duration_ticks = 0i64;
+    check_status(unsafe {
+        sys::nle_midi_import_smf_file(
+            c_path.as_ptr(),
+            raw_notes.as_mut_ptr(),
+            raw_notes.len(),
+            &mut note_count,
+            raw_tempos.as_mut_ptr(),
+            raw_tempos.len(),
+            &mut tempo_count,
+            &mut duration_ticks,
+        )
+    })?;
+    let notes = raw_notes[..note_count]
+        .iter()
+        .map(|n| nle_core::MidiNote::new(n.start_tick, n.duration_tick, n.pitch, n.velocity, n.channel))
+        .collect();
+    let tempos = raw_tempos[..tempo_count]
+        .iter()
+        .map(|t| nle_core::TempoChange {
+            tick: t.tick,
+            bpm: t.bpm,
+            numerator: t.numerator,
+            denominator: t.denominator,
+        })
+        .collect();
+    Ok(ImportedMidiFile {
+        notes,
+        tempos,
+        duration_ticks,
+    })
+}
+
+pub fn midi_export_smf_file(
+    path: &str,
+    notes: &[nle_core::MidiNote],
+    cc_events: &[nle_core::MidiCcEvent],
+    tempos: &[nle_core::TempoChange],
+) -> Result<(), EngineError> {
+    let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+    let c_notes = to_c_notes(notes);
+    let c_cc = to_c_cc(cc_events);
+    let c_tempos = to_c_tempos(tempos);
+    check_status(unsafe {
+        sys::nle_midi_export_smf_file(
+            c_path.as_ptr(),
+            if c_notes.is_empty() { ptr::null() } else { c_notes.as_ptr() },
+            c_notes.len(),
+            if c_cc.is_empty() { ptr::null() } else { c_cc.as_ptr() },
+            c_cc.len(),
+            if c_tempos.is_empty() { ptr::null() } else { c_tempos.as_ptr() },
+            c_tempos.len(),
+        )
+    })
+}
+
+/// Safe RAII handle to a standalone C++20 MIDI Engine.
+pub struct MidiEngine {
+    raw: NonNull<sys::NleMidiEngineHandle>,
+}
+
+unsafe impl Send for MidiEngine {}
+unsafe impl Sync for MidiEngine {}
+
+impl Drop for MidiEngine {
+    fn drop(&mut self) {
+        unsafe { sys::nle_midi_destroy(self.raw.as_ptr()) };
+    }
+}
+
+impl AudioEngine {
+    /// Returns a safe non-owning handle bound to this `AudioEngine`'s embedded lock-free MIDI synth.
+    pub fn midi_engine(&self) -> Option<BorrowedMidiEngine<'_>> {
+        let raw = unsafe { sys::nle_audio_get_midi_engine(self.raw.as_ptr()) };
+        NonNull::new(raw).map(|nn| BorrowedMidiEngine {
+            raw: nn,
+            _marker: std::marker::PhantomData,
+        })
+    }
+}
+
+/// Borrowed safe view of `AudioEngine`'s embedded real-time MIDI engine.
+pub struct BorrowedMidiEngine<'a> {
+    raw: NonNull<sys::NleMidiEngineHandle>,
+    _marker: std::marker::PhantomData<&'a AudioEngine>,
+}
+
+impl MidiEngine {
+    pub fn new(sample_rate: u32) -> Result<Self, EngineError> {
+        let mut raw: *mut sys::NleMidiEngineHandle = ptr::null_mut();
+        check_status(unsafe { sys::nle_midi_create(sample_rate, &mut raw) })?;
+        let raw = NonNull::new(raw).ok_or(EngineError::Internal)?;
+        Ok(Self { raw })
+    }
+
+    pub fn set_synth_mode(&self, mode: MidiSynthMode) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_set_synth_mode(self.raw.as_ptr(), mode) })
+    }
+
+    pub fn synth_mode(&self) -> MidiSynthMode {
+        unsafe { sys::nle_midi_get_synth_mode(self.raw.as_ptr()) }
+    }
+
+    pub fn set_polysynth_params(&self, params: PolySynthParams) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_set_polysynth_params(self.raw.as_ptr(), &params) })
+    }
+
+    pub fn load_soundfont(&self, sf2_path: &str) -> Result<(), EngineError> {
+        let c_path = CString::new(sf2_path).map_err(|_| EngineError::InteriorNul)?;
+        check_status(unsafe { sys::nle_midi_load_soundfont(self.raw.as_ptr(), c_path.as_ptr()) })
+    }
+
+    pub fn is_soundfont_loaded(&self) -> bool {
+        unsafe { sys::nle_midi_is_soundfont_loaded(self.raw.as_ptr()) != 0 }
+    }
+
+    pub fn set_metronome(&self, enabled: bool, bpm: f64, numerator: u32, gain: f32) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_midi_set_metronome(self.raw.as_ptr(), u32::from(enabled), bpm, numerator, gain)
+        })
+    }
+
+    pub fn set_transport_playing(&self, playing: bool) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_set_transport_playing(self.raw.as_ptr(), u32::from(playing)) })
+    }
+
+    pub fn note_on(&self, channel: u8, pitch: u8, velocity: u8) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_note_on(self.raw.as_ptr(), channel, pitch, velocity) })
+    }
+
+    pub fn note_off(&self, channel: u8, pitch: u8) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_note_off(self.raw.as_ptr(), channel, pitch) })
+    }
+
+    pub fn all_notes_off(&self) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_all_notes_off(self.raw.as_ptr()) })
+    }
+
+    pub fn open_input_device(&self, device_index: u32) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_open_input_device(self.raw.as_ptr(), device_index) })
+    }
+
+    pub fn close_input_device(&self) {
+        unsafe { sys::nle_midi_close_input_device(self.raw.as_ptr()) };
+    }
+
+    pub fn is_input_device_open(&self) -> bool {
+        unsafe { sys::nle_midi_is_input_device_open(self.raw.as_ptr()) != 0 }
+    }
+
+    pub fn poll_recorded_events(&self, max_events: usize) -> Result<Vec<MidiRealtimeEvent>, EngineError> {
+        let mut out = vec![MidiRealtimeEvent::default(); max_events.max(1)];
+        let mut count = 0usize;
+        check_status(unsafe {
+            sys::nle_midi_poll_recorded_events(self.raw.as_ptr(), out.as_mut_ptr(), out.len(), &mut count)
+        })?;
+        out.truncate(count);
+        Ok(out)
+    }
+
+    pub fn render_clip_pcm(
+        &self,
+        clip: &nle_core::MidiClipData,
+        tempos: &[nle_core::TempoChange],
+        vsti: Option<&Vst3Plugin>,
+        frame_count: usize,
+    ) -> Result<Vec<f32>, EngineError> {
+        let c_notes = to_c_notes(&clip.notes);
+        let c_cc = to_c_cc(&clip.cc_events);
+        let c_bends = to_c_bends(&clip.pitch_bends);
+        let c_tempos = to_c_tempos(tempos);
+        let mut pcm = vec![0.0f32; frame_count * 2];
+        check_status(unsafe {
+            sys::nle_midi_render_clip_pcm(
+                self.raw.as_ptr(),
+                if c_notes.is_empty() { ptr::null() } else { c_notes.as_ptr() },
+                c_notes.len(),
+                if c_cc.is_empty() { ptr::null() } else { c_cc.as_ptr() },
+                c_cc.len(),
+                if c_bends.is_empty() { ptr::null() } else { c_bends.as_ptr() },
+                c_bends.len(),
+                if c_tempos.is_empty() { ptr::null() } else { c_tempos.as_ptr() },
+                c_tempos.len(),
+                vsti.map(|v| v.as_raw_ptr()).unwrap_or(ptr::null_mut()),
+                pcm.as_mut_ptr(),
+                frame_count,
+            )
+        })?;
+        Ok(pcm)
+    }
+
+    pub fn bounce_clip_wav(
+        &self,
+        clip: &nle_core::MidiClipData,
+        tempos: &[nle_core::TempoChange],
+        vsti: Option<&Vst3Plugin>,
+        frame_count: usize,
+        output_wav_path: &str,
+    ) -> Result<(), EngineError> {
+        let c_out = CString::new(output_wav_path).map_err(|_| EngineError::InteriorNul)?;
+        let c_notes = to_c_notes(&clip.notes);
+        let c_cc = to_c_cc(&clip.cc_events);
+        let c_bends = to_c_bends(&clip.pitch_bends);
+        let c_tempos = to_c_tempos(tempos);
+        check_status(unsafe {
+            sys::nle_midi_bounce_clip_wav(
+                self.raw.as_ptr(),
+                if c_notes.is_empty() { ptr::null() } else { c_notes.as_ptr() },
+                c_notes.len(),
+                if c_cc.is_empty() { ptr::null() } else { c_cc.as_ptr() },
+                c_cc.len(),
+                if c_bends.is_empty() { ptr::null() } else { c_bends.as_ptr() },
+                c_bends.len(),
+                if c_tempos.is_empty() { ptr::null() } else { c_tempos.as_ptr() },
+                c_tempos.len(),
+                vsti.map(|v| v.as_raw_ptr()).unwrap_or(ptr::null_mut()),
+                frame_count,
+                c_out.as_ptr(),
+            )
+        })
+    }
+}
+
+impl<'a> BorrowedMidiEngine<'a> {
+    pub fn set_synth_mode(&self, mode: MidiSynthMode) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_set_synth_mode(self.raw.as_ptr(), mode) })
+    }
+
+    pub fn set_polysynth_params(&self, params: PolySynthParams) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_set_polysynth_params(self.raw.as_ptr(), &params) })
+    }
+
+    pub fn load_soundfont(&self, sf2_path: &str) -> Result<(), EngineError> {
+        let c_path = CString::new(sf2_path).map_err(|_| EngineError::InteriorNul)?;
+        check_status(unsafe { sys::nle_midi_load_soundfont(self.raw.as_ptr(), c_path.as_ptr()) })
+    }
+
+    pub fn is_soundfont_loaded(&self) -> bool {
+        unsafe { sys::nle_midi_is_soundfont_loaded(self.raw.as_ptr()) != 0 }
+    }
+
+    pub fn set_metronome(&self, enabled: bool, bpm: f64, numerator: u32, gain: f32) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_midi_set_metronome(self.raw.as_ptr(), u32::from(enabled), bpm, numerator, gain)
+        })
+    }
+
+    pub fn set_transport_playing(&self, playing: bool) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_set_transport_playing(self.raw.as_ptr(), u32::from(playing)) })
+    }
+
+    pub fn note_on(&self, channel: u8, pitch: u8, velocity: u8) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_note_on(self.raw.as_ptr(), channel, pitch, velocity) })
+    }
+
+    pub fn note_off(&self, channel: u8, pitch: u8) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_note_off(self.raw.as_ptr(), channel, pitch) })
+    }
+
+    pub fn all_notes_off(&self) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_all_notes_off(self.raw.as_ptr()) })
+    }
+
+    pub fn open_input_device(&self, device_index: u32) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_midi_open_input_device(self.raw.as_ptr(), device_index) })
+    }
+
+    pub fn close_input_device(&self) {
+        unsafe { sys::nle_midi_close_input_device(self.raw.as_ptr()) };
+    }
+
+    pub fn poll_recorded_events(&self, max_events: usize) -> Result<Vec<MidiRealtimeEvent>, EngineError> {
+        let mut out = vec![MidiRealtimeEvent::default(); max_events.max(1)];
+        let mut count = 0usize;
+        check_status(unsafe {
+            sys::nle_midi_poll_recorded_events(self.raw.as_ptr(), out.as_mut_ptr(), out.len(), &mut count)
+        })?;
+        out.truncate(count);
+        Ok(out)
+    }
+
+    pub fn render_clip_pcm(
+        &self,
+        clip: &nle_core::MidiClipData,
+        tempos: &[nle_core::TempoChange],
+        vsti: Option<&Vst3Plugin>,
+        frame_count: usize,
+    ) -> Result<Vec<f32>, EngineError> {
+        let c_notes = to_c_notes(&clip.notes);
+        let c_cc = to_c_cc(&clip.cc_events);
+        let c_bends = to_c_bends(&clip.pitch_bends);
+        let c_tempos = to_c_tempos(tempos);
+        let mut pcm = vec![0.0f32; frame_count * 2];
+        check_status(unsafe {
+            sys::nle_midi_render_clip_pcm(
+                self.raw.as_ptr(),
+                if c_notes.is_empty() { ptr::null() } else { c_notes.as_ptr() },
+                c_notes.len(),
+                if c_cc.is_empty() { ptr::null() } else { c_cc.as_ptr() },
+                c_cc.len(),
+                if c_bends.is_empty() { ptr::null() } else { c_bends.as_ptr() },
+                c_bends.len(),
+                if c_tempos.is_empty() { ptr::null() } else { c_tempos.as_ptr() },
+                c_tempos.len(),
+                vsti.map(|v| v.as_raw_ptr()).unwrap_or(ptr::null_mut()),
+                pcm.as_mut_ptr(),
+                frame_count,
+            )
+        })?;
+        Ok(pcm)
+    }
+
+    pub fn bounce_clip_wav(
+        &self,
+        clip: &nle_core::MidiClipData,
+        tempos: &[nle_core::TempoChange],
+        vsti: Option<&Vst3Plugin>,
+        frame_count: usize,
+        output_wav_path: &str,
+    ) -> Result<(), EngineError> {
+        let c_out = CString::new(output_wav_path).map_err(|_| EngineError::InteriorNul)?;
+        let c_notes = to_c_notes(&clip.notes);
+        let c_cc = to_c_cc(&clip.cc_events);
+        let c_bends = to_c_bends(&clip.pitch_bends);
+        let c_tempos = to_c_tempos(tempos);
+        check_status(unsafe {
+            sys::nle_midi_bounce_clip_wav(
+                self.raw.as_ptr(),
+                if c_notes.is_empty() { ptr::null() } else { c_notes.as_ptr() },
+                c_notes.len(),
+                if c_cc.is_empty() { ptr::null() } else { c_cc.as_ptr() },
+                c_cc.len(),
+                if c_bends.is_empty() { ptr::null() } else { c_bends.as_ptr() },
+                c_bends.len(),
+                if c_tempos.is_empty() { ptr::null() } else { c_tempos.as_ptr() },
+                c_tempos.len(),
+                vsti.map(|v| v.as_raw_ptr()).unwrap_or(ptr::null_mut()),
+                frame_count,
+                c_out.as_ptr(),
+            )
+        })
+    }
+}
+
+/* ==================== Phase 6.1: AU Spectral & EBU R128 LUFS FFI ==================== */
+
+pub fn has_pocketfft() -> bool {
+    unsafe { sys::nle_audio_has_pocketfft() != 0 }
+}
+
+pub fn render_spectrogram_rgba8(
+    interleaved_pcm: &[f32],
+    channels: u32,
+    fft_size: u32,
+    hop_size: u32,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, EngineError> {
+    if channels == 0 || width == 0 || height == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let frames = interleaved_pcm.len() / channels as usize;
+    let mut rgba = vec![0u8; width as usize * height as usize * 4];
+    check_status(unsafe {
+        sys::nle_audio_render_spectrogram_rgba8(
+            interleaved_pcm.as_ptr(),
+            frames,
+            channels,
+            fft_size,
+            hop_size,
+            width,
+            height,
+            rgba.as_mut_ptr(),
+        )
+    })?;
+    Ok(rgba)
+}
+
+pub fn capture_noise_print(
+    noise_pcm: &[f32],
+    channels: u32,
+    fft_size: u32,
+) -> Result<Vec<f32>, EngineError> {
+    if channels == 0 || fft_size < 64 {
+        return Err(EngineError::InvalidArg);
+    }
+    let frames = noise_pcm.len() / channels as usize;
+    let mut profile = vec![0.0_f32; (fft_size / 2 + 1) as usize];
+    check_status(unsafe {
+        sys::nle_audio_capture_noise_print(
+            noise_pcm.as_ptr(),
+            frames,
+            channels,
+            fft_size,
+            profile.as_mut_ptr(),
+            profile.len(),
+        )
+    })?;
+    Ok(profile)
+}
+
+pub fn spectral_denoise(
+    in_pcm: &[f32],
+    channels: u32,
+    fft_size: u32,
+    noise_profile: &[f32],
+    reduction_strength: f32,
+) -> Result<Vec<f32>, EngineError> {
+    if channels == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let frames = in_pcm.len() / channels as usize;
+    let mut out = vec![0.0_f32; in_pcm.len()];
+    check_status(unsafe {
+        sys::nle_audio_spectral_denoise(
+            in_pcm.as_ptr(),
+            out.as_mut_ptr(),
+            frames,
+            channels,
+            fft_size,
+            noise_profile.as_ptr(),
+            noise_profile.len(),
+            reduction_strength,
+        )
+    })?;
+    Ok(out)
+}
+
+pub fn spectral_attenuate_region(
+    in_pcm: &[f32],
+    sample_rate: u32,
+    channels: u32,
+    fft_size: u32,
+    region: SpectralRegion,
+) -> Result<Vec<f32>, EngineError> {
+    if channels == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let frames = in_pcm.len() / channels as usize;
+    let mut out = vec![0.0_f32; in_pcm.len()];
+    check_status(unsafe {
+        sys::nle_audio_spectral_attenuate_region(
+            in_pcm.as_ptr(),
+            out.as_mut_ptr(),
+            frames,
+            sample_rate,
+            channels,
+            fft_size,
+            &region,
+        )
+    })?;
+    Ok(out)
+}
+
+pub fn measure_loudness(
+    interleaved_pcm: &[f32],
+    sample_rate: u32,
+    channels: u32,
+) -> Result<LoudnessMetrics, EngineError> {
+    if channels == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let frames = interleaved_pcm.len() / channels as usize;
+    let mut out = LoudnessMetrics::default();
+    check_status(unsafe {
+        sys::nle_audio_measure_loudness(
+            interleaved_pcm.as_ptr(),
+            frames,
+            sample_rate,
+            channels,
+            &mut out,
+        )
+    })?;
+    Ok(out)
+}
+
+/* ==================== Phase 6.2: PS Sparse Tile Raster Document FFI ==================== */
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RasterLayerInfo {
+    pub id: u32,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: f32,
+    pub blend_mode: RasterBlendMode,
+    pub has_mask: bool,
+    pub allocated_tiles: u32,
+}
+
+pub struct RasterDocument {
+    raw: NonNull<sys::NleRasterDocHandle>,
+}
+
+unsafe impl Send for RasterDocument {}
+
+impl Drop for RasterDocument {
+    fn drop(&mut self) {
+        unsafe { sys::nle_raster_destroy(self.raw.as_ptr()) };
+    }
+}
+
+impl RasterDocument {
+    pub fn new(width: u32, height: u32) -> Result<Self, EngineError> {
+        let mut raw: *mut sys::NleRasterDocHandle = ptr::null_mut();
+        check_status(unsafe { sys::nle_raster_create(width, height, &mut raw) })?;
+        let raw = NonNull::new(raw).ok_or(EngineError::Internal)?;
+        Ok(Self { raw })
+    }
+
+    pub fn import_psd(path: &str) -> Result<Self, EngineError> {
+        let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+        let mut raw: *mut sys::NleRasterDocHandle = ptr::null_mut();
+        check_status(unsafe { sys::nle_raster_import_psd(c_path.as_ptr(), &mut raw) })?;
+        let raw = NonNull::new(raw).ok_or(EngineError::Internal)?;
+        Ok(Self { raw })
+    }
+
+    pub fn width(&self) -> u32 {
+        unsafe { sys::nle_raster_width(self.raw.as_ptr()) }
+    }
+
+    pub fn height(&self) -> u32 {
+        unsafe { sys::nle_raster_height(self.raw.as_ptr()) }
+    }
+
+    pub fn layer_count(&self) -> usize {
+        unsafe { sys::nle_raster_layer_count(self.raw.as_ptr()) }
+    }
+
+    pub fn allocated_tiles(&self) -> usize {
+        unsafe { sys::nle_raster_allocated_tiles(self.raw.as_ptr()) }
+    }
+
+    pub fn add_layer(&self, name: &str) -> Result<u32, EngineError> {
+        let c_name = CString::new(name).map_err(|_| EngineError::InteriorNul)?;
+        let mut idx = 0u32;
+        check_status(unsafe { sys::nle_raster_add_layer(self.raw.as_ptr(), c_name.as_ptr(), &mut idx) })?;
+        Ok(idx)
+    }
+
+    pub fn remove_layer(&self, layer_index: u32) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_raster_remove_layer(self.raw.as_ptr(), layer_index) })
+    }
+
+    pub fn set_layer_props(
+        &self,
+        layer_index: u32,
+        visible: bool,
+        opacity: f32,
+        blend_mode: RasterBlendMode,
+    ) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_raster_set_layer_props(
+                self.raw.as_ptr(),
+                layer_index,
+                u32::from(visible),
+                opacity,
+                blend_mode,
+            )
+        })
+    }
+
+    pub fn layer_info(&self, layer_index: u32) -> Result<RasterLayerInfo, EngineError> {
+        let mut raw = sys::NleRasterLayerInfo {
+            id: 0,
+            name: [0; 128],
+            visible: 1,
+            opacity: 1.0,
+            blend_mode: RasterBlendMode::Normal,
+            has_mask: 0,
+            allocated_tiles: 0,
+        };
+        check_status(unsafe { sys::nle_raster_get_layer_info(self.raw.as_ptr(), layer_index, &mut raw) })?;
+        let name = unsafe { CStr::from_ptr(raw.name.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        Ok(RasterLayerInfo {
+            id: raw.id,
+            name,
+            visible: raw.visible != 0,
+            opacity: raw.opacity,
+            blend_mode: raw.blend_mode,
+            has_mask: raw.has_mask != 0,
+            allocated_tiles: raw.allocated_tiles,
+        })
+    }
+
+    pub fn all_layers(&self) -> Vec<RasterLayerInfo> {
+        (0..self.layer_count())
+            .filter_map(|i| self.layer_info(i as u32).ok())
+            .collect()
+    }
+
+    pub fn fill_layer_solid(&self, layer_index: u32, r: u8, g: u8, b: u8, a: u8) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_raster_fill_layer_solid(self.raw.as_ptr(), layer_index, r, g, b, a) })
+    }
+
+    pub fn paint_stroke(&self, layer_index: u32, stroke: BrushStroke) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_raster_paint_stroke(self.raw.as_ptr(), layer_index, &stroke) })
+    }
+
+    pub fn undo(&self) -> bool {
+        unsafe { sys::nle_raster_undo(self.raw.as_ptr()) != 0 }
+    }
+
+    pub fn redo(&self) -> bool {
+        unsafe { sys::nle_raster_redo(self.raw.as_ptr()) != 0 }
+    }
+
+    pub fn composite(&self) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_raster_composite(self.raw.as_ptr()) })
+    }
+
+    /// Zero-copy slice into C++20 composited RGBA8 canvas buffer.
+    pub fn composite_rgba_slice(&self) -> &[u8] {
+        let ptr = unsafe { sys::nle_raster_composite_data(self.raw.as_ptr()) };
+        let len = unsafe { sys::nle_raster_composite_len(self.raw.as_ptr()) };
+        if ptr.is_null() || len == 0 {
+            &[]
+        } else {
+            unsafe { slice::from_raw_parts(ptr, len) }
+        }
+    }
+
+    pub fn export_png(&self, path: &str) -> Result<(), EngineError> {
+        let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+        check_status(unsafe { sys::nle_raster_export_png(self.raw.as_ptr(), c_path.as_ptr()) })
+    }
+
+    pub fn export_psd(&self, path: &str) -> Result<(), EngineError> {
+        let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+        check_status(unsafe { sys::nle_raster_export_psd(self.raw.as_ptr(), c_path.as_ptr()) })
+    }
 }
 
 impl Drop for Vst3Plugin {
@@ -860,7 +1764,7 @@ mod tests {
 
     #[test]
     fn ffi_engine_decode_cache_and_zero_copy_slice() {
-        assert_eq!(engine_version(), (0, 1, 0));
+        assert_eq!(engine_version(), (0, 2, 0));
         let engine = NleEngine::new(EngineConfig::default()).expect("engine create");
         let uri = "synthetic://bars?w=64&h=36&fps=30&dur=5";
         let info = engine.probe(uri).expect("probe");
@@ -1071,5 +1975,138 @@ LUT_3D_SIZE 2
         let mut stereo = [0.8f32, 0.2, 0.6, -0.2];
         vst.process_stereo(&mut stereo).expect("process");
         assert!((stereo[0] - 0.5).abs() < 1e-4 && (stereo[1] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn ffi_phase5_eval_png_midi_synth_smf_bounce_and_live_mix() {
+        let tempos = [nle_core::TempoChange {
+            tick: 0,
+            bpm: 120.0,
+            numerator: 4,
+            denominator: 4,
+        }];
+        assert_eq!(eval_midi_tick_to_sample(&tempos, 1920, 48_000).unwrap(), 48_000);
+        assert_eq!(eval_sample_to_midi_tick(&tempos, 48_000, 48_000).unwrap(), 1920);
+        assert!(eval_cubic_bezier(0.25, 0.1, 0.25, 1.0, 0.5) > 0.7);
+
+        let rgba = vec![128u8; 8 * 8 * 4];
+        let png = encode_rgba8_to_png(&rgba, 8, 8).expect("png");
+        assert_eq!(&png[0..4], b"\x89PNG");
+        let b64 = encode_rgba8_to_base64_png(&rgba, 8, 8).expect("b64");
+        assert!(b64.starts_with("iVBORw0KGgo"));
+
+        let clip = nle_core::MidiClipData::default();
+        let mid_path = std::env::temp_dir().join("nle_ffi_phase5_test.mid");
+        let mid_str = mid_path.to_string_lossy().to_string();
+        midi_export_smf_file(&mid_str, &clip.notes, &clip.cc_events, &tempos).expect("export mid");
+        let imported = midi_import_smf_file(&mid_str).expect("import mid");
+        assert_eq!(imported.notes.len(), clip.notes.len());
+        let _ = std::fs::remove_file(&mid_path);
+
+        let midi = MidiEngine::new(48_000).expect("midi");
+        let pcm = midi.render_clip_pcm(&clip, &tempos, None, 12_000).expect("render");
+        assert!(pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs())) > 0.02);
+
+        let wav_path = std::env::temp_dir().join("nle_ffi_phase5_bounce.wav");
+        let wav_str = wav_path.to_string_lossy().to_string();
+        midi.bounce_clip_wav(&clip, &tempos, None, 12_000, &wav_str).expect("bounce");
+        assert_eq!(std::fs::metadata(&wav_path).unwrap().len(), 44 + 12_000 * 4);
+        let _ = std::fs::remove_file(&wav_path);
+
+        let vsti = Vst3Plugin::load("builtin://polysynth-vsti").expect("vsti");
+        midi.set_synth_mode(MidiSynthMode::Vsti).expect("vsti mode");
+        let vsti_pcm = midi.render_clip_pcm(&clip, &tempos, Some(&vsti), 4800).expect("vsti render");
+        assert!(vsti_pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs())) > 0.02);
+
+        let audio = AudioEngine::new(48_000, 2, 2048).expect("audio");
+        let live_midi = audio.midi_engine().expect("embedded midi");
+        live_midi.note_on(0, 60, 100).expect("note on");
+        live_midi.set_metronome(true, 120.0, 4, 0.35).expect("metro");
+        live_midi.set_transport_playing(true).expect("play");
+        let mut mix_buf = vec![0.0f32; 1024 * 2];
+        audio.render_mix(&mut mix_buf).expect("mix");
+        assert!(mix_buf.iter().fold(0.0f32, |m, &s| m.max(s.abs())) > 0.02);
+
+        let _devs = midi_list_input_devices().expect("list midi devices");
+    }
+
+    #[test]
+    fn ffi_phase6_spectral_lufs_and_sparse_raster() {
+        let sr = 48_000u32;
+        let n = 16_000usize;
+        let mut hum = vec![0.0_f32; n * 2];
+        for i in 0..n {
+            let t = i as f32 / sr as f32;
+            let s = 0.25 * (2.0 * std::f32::consts::PI * 3000.0 * t).sin();
+            hum[i * 2] = s;
+            hum[i * 2 + 1] = s;
+        }
+
+        let spec = render_spectrogram_rgba8(&hum, 2, 512, 128, 64, 32).expect("spec");
+        assert_eq!(spec.len(), 64 * 32 * 4);
+
+        let prof = capture_noise_print(&hum, 2, 512).expect("noise print");
+        let denoised = spectral_denoise(&hum, 2, 512, &prof, 1.0).expect("denoise");
+        let orig_e: f32 = hum[4096..24000].iter().map(|x| x * x).sum();
+        let den_e: f32 = denoised[4096..24000].iter().map(|x| x * x).sum();
+        assert!(den_e < orig_e * 0.2);
+
+        let repaired = spectral_attenuate_region(
+            &hum,
+            sr,
+            2,
+            512,
+            SpectralRegion {
+                start_frame: 0,
+                end_frame: n,
+                min_freq_hz: 2500.0,
+                max_freq_hz: 3500.0,
+                attenuation_db: -48.0,
+            },
+        )
+        .expect("repair");
+        let rep_e: f32 = repaired[4096..24000].iter().map(|x| x * x).sum();
+        assert!(rep_e < orig_e * 0.1);
+
+        let lufs = measure_loudness(&hum, sr, 2).expect("lufs");
+        assert!(lufs.integrated_lufs > -30.0 && lufs.integrated_lufs < 0.0);
+        assert!(lufs.true_peak_dbtp > -15.0 && lufs.true_peak_dbtp < 0.0);
+
+        // PS Sparse Tile Document
+        let doc = RasterDocument::new(640, 360).expect("raster doc");
+        let tiles0 = doc.allocated_tiles();
+        doc.paint_stroke(
+            1,
+            BrushStroke {
+                x0: 50.0,
+                y0: 50.0,
+                x1: 90.0,
+                y1: 90.0,
+                radius_px: 14.0,
+                hardness: 0.8,
+                r: 240,
+                g: 90,
+                b: 30,
+                a: 255,
+                eraser: 0,
+                paint_mask: 0,
+            },
+        )
+        .expect("stroke");
+        assert_eq!(doc.allocated_tiles(), tiles0 + 1);
+        doc.composite().expect("comp");
+        let off = (70 * 640 + 70) * 4;
+        assert!(doc.composite_rgba_slice()[off] > 200);
+        assert!(doc.undo());
+        doc.composite().expect("comp undo");
+        assert!(doc.composite_rgba_slice()[off] < 60);
+        assert!(doc.redo());
+
+        let psd = std::env::temp_dir().join("nle_ffi_phase6.psd");
+        let psd_s = psd.to_string_lossy().to_string();
+        doc.export_psd(&psd_s).expect("export psd");
+        let imported = RasterDocument::import_psd(&psd_s).expect("import psd");
+        assert_eq!((imported.width(), imported.height()), (640, 360));
+        let _ = std::fs::remove_file(&psd);
     }
 }

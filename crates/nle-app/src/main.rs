@@ -11,34 +11,39 @@ use std::time::Instant;
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui;
 use nle_core::{
-    ticks_from_seconds, AddClipCommand, AddVst3SlotCommand, AiGenerationMetadata, AiGenerationMode,
-    BlendMode, Clip, ClipId, ClipKind, ColorGradeParams, CoreError, DeleteClipCommand, EditCommand,
-    InterpolationMode, Keyframe, MarkPlaceholderFailedCommand, MoveClipCommand, Project,
-    ProxyMediaState, ProxyResolution, ReplaceSubtitlesCommand, RippleTrimCommand, RollEditCommand,
-    SetBezierMaskCommand, SetHslSecondaryCommand, SetProxyMediaCommand, SetSmartMatteCommand,
-    SetTrackAudioMixerCommand, SlideEditCommand, SlipEditCommand, SplitClipCommand,
-    SwapPlaceholderToMediaCommand, TimeTicks, UndoStack, Vst3PluginSlot, TICKS_PER_SECOND,
+    ticks_from_seconds, AddClipCommand, AddMidiNoteCommand, AddTrackCommand, AddVst3SlotCommand,
+    AiGenerationMetadata, AiGenerationMode, BlendMode, Clip, ClipId, ClipKind, ColorGradeParams,
+    CoreError, DeleteClipCommand, DeleteMidiNoteCommand, EditCommand, ImportMidiFileCommand,
+    InterpolationMode, Keyframe, MarkPlaceholderFailedCommand, MidiClipData, MoveClipCommand,
+    MoveResizeMidiNoteCommand, Project, ProxyMediaState, ProxyResolution, QuantizeMidiClipCommand,
+    ReplaceSubtitlesCommand, RippleTrimCommand, RollEditCommand, SetBezierMaskCommand,
+    SetHslSecondaryCommand, SetProxyMediaCommand, SetSmartMatteCommand, SetTrackAudioMixerCommand,
+    SlideEditCommand, SlipEditCommand, SplitClipCommand, SwapPlaceholderToMediaCommand, TimeTicks,
+    TrackKind, UndoStack, Vst3PluginSlot, TICKS_PER_SECOND,
 };
 use nle_engine_ffi::{
-    apply_hsl_secondary_rgba8, apply_mask_rgba8, compute_peaks, has_onnxruntime, has_whisper,
-    rasterize_bezier_mask, smart_matte_rgba8, track_patch_rgba8, transcribe_pcm_subtitles,
-    vst3_scan_directory, AudioEngine, DspChainParams, EngineConfig, EngineError, Lut3D, NleEngine,
-    Vst3PluginDescriptor,
+    apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print, compute_peaks,
+    encode_rgba8_to_base64_png, has_onnxruntime, has_pocketfft, has_tinysoundfont, has_whisper,
+    measure_loudness, midi_export_smf_file, midi_import_smf_file, midi_list_input_devices,
+    rasterize_bezier_mask, render_spectrogram_rgba8, smart_matte_rgba8, spectral_attenuate_region,
+    spectral_denoise, track_patch_rgba8, transcribe_pcm_subtitles, vst3_scan_directory,
+    AudioEngine, BrushStroke, DspChainParams, EngineConfig, EngineError, LoudnessMetrics, Lut3D,
+    MediaExportConfig, MidiDeviceInfo, MidiSynthMode, NleEngine, PolySynthParams, RasterBlendMode,
+    RasterDocument, SpectralRegion, Vst3Plugin, Vst3PluginDescriptor,
 };
 use nle_plugin::{
-    encode_rgba8_to_base64_png, load_manifests_from_dir, load_script_effects_from_dir, AiJobEvent,
-    AiJobRequest, AiJobRunner, CredentialStore, InMemoryCredentialStore, ModelDownloadEvent,
-    ModelManager, OsKeyringStore, ParameterField, ParameterType, PluginManifest,
-    ScriptEffectManifest,
+    load_manifests_from_dir, load_script_effects_from_dir, AiJobEvent, AiJobRequest, AiJobRunner,
+    CredentialStore, InMemoryCredentialStore, ModelDownloadEvent, ModelManager, OsKeyringStore,
+    ParameterField, ParameterType, PluginManifest, ScriptEffectManifest,
 };
 use nle_render::{
     build_render_plan_with_project, EvaluatedTransform, GpuTexturePool, RenderLayerSource,
     TextureDescriptor, TextureFormat,
 };
 use nle_ui::{
-    AiFrameSlot, AudioMeterView, ModelEntryView, NleWorkspaceUi, ParamFieldView, ParamKindView,
-    PluginSummaryView, PreviewFrame, ScriptEffectView, UiCommand, UiSnapshot, VramPoolView,
-    Vst3EntryView,
+    AiFrameSlot, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
+    NleWorkspaceUi, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
+    RasterLayerView, ScriptEffectView, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -234,6 +239,21 @@ struct AppController {
     script_effects: Vec<ScriptEffectManifest>,
     active_script_effect: Option<String>,
     script_effect_mix: f32,
+    midi_devices: Vec<MidiDeviceInfo>,
+    active_midi_input_device: Option<u32>,
+    midi_synth_mode: u32,
+    polysynth_waveform: u32,
+    last_midi_playhead: TimeTicks,
+    // Phase 6.1: AU Spectral Repair & EBU R128 LUFS state
+    spectral_orig_pcm: Vec<f32>,
+    spectral_pcm: Vec<f32>,
+    noise_print: Option<Vec<f32>>,
+    spectrogram_frame: Option<PreviewFrame>,
+    loudness: LoudnessMetrics,
+    // Phase 6.2: PS 256x256 CoW Sparse Tile Document
+    raster_doc: RasterDocument,
+    photo_frame: Option<PreviewFrame>,
+    photo_overlay_on_video: bool,
     status_banner: String,
     project_dir: PathBuf,
 
@@ -301,6 +321,46 @@ impl AppController {
         );
         history.execute(&mut project, Box::new(AddClipCommand::new(v1, starter_clip)))?;
 
+        if let Some(m1) = project
+            .active_sequence()
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Midi)
+            .map(|t| t.id)
+        {
+            let midi_starter = Clip::new_midi(
+                "Starter Synth Arp",
+                0,
+                4 * TICKS_PER_SECOND,
+                MidiClipData::default(),
+            );
+            history.execute(&mut project, Box::new(AddClipCommand::new(m1, midi_starter)))?;
+        }
+        let midi_devices = midi_list_input_devices().unwrap_or_default();
+
+        // Phase 6.1: Seed deterministic stereo audio buffer (voice + 3kHz hum) for Spectral Repair & LUFS
+        let spectral_orig_pcm = synthesize_spectral_demo_pcm(48_000, 1);
+        let spectral_pcm = spectral_orig_pcm.clone();
+        let loudness = measure_loudness(&spectral_pcm, 48_000, 2).unwrap_or_default();
+        let spectrogram_frame = render_spectrogram_rgba8(&spectral_pcm, 2, 512, 128, 320, 160)
+            .ok()
+            .map(|rgba| PreviewFrame {
+                width: 320,
+                height: 160,
+                pts_ticks: 0,
+                rgba: Arc::new(rgba),
+            });
+
+        // Phase 6.2: Initialize 640x360 CoW Sparse Tile Photo document
+        let raster_doc = RasterDocument::new(640, 360)?;
+        let _ = raster_doc.composite();
+        let photo_frame = Some(PreviewFrame {
+            width: raster_doc.width(),
+            height: raster_doc.height(),
+            pts_ticks: 0,
+            rgba: Arc::new(raster_doc.composite_rgba_slice().to_vec()),
+        });
+
         // Pre-compute deterministic C++20 `.peak` waveform preview bins (zero per-frame alloc)
         let demo_pcm = synthesize_demo_speech_pcm(48_000, 2);
         let audio_waveform_peaks = compute_peaks(&demo_pcm, 1, 1500)
@@ -355,7 +415,20 @@ impl AppController {
             script_effects,
             active_script_effect: None,
             script_effect_mix: 0.75,
-            status_banner: format!("Ready • C++20 Engine + {audio_status} + Rust AI Plugin Host"),
+            midi_devices,
+            active_midi_input_device: None,
+            midi_synth_mode: 0,
+            polysynth_waveform: 1,
+            last_midi_playhead: 0,
+            spectral_orig_pcm,
+            spectral_pcm,
+            noise_print: None,
+            spectrogram_frame,
+            loudness,
+            raster_doc,
+            photo_frame,
+            photo_overlay_on_video: false,
+            status_banner: format!("Ready • EditorHub C++20 3-in-1 Suite + {audio_status}"),
             project_dir,
             ui: NleWorkspaceUi::new(cmd_tx.clone()),
             cmd_tx,
@@ -369,18 +442,28 @@ impl AppController {
                 UiCommand::TogglePlayback => {
                     self.is_playing = !self.is_playing;
                     self.last_frame_instant = Instant::now();
+                    let cur_pts = self.project.active_sequence().playhead;
+                    self.last_midi_playhead = cur_pts;
                     if self.is_playing {
-                        let sample_pos =
-                            (nle_core::seconds_from_ticks(self.project.active_sequence().playhead)
-                                * 48_000.0) as u64;
+                        let sample_pos = (nle_core::seconds_from_ticks(cur_pts) * 48_000.0) as u64;
                         self.audio.reset_clock(sample_pos);
+                    }
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.set_transport_playing(self.is_playing);
+                        if !self.is_playing {
+                            let _ = midi.all_notes_off();
+                        }
                     }
                 }
                 UiCommand::Seek(pts) => {
                     let clamped = pts.max(0);
                     self.project.active_sequence_mut().playhead = clamped;
+                    self.last_midi_playhead = clamped;
                     let sample_pos = (nle_core::seconds_from_ticks(clamped) * 48_000.0) as u64;
                     self.audio.reset_clock(sample_pos);
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.all_notes_off();
+                    }
                 }
                 UiCommand::Undo => {
                     match self.history.undo(&mut self.project) {
@@ -863,6 +946,429 @@ impl AppController {
                         );
                     }
                 }
+                UiCommand::SetTempo {
+                    bpm,
+                    numerator,
+                    denominator,
+                } => {
+                    let tm = &mut self.project.active_sequence_mut().tempo_map;
+                    tm.set_primary_tempo(bpm, numerator, denominator);
+                    let enabled = tm.metronome_enabled;
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.set_metronome(enabled, tm.primary_bpm(), numerator, 0.35);
+                    }
+                    self.status_banner = format!("Tempo {:.1} BPM ({numerator}/{denominator})", tm.primary_bpm());
+                }
+                UiCommand::ToggleMetronome => {
+                    let tm = &mut self.project.active_sequence_mut().tempo_map;
+                    tm.metronome_enabled = !tm.metronome_enabled;
+                    let enabled = tm.metronome_enabled;
+                    let bpm = tm.primary_bpm();
+                    let (num, _) = tm.primary_time_signature();
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.set_metronome(enabled, bpm, num, 0.35);
+                    }
+                    self.status_banner = if enabled {
+                        format!("Metronome ON ({bpm:.1} BPM)")
+                    } else {
+                        "Metronome OFF".to_string()
+                    };
+                }
+                UiCommand::AddMidiTrack => {
+                    let count = self
+                        .project
+                        .active_sequence()
+                        .tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Midi)
+                        .count();
+                    let cmd = AddTrackCommand::new(format!("M{} (MIDI)", count + 1), TrackKind::Midi);
+                    if let Err(e) = self.history.execute(&mut self.project, Box::new(cmd)) {
+                        self.status_banner = format!("Add MIDI track failed: {e}");
+                    } else {
+                        self.status_banner = format!("Added MIDI track M{}", count + 1);
+                    }
+                }
+                UiCommand::AddDemoMidiClip { track_id, start } => {
+                    let clip = Clip::new_midi(
+                        "MIDI Pattern",
+                        start,
+                        4 * TICKS_PER_SECOND,
+                        MidiClipData::default(),
+                    );
+                    if let Err(e) = self
+                        .history
+                        .execute(&mut self.project, Box::new(AddClipCommand::new(track_id, clip)))
+                    {
+                        self.status_banner = format!("Add MIDI clip failed: {e}");
+                    } else {
+                        self.status_banner = "Added MIDI clip".to_string();
+                    }
+                }
+                UiCommand::ImportMidiFile { track_id, path } => {
+                    let resolved_path = if path.eq_ignore_ascii_case("demo") {
+                        let demo_dir = self.project_dir.join("generated_media");
+                        let _ = std::fs::create_dir_all(&demo_dir);
+                        let demo_path = demo_dir.join("demo_import.mid");
+                        let sample = MidiClipData::default();
+                        let _ = midi_export_smf_file(
+                            &demo_path.to_string_lossy(),
+                            &sample.notes,
+                            &sample.cc_events,
+                            &self.project.active_sequence().tempo_map.changes,
+                        );
+                        demo_path.to_string_lossy().into_owned()
+                    } else {
+                        path
+                    };
+                    match midi_import_smf_file(&resolved_path) {
+                        Ok(imported) => {
+                            let dur_ticks = self
+                                .project
+                                .active_sequence()
+                                .tempo_map
+                                .midi_tick_to_timeline_ticks(imported.duration_ticks.max(960));
+                            let clip_name = Path::new(&resolved_path)
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("Imported MIDI")
+                                .to_string();
+                            let data = MidiClipData {
+                                notes: imported.notes,
+                                ..Default::default()
+                            };
+                            let cmd = ImportMidiFileCommand::new(
+                                track_id,
+                                clip_name,
+                                self.project.active_sequence().playhead,
+                                dur_ticks,
+                                data,
+                                imported.tempos,
+                            );
+                            if let Err(e) = self.history.execute(&mut self.project, Box::new(cmd)) {
+                                self.status_banner = format!("MIDI import commit failed: {e}");
+                            } else {
+                                self.status_banner = format!("Imported SMF '{resolved_path}'");
+                            }
+                        }
+                        Err(e) => self.status_banner = format!("SMF import failed: {e}"),
+                    }
+                }
+                UiCommand::ExportMidiFile { clip_id } => {
+                    if let Some(clip) = self.project.active_sequence().clip(clip_id) {
+                        if let ClipKind::Midi(ref midi_data) = clip.kind {
+                            let out_dir = self.project_dir.join("generated_media");
+                            let _ = std::fs::create_dir_all(&out_dir);
+                            let out_path = out_dir.join(format!("export_{}.mid", clip_id.simple()));
+                            match midi_export_smf_file(
+                                &out_path.to_string_lossy(),
+                                &midi_data.notes,
+                                &midi_data.cc_events,
+                                &self.project.active_sequence().tempo_map.changes,
+                            ) {
+                                Ok(()) => {
+                                    self.status_banner =
+                                        format!("Exported SMF to {}", out_path.display());
+                                }
+                                Err(e) => self.status_banner = format!("SMF export failed: {e}"),
+                            }
+                        }
+                    }
+                }
+                UiCommand::AddMidiNote { clip_id, note } => {
+                    if let Err(e) = self
+                        .history
+                        .execute(&mut self.project, Box::new(AddMidiNoteCommand::new(clip_id, note)))
+                    {
+                        self.status_banner = format!("Add note failed: {e}");
+                    }
+                }
+                UiCommand::MoveResizeMidiNote {
+                    clip_id,
+                    note_id,
+                    start_tick,
+                    duration_tick,
+                    pitch,
+                    velocity,
+                } => {
+                    let cmd = MoveResizeMidiNoteCommand::new(
+                        clip_id,
+                        note_id,
+                        start_tick,
+                        duration_tick,
+                        pitch,
+                        velocity,
+                    );
+                    if let Err(e) = self.history.execute(&mut self.project, Box::new(cmd)) {
+                        self.status_banner = format!("Edit note failed: {e}");
+                    }
+                }
+                UiCommand::DeleteMidiNote { clip_id, note_id } => {
+                    let cmd = DeleteMidiNoteCommand::new(clip_id, note_id);
+                    if let Err(e) = self.history.execute(&mut self.project, Box::new(cmd)) {
+                        self.status_banner = format!("Delete note failed: {e}");
+                    }
+                }
+                UiCommand::QuantizeMidiClip {
+                    clip_id,
+                    grid,
+                    strength,
+                } => {
+                    let cmd = QuantizeMidiClipCommand::new(clip_id, grid, strength);
+                    if let Err(e) = self.history.execute(&mut self.project, Box::new(cmd)) {
+                        self.status_banner = format!("Quantize failed: {e}");
+                    } else {
+                        self.status_banner = format!("Quantized MIDI clip to {} grid", grid.label());
+                    }
+                }
+                UiCommand::MidiAuditionNoteOn {
+                    channel,
+                    pitch,
+                    velocity,
+                } => {
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.note_on(channel, pitch, velocity);
+                    }
+                }
+                UiCommand::MidiAuditionNoteOff { channel, pitch } => {
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.note_off(channel, pitch);
+                    }
+                }
+                UiCommand::SetMidiSynthMode { mode, waveform } => {
+                    self.midi_synth_mode = mode.min(2);
+                    self.polysynth_waveform = waveform.min(3);
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let m = match self.midi_synth_mode {
+                            1 => MidiSynthMode::SoundFont,
+                            2 => MidiSynthMode::Vsti,
+                            _ => MidiSynthMode::PolySynth,
+                        };
+                        let _ = midi.set_synth_mode(m);
+                        let _ = midi.set_polysynth_params(PolySynthParams {
+                            waveform: self.polysynth_waveform,
+                            attack_sec: 0.008,
+                            decay_sec: 0.18,
+                            sustain_level: 0.65,
+                            release_sec: 0.22,
+                            filter_cutoff_hz: 4200.0,
+                            filter_resonance: 0.25,
+                            master_gain: 0.35,
+                        });
+                    }
+                    self.status_banner = format!("MIDI Synth mode updated (mode={})", self.midi_synth_mode);
+                }
+                UiCommand::LoadSoundFont { path } => {
+                    if let Some(midi) = self.audio.midi_engine() {
+                        match midi.load_soundfont(&path) {
+                            Ok(()) => {
+                                self.midi_synth_mode = 1;
+                                let _ = midi.set_synth_mode(MidiSynthMode::SoundFont);
+                                self.status_banner = format!("Loaded SoundFont: {path}");
+                            }
+                            Err(e) => {
+                                self.status_banner = format!("SoundFont load failed ({e}); PolySynth active");
+                            }
+                        }
+                    }
+                }
+                UiCommand::SelectMidiInputDevice { device_index } => {
+                    if let Some(midi) = self.audio.midi_engine() {
+                        midi.close_input_device();
+                        if let Some(idx) = device_index {
+                            match midi.open_input_device(idx) {
+                                Ok(()) => {
+                                    self.active_midi_input_device = Some(idx);
+                                    self.status_banner = format!("Opened MIDI input device #{idx}");
+                                }
+                                Err(e) => {
+                                    self.active_midi_input_device = None;
+                                    self.status_banner = format!("MIDI input open failed: {e}");
+                                }
+                            }
+                        } else {
+                            self.active_midi_input_device = None;
+                            self.status_banner = "Closed hardware MIDI input".to_string();
+                        }
+                    }
+                }
+                UiCommand::BounceMidiClipToAudio { clip_id } => {
+                    self.bounce_midi_clip_to_audio(clip_id);
+                }
+                UiCommand::ExportTimelineVideoAudio => {
+                    self.export_timeline_video_audio();
+                }
+                UiCommand::CaptureAudioNoisePrint => {
+                    let sample_frames = (self.spectral_pcm.len() / 2).min(12_000);
+                    match capture_noise_print(&self.spectral_pcm[..sample_frames * 2], 2, 512) {
+                        Ok(prof) => {
+                            self.noise_print = Some(prof);
+                            self.status_banner = "Captured STFT Noise Print (512-pt FFT)".to_string();
+                        }
+                        Err(e) => self.status_banner = format!("Noise print failed: {e}"),
+                    }
+                }
+                UiCommand::ApplyAudioSpectralDenoise { strength } => {
+                    if let Some(ref prof) = self.noise_print {
+                        match spectral_denoise(&self.spectral_pcm, 2, 512, prof, strength) {
+                            Ok(cleaned) => {
+                                self.spectral_pcm = cleaned;
+                                self.refresh_spectral_views();
+                                self.status_banner = format!(
+                                    "Applied Spectral Denoise (strength {:.0}%)",
+                                    strength * 100.0
+                                );
+                            }
+                            Err(e) => self.status_banner = format!("Spectral denoise failed: {e}"),
+                        }
+                    } else {
+                        self.status_banner = "Capture a Noise Print first".to_string();
+                    }
+                }
+                UiCommand::ApplyAudioSpectralRepairRegion {
+                    start_norm,
+                    end_norm,
+                    min_freq_hz,
+                    max_freq_hz,
+                    attenuation_db,
+                } => {
+                    let total_frames = self.spectral_pcm.len() / 2;
+                    let start_frame = ((start_norm.clamp(0.0, 1.0)) * total_frames as f32) as usize;
+                    let end_frame = ((end_norm.clamp(0.0, 1.0)) * total_frames as f32) as usize;
+                    let reg = SpectralRegion {
+                        start_frame,
+                        end_frame: end_frame.max(start_frame + 1),
+                        min_freq_hz,
+                        max_freq_hz,
+                        attenuation_db,
+                    };
+                    match spectral_attenuate_region(&self.spectral_pcm, 48_000, 2, 512, reg) {
+                        Ok(repaired) => {
+                            self.spectral_pcm = repaired;
+                            self.refresh_spectral_views();
+                            self.status_banner = format!(
+                                "Repaired {:.0}–{:.0} Hz ({attenuation_db:.1} dB)",
+                                min_freq_hz, max_freq_hz
+                            );
+                        }
+                        Err(e) => self.status_banner = format!("Spectral repair failed: {e}"),
+                    }
+                }
+                UiCommand::ResetAudioSpectralBuffer => {
+                    self.spectral_pcm = self.spectral_orig_pcm.clone();
+                    self.refresh_spectral_views();
+                    self.status_banner = "Reset spectral audio buffer".to_string();
+                }
+                UiCommand::PhotoAddLayer { name } => {
+                    if let Err(e) = self.raster_doc.add_layer(&name) {
+                        self.status_banner = format!("Add layer failed: {e}");
+                    } else {
+                        self.refresh_photo_canvas();
+                        self.status_banner = format!("Added sparse layer '{name}'");
+                    }
+                }
+                UiCommand::PhotoRemoveLayer { layer_index } => {
+                    if let Err(e) = self.raster_doc.remove_layer(layer_index as u32) {
+                        self.status_banner = format!("Remove layer failed: {e}");
+                    } else {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSetLayerProps {
+                    layer_index,
+                    visible,
+                    opacity,
+                    blend_mode,
+                } => {
+                    let bm = match blend_mode {
+                        1 => RasterBlendMode::Multiply,
+                        2 => RasterBlendMode::Screen,
+                        3 => RasterBlendMode::Overlay,
+                        4 => RasterBlendMode::Add,
+                        _ => RasterBlendMode::Normal,
+                    };
+                    if let Err(e) =
+                        self.raster_doc
+                            .set_layer_props(layer_index as u32, visible, opacity, bm)
+                    {
+                        self.status_banner = format!("Layer props failed: {e}");
+                    } else {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoPaintStroke {
+                    layer_index,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    radius_px,
+                    hardness,
+                    rgba,
+                    eraser,
+                    paint_mask,
+                } => {
+                    let stroke = BrushStroke {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        radius_px,
+                        hardness,
+                        r: rgba[0],
+                        g: rgba[1],
+                        b: rgba[2],
+                        a: rgba[3],
+                        eraser: u32::from(eraser),
+                        paint_mask: u32::from(paint_mask),
+                    };
+                    if self.raster_doc.paint_stroke(layer_index as u32, stroke).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoUndo => {
+                    if self.raster_doc.undo() {
+                        self.refresh_photo_canvas();
+                        self.status_banner = "Photo CoW Undo".to_string();
+                    }
+                }
+                UiCommand::PhotoRedo => {
+                    if self.raster_doc.redo() {
+                        self.refresh_photo_canvas();
+                        self.status_banner = "Photo CoW Redo".to_string();
+                    }
+                }
+                UiCommand::PhotoExportPng => {
+                    let out_dir = self.project_dir.join("generated_media");
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("photo_canvas.png");
+                    match self.raster_doc.export_png(&out_path.to_string_lossy()) {
+                        Ok(()) => {
+                            self.status_banner = format!("Exported PNG to {}", out_path.display());
+                        }
+                        Err(e) => self.status_banner = format!("PNG export failed: {e}"),
+                    }
+                }
+                UiCommand::PhotoExportPsd => {
+                    let out_dir = self.project_dir.join("generated_media");
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("photo_canvas.psd");
+                    match self.raster_doc.export_psd(&out_path.to_string_lossy()) {
+                        Ok(()) => {
+                            self.status_banner = format!("Exported PSD to {}", out_path.display());
+                        }
+                        Err(e) => self.status_banner = format!("PSD export failed: {e}"),
+                    }
+                }
+                UiCommand::TogglePhotoOverlayOnVideo => {
+                    self.photo_overlay_on_video = !self.photo_overlay_on_video;
+                    self.cached_preview_key = None;
+                    self.status_banner = if self.photo_overlay_on_video {
+                        "Photo sparse canvas linked live to Video timeline preview".to_string()
+                    } else {
+                        "Photo live overlay disabled".to_string()
+                    };
+                }
             }
         }
     }
@@ -1089,12 +1595,196 @@ impl AppController {
 
         let master_secs = self.audio.clock_seconds();
         let next_pts = ticks_from_seconds(master_secs);
+        let prev_pts = self.last_midi_playhead;
         let end_pts = self.project.active_sequence().duration_ticks();
         if next_pts >= end_pts {
             self.project.active_sequence_mut().playhead = 0;
+            self.last_midi_playhead = 0;
             self.audio.reset_clock(0);
+            if let Some(midi) = self.audio.midi_engine() {
+                let _ = midi.all_notes_off();
+            }
         } else {
             self.project.active_sequence_mut().playhead = next_pts;
+            self.last_midi_playhead = next_pts;
+            self.trigger_midi_window(prev_pts, next_pts);
+        }
+        self.poll_hardware_midi_input();
+    }
+
+    fn trigger_midi_window(&self, prev_pts: TimeTicks, curr_pts: TimeTicks) {
+        if curr_pts <= prev_pts {
+            return;
+        }
+        let Some(midi) = self.audio.midi_engine() else {
+            return;
+        };
+        let seq = self.project.active_sequence();
+        for track in &seq.tracks {
+            if track.kind != TrackKind::Midi || track.muted {
+                continue;
+            }
+            for clip in &track.clips {
+                let ClipKind::Midi(ref data) = clip.kind else {
+                    continue;
+                };
+                if curr_pts < clip.timeline_start || prev_pts > clip.timeline_end() {
+                    continue;
+                }
+                let local_prev = seq
+                    .tempo_map
+                    .timeline_ticks_to_midi_tick((prev_pts - clip.timeline_start).max(0));
+                let local_curr = seq
+                    .tempo_map
+                    .timeline_ticks_to_midi_tick((curr_pts - clip.timeline_start).max(0));
+                for note in &data.notes {
+                    if note.start_tick >= local_prev && note.start_tick < local_curr {
+                        let _ = midi.note_on(note.channel, note.pitch, note.velocity);
+                    }
+                    let end = note.end_tick();
+                    if end >= local_prev && end < local_curr {
+                        let _ = midi.note_off(note.channel, note.pitch);
+                    }
+                }
+            }
+        }
+    }
+
+    fn poll_hardware_midi_input(&mut self) {
+        let Some(midi) = self.audio.midi_engine() else {
+            return;
+        };
+        if let Ok(events) = midi.poll_recorded_events(32) {
+            if let Some(last) = events.last() {
+                self.status_banner = format!(
+                    "MIDI In: status=0x{:02X} d1={} d2={}",
+                    last.status, last.data1, last.data2
+                );
+            }
+        }
+    }
+
+    fn bounce_midi_clip_to_audio(&mut self, clip_id: ClipId) {
+        let seq = self.project.active_sequence();
+        let Some(clip) = seq.clip(clip_id).cloned() else {
+            return;
+        };
+        let ClipKind::Midi(ref midi_data) = clip.kind else {
+            self.status_banner = "Selected clip is not a MIDI clip".to_string();
+            return;
+        };
+        let tempos = seq.tempo_map.changes.clone();
+        let a1_id = seq
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .map(|t| t.id);
+        let dur_secs = nle_core::seconds_from_ticks(clip.duration).clamp(0.5, 60.0);
+        let frame_count = (dur_secs * 48_000.0).round() as usize;
+        let out_dir = self.project_dir.join("generated_media");
+        let _ = std::fs::create_dir_all(&out_dir);
+        let wav_path = out_dir.join(format!("midi_bounce_{}.wav", clip_id.simple()));
+        let wav_str = wav_path.to_string_lossy().into_owned();
+
+        let vsti_opt = if self.midi_synth_mode == 2 {
+            Vst3Plugin::load("builtin://polysynth-vsti").ok()
+        } else {
+            None
+        };
+
+        let bounced = if let Some(midi) = self.audio.midi_engine() {
+            midi.bounce_clip_wav(midi_data, &tempos, vsti_opt.as_ref(), frame_count, &wav_str)
+        } else {
+            Err(EngineError::Internal)
+        };
+
+        match bounced {
+            Ok(()) => {
+                if let Some(a1) = a1_id {
+                    let bounced_clip = Clip::new_media(
+                        format!("{} (Bounced)", clip.name),
+                        wav_str.clone(),
+                        clip.timeline_start,
+                        clip.duration,
+                    );
+                    let _ = self
+                        .history
+                        .execute(&mut self.project, Box::new(AddClipCommand::new(a1, bounced_clip)));
+                }
+                self.status_banner = format!("Bounced MIDI to {}", wav_path.display());
+            }
+            Err(e) => self.status_banner = format!("MIDI bounce failed: {e}"),
+        }
+    }
+
+    fn export_timeline_video_audio(&mut self) {
+        let out_dir = self.project_dir.join("generated_media");
+        let _ = std::fs::create_dir_all(&out_dir);
+        let out_path = out_dir.join("editorhub_export.mkv");
+        let frame_step = self.project.active_sequence().fps.frame_duration_ticks();
+
+        let mut owned_frames: Vec<Vec<u8>> = Vec::new();
+        let mut width = 320u32;
+        let mut height = 180u32;
+        for i in 0..8 {
+            let pts = i * frame_step;
+            if let Ok(f) = self
+                .engine
+                .decode_frame_rgba8("synthetic://bars?w=320&h=180&fps=30&dur=2", pts)
+            {
+                width = f.width();
+                height = f.height();
+                owned_frames.push(f.as_rgba_slice().to_vec());
+            }
+        }
+        let frame_refs: Vec<&[u8]> = owned_frames.iter().map(|v| v.as_slice()).collect();
+
+        // Mix bounced MIDI clip if present, else silence/demo tone
+        let mut audio_pcm = vec![0.0_f32; 16_000 * 2];
+        if let Some(midi_clip) = self
+            .project
+            .active_sequence()
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Midi && !t.muted)
+            .flat_map(|t| t.clips.iter())
+            .find_map(|c| match &c.kind {
+                ClipKind::Midi(d) => Some(d.clone()),
+                _ => None,
+            })
+        {
+            if let Some(midi) = self.audio.midi_engine() {
+                if let Ok(rendered) = midi.render_clip_pcm(
+                    &midi_clip,
+                    &self.project.active_sequence().tempo_map.changes,
+                    None,
+                    16_000,
+                ) {
+                    audio_pcm = rendered;
+                }
+            }
+        }
+
+        let cfg = MediaExportConfig {
+            width,
+            height,
+            fps_num: 30,
+            fps_den: 1,
+            video_bitrate_kbps: 1500,
+            audio_sample_rate: 48_000,
+            audio_channels: 2,
+            audio_bitrate_kbps: 160,
+        };
+        match self.engine.export_video_audio(
+            &out_path.to_string_lossy(),
+            cfg,
+            &frame_refs,
+            &audio_pcm,
+        ) {
+            Ok(()) => {
+                self.status_banner = format!("Exported Video+Audio/MIDI to {}", out_path.display());
+            }
+            Err(e) => self.status_banner = format!("Export failed: {e}"),
         }
     }
 
@@ -1263,6 +1953,34 @@ impl AppController {
                             effective_lut,
                         );
                     }
+                    // Phase 6.2: Zero-copy live composite of PS sparse tile Photo canvas onto Video preview
+                    if self.photo_overlay_on_video {
+                        let photo_w = self.raster_doc.width();
+                        let photo_h = self.raster_doc.height();
+                        let photo_rgba = self.raster_doc.composite_rgba_slice();
+                        if !photo_rgba.is_empty() && photo_w > 0 && photo_h > 0 {
+                            let vw = frame.width();
+                            let vh = frame.height();
+                            for y in 0..vh {
+                                let py = ((y as u64 * photo_h as u64) / vh as u64) as u32;
+                                for x in 0..vw {
+                                    let px = ((x as u64 * photo_w as u64) / vw as u64) as u32;
+                                    let sidx = ((py * photo_w + px) * 4) as usize;
+                                    let didx = ((y * vw + x) * 4) as usize;
+                                    let sa = photo_rgba[sidx + 3] as f32 / 255.0;
+                                    if sa > 0.01 {
+                                        let sr = photo_rgba[sidx] as f32;
+                                        let sg = photo_rgba[sidx + 1] as f32;
+                                        let sb = photo_rgba[sidx + 2] as f32;
+                                        let blend_a = sa * 0.85;
+                                        rgba[didx] = (sr * blend_a + rgba[didx] as f32 * (1.0 - blend_a)) as u8;
+                                        rgba[didx + 1] = (sg * blend_a + rgba[didx + 1] as f32 * (1.0 - blend_a)) as u8;
+                                        rgba[didx + 2] = (sb * blend_a + rgba[didx + 2] as f32 * (1.0 - blend_a)) as u8;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     self.texture_pool.release(tex_id);
                     self.cached_preview = Some(PreviewFrame {
                         width: frame.width(),
@@ -1370,6 +2088,74 @@ impl AppController {
             script_effects,
             active_script_effect: self.active_script_effect.clone(),
             script_effect_mix: self.script_effect_mix,
+            midi_devices: self
+                .midi_devices
+                .iter()
+                .map(|d| MidiDeviceView {
+                    device_index: d.device_index,
+                    name: d.name.clone(),
+                })
+                .collect(),
+            active_midi_input_device: self.active_midi_input_device,
+            tsf_enabled: has_tinysoundfont(),
+            soundfont_loaded: self
+                .audio
+                .midi_engine()
+                .is_some_and(|m| m.is_soundfont_loaded()),
+            midi_synth_mode: self.midi_synth_mode,
+            polysynth_waveform: self.polysynth_waveform,
+            pocketfft_enabled: has_pocketfft(),
+            spectrogram_frame: self.spectrogram_frame.clone(),
+            loudness: LoudnessMetricsView {
+                momentary_lufs: self.loudness.momentary_lufs,
+                short_term_lufs: self.loudness.short_term_lufs,
+                integrated_lufs: self.loudness.integrated_lufs,
+                true_peak_dbtp: self.loudness.true_peak_dbtp,
+            },
+            noise_print_captured: self.noise_print.is_some(),
+            photo_frame: self.photo_frame.clone(),
+            photo_layers: self
+                .raster_doc
+                .all_layers()
+                .into_iter()
+                .map(|l| RasterLayerView {
+                    id: l.id,
+                    name: l.name,
+                    visible: l.visible,
+                    opacity: l.opacity,
+                    blend_mode: l.blend_mode as u32,
+                    has_mask: l.has_mask,
+                    allocated_tiles: l.allocated_tiles,
+                })
+                .collect(),
+            photo_allocated_tiles: self.raster_doc.allocated_tiles(),
+            photo_overlay_on_video: self.photo_overlay_on_video,
+        }
+    }
+
+    fn refresh_spectral_views(&mut self) {
+        self.loudness = measure_loudness(&self.spectral_pcm, 48_000, 2).unwrap_or_default();
+        if let Ok(rgba) = render_spectrogram_rgba8(&self.spectral_pcm, 2, 512, 128, 320, 160) {
+            self.spectrogram_frame = Some(PreviewFrame {
+                width: 320,
+                height: 160,
+                pts_ticks: 0,
+                rgba: Arc::new(rgba),
+            });
+        }
+    }
+
+    fn refresh_photo_canvas(&mut self) {
+        if self.raster_doc.composite().is_ok() {
+            self.photo_frame = Some(PreviewFrame {
+                width: self.raster_doc.width(),
+                height: self.raster_doc.height(),
+                pts_ticks: 0,
+                rgba: Arc::new(self.raster_doc.composite_rgba_slice().to_vec()),
+            });
+            if self.photo_overlay_on_video {
+                self.cached_preview_key = None;
+            }
         }
     }
 
@@ -1474,6 +2260,23 @@ fn synthesize_demo_speech_pcm(sample_rate: u32, seconds: usize) -> Vec<f32> {
             let env = ((t * 6.0).sin().abs() * 0.5 + 0.5) * 0.35;
             *sample = env * (2.0 * std::f32::consts::PI * 320.0 * t).sin();
         }
+    }
+    pcm
+}
+
+fn synthesize_spectral_demo_pcm(sample_rate: u32, seconds: usize) -> Vec<f32> {
+    let frames = (sample_rate as usize) * seconds;
+    let mut pcm = vec![0.0_f32; frames * 2];
+    for i in 0..frames {
+        let t = i as f32 / sample_rate as f32;
+        let hum = 0.22 * (2.0 * std::f32::consts::PI * 3000.0 * t).sin();
+        let voice = if t > 0.25 {
+            0.30 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()
+        } else {
+            0.0
+        };
+        pcm[i * 2] = voice + hum;
+        pcm[i * 2 + 1] = voice + hum;
     }
     pcm
 }
@@ -2103,6 +2906,113 @@ mod tests {
         ctrl.project.active_sequence_mut().playhead = TICKS_PER_SECOND;
         let snap2 = ctrl.build_snapshot();
         assert!(snap2.vram_pool.reuse_pct > 0.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_midi_playback_audition_bounce_and_export_end_to_end() {
+        let dir = make_temp_project_dir("phase5_e2e");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+
+        let midi_clip_id = ctrl
+            .project
+            .active_sequence()
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Midi)
+            .expect("default M1 MIDI track")
+            .clips[0]
+            .id;
+
+        ctrl.cmd_tx
+            .send(UiCommand::SetTempo {
+                bpm: 132.0,
+                numerator: 3,
+                denominator: 4,
+            })
+            .unwrap();
+        ctrl.cmd_tx.send(UiCommand::ToggleMetronome).unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::MidiAuditionNoteOn {
+                channel: 0,
+                pitch: 64,
+                velocity: 105,
+            })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::BounceMidiClipToAudio {
+                clip_id: midi_clip_id,
+            })
+            .unwrap();
+        ctrl.cmd_tx.send(UiCommand::ExportTimelineVideoAudio).unwrap();
+        ctrl.process_ui_commands();
+
+        let snap = ctrl.build_snapshot();
+        assert!((snap.sequence.tempo_map.primary_bpm() - 132.0).abs() < 1e-6);
+        assert!(snap.sequence.tempo_map.metronome_enabled);
+        let a1 = snap
+            .sequence
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Audio)
+            .unwrap();
+        assert_eq!(a1.clips.len(), 1, "bounced WAV should be inserted on A1");
+        assert!(dir.join("generated_media").join("editorhub_export.mkv").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase6_au_spectral_lufs_and_ps_sparse_tile_live_video_link_end_to_end() {
+        let dir = make_temp_project_dir("phase6_e2e");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+
+        let lufs_before = ctrl.loudness.integrated_lufs;
+        assert!(lufs_before > -35.0 && lufs_before < 0.0);
+        ctrl.cmd_tx.send(UiCommand::CaptureAudioNoisePrint).unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::ApplyAudioSpectralDenoise { strength: 0.9 })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::ApplyAudioSpectralRepairRegion {
+                start_norm: 0.0,
+                end_norm: 1.0,
+                min_freq_hz: 2600.0,
+                max_freq_hz: 3400.0,
+                attenuation_db: -36.0,
+            })
+            .unwrap();
+
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoPaintStroke {
+                layer_index: 1,
+                x0: 40.0,
+                y0: 40.0,
+                x1: 120.0,
+                y1: 120.0,
+                radius_px: 20.0,
+                hardness: 0.9,
+                rgba: [255, 69, 58, 255],
+                eraser: false,
+                paint_mask: false,
+            })
+            .unwrap();
+        ctrl.cmd_tx.send(UiCommand::PhotoExportPng).unwrap();
+        ctrl.cmd_tx.send(UiCommand::PhotoExportPsd).unwrap();
+        ctrl.cmd_tx.send(UiCommand::TogglePhotoOverlayOnVideo).unwrap();
+        ctrl.process_ui_commands();
+
+        let snap = ctrl.build_snapshot();
+        assert!(snap.noise_print_captured);
+        assert!(snap.spectrogram_frame.is_some());
+        assert!(snap.photo_frame.is_some());
+        assert!(snap.photo_overlay_on_video);
+        assert!(dir.join("generated_media").join("photo_canvas.png").exists());
+        assert!(dir.join("generated_media").join("photo_canvas.psd").exists());
+        let pf = snap.preview_frame.expect("video preview with live photo link");
+        let off = ((80 * pf.width + 80) * 4) as usize;
+        assert!(pf.rgba[off] > 180, "expected live photo red stroke on video preview");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

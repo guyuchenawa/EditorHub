@@ -41,6 +41,16 @@ pub struct NleVst3PluginHandle {
 }
 
 #[repr(C)]
+pub struct NleMidiEngineHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct NleRasterDocHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NleEngineConfig {
     pub frame_cache_max_bytes: usize,
@@ -198,6 +208,154 @@ pub struct NleVst3PluginInfo {
     pub name: [c_char; 128],
     pub path: [c_char; 512],
     pub is_builtin: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleTempoChange {
+    pub tick: i64,
+    pub bpm: f64,
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleMidiNote {
+    pub start_tick: i64,
+    pub duration_tick: i64,
+    pub pitch: u8,
+    pub velocity: u8,
+    pub channel: u8,
+    pub _pad: u8,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleMidiCcEvent {
+    pub tick: i64,
+    pub controller: u8,
+    pub value: u8,
+    pub channel: u8,
+    pub _pad: u8,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleMidiPitchBendEvent {
+    pub tick: i64,
+    pub value: i16,
+    pub channel: u8,
+    pub _pad: u8,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleMidiRealtimeEvent {
+    pub sample_offset: u32,
+    pub status: u8,
+    pub data1: u8,
+    pub data2: u8,
+    pub _pad: u8,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NleMidiSynthMode {
+    PolySynth = 0,
+    SoundFont = 1,
+    Vsti = 2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NlePolySynthParams {
+    pub waveform: u32,
+    pub attack_sec: f32,
+    pub decay_sec: f32,
+    pub sustain_level: f32,
+    pub release_sec: f32,
+    pub filter_cutoff_hz: f32,
+    pub filter_resonance: f32,
+    pub master_gain: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleMidiDeviceInfo {
+    pub device_index: u32,
+    pub name: [c_char; 128],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleMediaExportConfig {
+    pub width: u32,
+    pub height: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub video_bitrate_kbps: u32,
+    pub audio_sample_rate: u32,
+    pub audio_channels: u32,
+    pub audio_bitrate_kbps: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleLoudnessMetrics {
+    pub momentary_lufs: f32,
+    pub short_term_lufs: f32,
+    pub integrated_lufs: f32,
+    pub true_peak_dbtp: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleSpectralRegion {
+    pub start_frame: usize,
+    pub end_frame: usize,
+    pub min_freq_hz: f32,
+    pub max_freq_hz: f32,
+    pub attenuation_db: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NleRasterBlendMode {
+    Normal = 0,
+    Multiply = 1,
+    Screen = 2,
+    Overlay = 3,
+    Add = 4,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleBrushStroke {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub radius_px: f32,
+    pub hardness: f32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+    pub eraser: u32,
+    pub paint_mask: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleRasterLayerInfo {
+    pub id: u32,
+    pub name: [c_char; 128],
+    pub visible: u32,
+    pub opacity: f32,
+    pub blend_mode: NleRasterBlendMode,
+    pub has_mask: u32,
+    pub allocated_tiles: u32,
 }
 
 impl Default for NleVst3PluginInfo {
@@ -444,5 +602,290 @@ extern "C" {
         handle: *mut NleVst3PluginHandle,
         interleaved_stereo: *mut f32,
         frame_count: usize,
+    ) -> NleStatus;
+
+    pub fn nle_vst3_process_midi_stereo(
+        handle: *mut NleVst3PluginHandle,
+        events: *const NleMidiRealtimeEvent,
+        event_count: usize,
+        interleaved_stereo: *mut f32,
+        frame_count: usize,
+        sample_rate: u32,
+    ) -> NleStatus;
+
+    pub fn nle_eval_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32;
+    pub fn nle_eval_midi_tick_to_seconds(
+        changes: *const NleTempoChange,
+        change_count: usize,
+        midi_tick: i64,
+        out_seconds: *mut f64,
+    ) -> NleStatus;
+    pub fn nle_eval_midi_tick_to_sample(
+        changes: *const NleTempoChange,
+        change_count: usize,
+        midi_tick: i64,
+        sample_rate: u32,
+        out_sample: *mut i64,
+    ) -> NleStatus;
+    pub fn nle_eval_sample_to_midi_tick(
+        changes: *const NleTempoChange,
+        change_count: usize,
+        sample_index: i64,
+        sample_rate: u32,
+        out_midi_tick: *mut i64,
+    ) -> NleStatus;
+
+    pub fn nle_proc_has_stb_image_write() -> u32;
+    pub fn nle_proc_encode_rgba8_to_png(
+        rgba: *const u8,
+        width: u32,
+        height: u32,
+        out_buf: *mut u8,
+        out_cap: usize,
+        out_len: *mut usize,
+    ) -> NleStatus;
+    pub fn nle_proc_encode_rgba8_to_base64_png(
+        rgba: *const u8,
+        width: u32,
+        height: u32,
+        out_ascii: *mut c_char,
+        out_cap: usize,
+        out_len: *mut usize,
+    ) -> NleStatus;
+
+    pub fn nle_media_export_video_audio(
+        handle: *mut NleEngineHandle,
+        output_path_utf8: *const c_char,
+        config: *const NleMediaExportConfig,
+        video_frames_rgba8: *const *const u8,
+        video_frame_count: usize,
+        interleaved_audio_pcm: *const f32,
+        audio_frame_count: usize,
+    ) -> NleStatus;
+
+    pub fn nle_midi_has_tsf() -> u32;
+    pub fn nle_midi_create(sample_rate: u32, out_handle: *mut *mut NleMidiEngineHandle) -> NleStatus;
+    pub fn nle_midi_destroy(handle: *mut NleMidiEngineHandle);
+    pub fn nle_audio_get_midi_engine(audio_handle: *mut NleAudioEngineHandle) -> *mut NleMidiEngineHandle;
+
+    pub fn nle_midi_set_synth_mode(handle: *mut NleMidiEngineHandle, mode: NleMidiSynthMode) -> NleStatus;
+    pub fn nle_midi_get_synth_mode(handle: *const NleMidiEngineHandle) -> NleMidiSynthMode;
+    pub fn nle_midi_set_polysynth_params(
+        handle: *mut NleMidiEngineHandle,
+        params: *const NlePolySynthParams,
+    ) -> NleStatus;
+    pub fn nle_midi_get_polysynth_params(
+        handle: *const NleMidiEngineHandle,
+        out_params: *mut NlePolySynthParams,
+    ) -> NleStatus;
+    pub fn nle_midi_load_soundfont(
+        handle: *mut NleMidiEngineHandle,
+        sf2_path_utf8: *const c_char,
+    ) -> NleStatus;
+    pub fn nle_midi_is_soundfont_loaded(handle: *const NleMidiEngineHandle) -> u32;
+    pub fn nle_midi_set_soundfont_preset(
+        handle: *mut NleMidiEngineHandle,
+        channel: u8,
+        preset_index: u32,
+    ) -> NleStatus;
+
+    pub fn nle_midi_set_metronome(
+        handle: *mut NleMidiEngineHandle,
+        enabled: u32,
+        bpm: f64,
+        numerator: u32,
+        gain: f32,
+    ) -> NleStatus;
+    pub fn nle_midi_set_transport_playing(handle: *mut NleMidiEngineHandle, playing: u32) -> NleStatus;
+
+    pub fn nle_midi_send_realtime_event(
+        handle: *mut NleMidiEngineHandle,
+        ev: *const NleMidiRealtimeEvent,
+    ) -> NleStatus;
+    pub fn nle_midi_note_on(
+        handle: *mut NleMidiEngineHandle,
+        channel: u8,
+        pitch: u8,
+        velocity: u8,
+    ) -> NleStatus;
+    pub fn nle_midi_note_off(handle: *mut NleMidiEngineHandle, channel: u8, pitch: u8) -> NleStatus;
+    pub fn nle_midi_all_notes_off(handle: *mut NleMidiEngineHandle) -> NleStatus;
+
+    pub fn nle_midi_list_input_devices(
+        out_devices: *mut NleMidiDeviceInfo,
+        max_devices: usize,
+        out_count: *mut usize,
+    ) -> NleStatus;
+    pub fn nle_midi_open_input_device(handle: *mut NleMidiEngineHandle, device_index: u32) -> NleStatus;
+    pub fn nle_midi_close_input_device(handle: *mut NleMidiEngineHandle);
+    pub fn nle_midi_is_input_device_open(handle: *const NleMidiEngineHandle) -> u32;
+    pub fn nle_midi_poll_recorded_events(
+        handle: *mut NleMidiEngineHandle,
+        out_events: *mut NleMidiRealtimeEvent,
+        max_events: usize,
+        out_count: *mut usize,
+    ) -> NleStatus;
+
+    pub fn nle_midi_quantize_notes(
+        notes: *mut NleMidiNote,
+        note_count: usize,
+        grid_ticks: i64,
+        strength: f32,
+    ) -> NleStatus;
+
+    pub fn nle_midi_import_smf_file(
+        path_utf8: *const c_char,
+        out_notes: *mut NleMidiNote,
+        max_notes: usize,
+        out_note_count: *mut usize,
+        out_tempos: *mut NleTempoChange,
+        max_tempos: usize,
+        out_tempo_count: *mut usize,
+        out_duration_ticks: *mut i64,
+    ) -> NleStatus;
+
+    pub fn nle_midi_export_smf_file(
+        path_utf8: *const c_char,
+        notes: *const NleMidiNote,
+        note_count: usize,
+        cc_events: *const NleMidiCcEvent,
+        cc_count: usize,
+        tempo_changes: *const NleTempoChange,
+        tempo_count: usize,
+    ) -> NleStatus;
+
+    pub fn nle_midi_render_clip_pcm(
+        handle: *mut NleMidiEngineHandle,
+        notes: *const NleMidiNote,
+        note_count: usize,
+        cc_events: *const NleMidiCcEvent,
+        cc_count: usize,
+        bend_events: *const NleMidiPitchBendEvent,
+        bend_count: usize,
+        tempo_changes: *const NleTempoChange,
+        tempo_count: usize,
+        vsti_optional: *mut NleVst3PluginHandle,
+        out_interleaved_stereo: *mut f32,
+        frame_count: usize,
+    ) -> NleStatus;
+
+    pub fn nle_midi_bounce_clip_wav(
+        handle: *mut NleMidiEngineHandle,
+        notes: *const NleMidiNote,
+        note_count: usize,
+        cc_events: *const NleMidiCcEvent,
+        cc_count: usize,
+        bend_events: *const NleMidiPitchBendEvent,
+        bend_count: usize,
+        tempo_changes: *const NleTempoChange,
+        tempo_count: usize,
+        vsti_optional: *mut NleVst3PluginHandle,
+        frame_count: usize,
+        output_wav_path_utf8: *const c_char,
+    ) -> NleStatus;
+
+    pub fn nle_audio_has_pocketfft() -> u32;
+    pub fn nle_audio_render_spectrogram_rgba8(
+        interleaved_pcm: *const f32,
+        frame_count: usize,
+        channels: u32,
+        fft_size: u32,
+        hop_size: u32,
+        out_width: u32,
+        out_height: u32,
+        out_rgba: *mut u8,
+    ) -> NleStatus;
+    pub fn nle_audio_capture_noise_print(
+        noise_pcm: *const f32,
+        frame_count: usize,
+        channels: u32,
+        fft_size: u32,
+        out_profile: *mut f32,
+        profile_len: usize,
+    ) -> NleStatus;
+    pub fn nle_audio_spectral_denoise(
+        in_pcm: *const f32,
+        out_pcm: *mut f32,
+        frame_count: usize,
+        channels: u32,
+        fft_size: u32,
+        noise_profile: *const f32,
+        profile_len: usize,
+        reduction_strength: f32,
+    ) -> NleStatus;
+    pub fn nle_audio_spectral_attenuate_region(
+        in_pcm: *const f32,
+        out_pcm: *mut f32,
+        frame_count: usize,
+        sample_rate: u32,
+        channels: u32,
+        fft_size: u32,
+        region: *const NleSpectralRegion,
+    ) -> NleStatus;
+    pub fn nle_audio_measure_loudness(
+        interleaved_pcm: *const f32,
+        frame_count: usize,
+        sample_rate: u32,
+        channels: u32,
+        out_metrics: *mut NleLoudnessMetrics,
+    ) -> NleStatus;
+
+    pub fn nle_raster_create(
+        width: u32,
+        height: u32,
+        out_handle: *mut *mut NleRasterDocHandle,
+    ) -> NleStatus;
+    pub fn nle_raster_destroy(handle: *mut NleRasterDocHandle);
+    pub fn nle_raster_width(handle: *const NleRasterDocHandle) -> u32;
+    pub fn nle_raster_height(handle: *const NleRasterDocHandle) -> u32;
+    pub fn nle_raster_layer_count(handle: *const NleRasterDocHandle) -> usize;
+    pub fn nle_raster_allocated_tiles(handle: *const NleRasterDocHandle) -> usize;
+    pub fn nle_raster_add_layer(
+        handle: *mut NleRasterDocHandle,
+        name_utf8: *const c_char,
+        out_layer_index: *mut u32,
+    ) -> NleStatus;
+    pub fn nle_raster_remove_layer(handle: *mut NleRasterDocHandle, layer_index: u32) -> NleStatus;
+    pub fn nle_raster_set_layer_props(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        visible: u32,
+        opacity: f32,
+        blend_mode: NleRasterBlendMode,
+    ) -> NleStatus;
+    pub fn nle_raster_get_layer_info(
+        handle: *const NleRasterDocHandle,
+        layer_index: u32,
+        out_info: *mut NleRasterLayerInfo,
+    ) -> NleStatus;
+    pub fn nle_raster_fill_layer_solid(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) -> NleStatus;
+    pub fn nle_raster_paint_stroke(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        stroke: *const NleBrushStroke,
+    ) -> NleStatus;
+    pub fn nle_raster_undo(handle: *mut NleRasterDocHandle) -> u32;
+    pub fn nle_raster_redo(handle: *mut NleRasterDocHandle) -> u32;
+    pub fn nle_raster_composite(handle: *mut NleRasterDocHandle) -> NleStatus;
+    pub fn nle_raster_composite_data(handle: *const NleRasterDocHandle) -> *const u8;
+    pub fn nle_raster_composite_len(handle: *const NleRasterDocHandle) -> usize;
+    pub fn nle_raster_export_png(
+        handle: *mut NleRasterDocHandle,
+        output_png_path_utf8: *const c_char,
+    ) -> NleStatus;
+    pub fn nle_raster_export_psd(
+        handle: *mut NleRasterDocHandle,
+        output_psd_path_utf8: *const c_char,
+    ) -> NleStatus;
+    pub fn nle_raster_import_psd(
+        input_psd_path_utf8: *const c_char,
+        out_handle: *mut *mut NleRasterDocHandle,
     ) -> NleStatus;
 }

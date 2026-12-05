@@ -4,9 +4,37 @@ use std::sync::Arc;
 
 use nle_core::{
     AiGenerationMode, AudioTrackMixerState, BezierMaskData, BlendMode, ClipId, ColorGradeParams,
-    HslSecondaryParams, Sequence, SmartMatteParams, TimeTicks, TrackId, TrimEdge,
+    HslSecondaryParams, MidiNote, MidiNoteId, MidiQuantizeGrid, Sequence, SmartMatteParams,
+    TimeTicks, TrackId, TrimEdge,
 };
 use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspaceMode {
+    Photo,
+    #[default]
+    Video,
+    Audio,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LoudnessMetricsView {
+    pub momentary_lufs: f32,
+    pub short_term_lufs: f32,
+    pub integrated_lufs: f32,
+    pub true_peak_dbtp: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RasterLayerView {
+    pub id: u32,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: f32,
+    pub blend_mode: u32,
+    pub has_mask: bool,
+    pub allocated_tiles: u32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineTool {
@@ -60,6 +88,12 @@ pub struct VramPoolView {
     pub allocated_mb: f32,
     pub budget_mb: f32,
     pub reuse_pct: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MidiDeviceView {
+    pub device_index: u32,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +179,20 @@ pub struct UiSnapshot {
     pub script_effects: Vec<ScriptEffectView>,
     pub active_script_effect: Option<String>,
     pub script_effect_mix: f32,
+    pub midi_devices: Vec<MidiDeviceView>,
+    pub active_midi_input_device: Option<u32>,
+    pub tsf_enabled: bool,
+    pub soundfont_loaded: bool,
+    pub midi_synth_mode: u32,
+    pub polysynth_waveform: u32,
+    pub pocketfft_enabled: bool,
+    pub spectrogram_frame: Option<PreviewFrame>,
+    pub loudness: LoudnessMetricsView,
+    pub noise_print_captured: bool,
+    pub photo_frame: Option<PreviewFrame>,
+    pub photo_layers: Vec<RasterLayerView>,
+    pub photo_allocated_tiles: usize,
+    pub photo_overlay_on_video: bool,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -275,4 +323,107 @@ pub enum UiCommand {
         effect_id: Option<String>,
         mix: f32,
     },
+    SetTempo {
+        bpm: f64,
+        numerator: u32,
+        denominator: u32,
+    },
+    ToggleMetronome,
+    AddMidiTrack,
+    AddDemoMidiClip {
+        track_id: TrackId,
+        start: TimeTicks,
+    },
+    ImportMidiFile {
+        track_id: TrackId,
+        path: String,
+    },
+    ExportMidiFile {
+        clip_id: ClipId,
+    },
+    AddMidiNote {
+        clip_id: ClipId,
+        note: MidiNote,
+    },
+    MoveResizeMidiNote {
+        clip_id: ClipId,
+        note_id: MidiNoteId,
+        start_tick: i64,
+        duration_tick: i64,
+        pitch: u8,
+        velocity: u8,
+    },
+    DeleteMidiNote {
+        clip_id: ClipId,
+        note_id: MidiNoteId,
+    },
+    QuantizeMidiClip {
+        clip_id: ClipId,
+        grid: MidiQuantizeGrid,
+        strength: f32,
+    },
+    MidiAuditionNoteOn {
+        channel: u8,
+        pitch: u8,
+        velocity: u8,
+    },
+    MidiAuditionNoteOff {
+        channel: u8,
+        pitch: u8,
+    },
+    SetMidiSynthMode {
+        mode: u32,
+        waveform: u32,
+    },
+    LoadSoundFont {
+        path: String,
+    },
+    SelectMidiInputDevice {
+        device_index: Option<u32>,
+    },
+    BounceMidiClipToAudio {
+        clip_id: ClipId,
+    },
+    ExportTimelineVideoAudio,
+    CaptureAudioNoisePrint,
+    ApplyAudioSpectralDenoise {
+        strength: f32,
+    },
+    ApplyAudioSpectralRepairRegion {
+        start_norm: f32,
+        end_norm: f32,
+        min_freq_hz: f32,
+        max_freq_hz: f32,
+        attenuation_db: f32,
+    },
+    ResetAudioSpectralBuffer,
+    PhotoAddLayer {
+        name: String,
+    },
+    PhotoRemoveLayer {
+        layer_index: usize,
+    },
+    PhotoSetLayerProps {
+        layer_index: usize,
+        visible: bool,
+        opacity: f32,
+        blend_mode: u32,
+    },
+    PhotoPaintStroke {
+        layer_index: usize,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        radius_px: f32,
+        hardness: f32,
+        rgba: [u8; 4],
+        eraser: bool,
+        paint_mask: bool,
+    },
+    PhotoUndo,
+    PhotoRedo,
+    PhotoExportPng,
+    PhotoExportPsd,
+    TogglePhotoOverlayOnVideo,
 }

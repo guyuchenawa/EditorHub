@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::midi::{MidiClipData, TempoMap};
 use crate::subtitles::SubtitleTrack;
 use crate::time::{FrameRate, TimeTicks, TICKS_PER_SECOND};
 
@@ -17,6 +18,7 @@ pub type ClipId = Uuid;
 pub enum TrackKind {
     Video,
     Audio,
+    Midi,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +341,7 @@ pub enum ClipKind {
     Title(TitleClipData),
     Adjustment(AdjustmentClipData),
     NestedSequence(NestedSequenceData),
+    Midi(MidiClipData),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -594,6 +597,22 @@ impl Clip {
         }
     }
 
+    pub fn new_midi(
+        name: impl Into<String>,
+        timeline_start: TimeTicks,
+        duration: TimeTicks,
+        data: MidiClipData,
+    ) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            timeline_start,
+            duration: duration.max(1),
+            kind: ClipKind::Midi(data),
+            transform: Transform2D::default(),
+        }
+    }
+
     pub fn timeline_end(&self) -> TimeTicks {
         self.timeline_start + self.duration
     }
@@ -666,6 +685,8 @@ pub struct Sequence {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub subtitles: SubtitleTrack,
+    #[serde(default)]
+    pub tempo_map: TempoMap,
 }
 
 impl Sequence {
@@ -682,8 +703,10 @@ impl Sequence {
                 Track::new("V2 (AI / Overlay)", TrackKind::Video),
                 Track::new("A1", TrackKind::Audio),
                 Track::new("A2", TrackKind::Audio),
+                Track::new("M1 (MIDI)", TrackKind::Midi),
             ],
             subtitles: SubtitleTrack::default(),
+            tempo_map: TempoMap::default(),
         }
     }
 

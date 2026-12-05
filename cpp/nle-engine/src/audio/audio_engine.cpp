@@ -1,4 +1,5 @@
 #include "audio/audio_engine.hpp"
+#include "midi/midi_engine.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -191,7 +192,8 @@ size_t LockFreeAudioRingBuffer::pop_frames(float* interleaved_dst, size_t frame_
 AudioEngine::AudioEngine(uint32_t sample_rate, uint32_t channels, size_t ring_capacity_frames)
     : sample_rate_(sample_rate),
       channels_(channels),
-      ring_(ring_capacity_frames == 0 ? 16384 : ring_capacity_frames, channels) {}
+      ring_(ring_capacity_frames == 0 ? 16384 : ring_capacity_frames, channels),
+      midi_engine_(std::make_unique<nle::midi::MidiEngine>(sample_rate)) {}
 
 AudioEngine::~AudioEngine() noexcept {
     stop_device();
@@ -301,6 +303,11 @@ void AudioEngine::render_mix_core(float* out_interleaved, size_t frame_count) no
         );
     }
 
+    const uint64_t block_start_sample = master_clock_samples_.load(std::memory_order_relaxed);
+    if (midi_engine_ && channels_ == 2) {
+        midi_engine_->render_realtime_add(out_interleaved, frame_count, block_start_sample);
+    }
+
     const bool is_muted = muted_.load(std::memory_order_relaxed);
     float peak_l = 0.0f;
     float peak_r = 0.0f;
@@ -309,7 +316,7 @@ void AudioEngine::render_mix_core(float* out_interleaved, size_t frame_count) no
 
     if (is_muted) {
         std::memset(out_interleaved, 0, total_samples * sizeof(float));
-    } else if (read_frames > 0) {
+    } else {
         const float gain = linear_gain_.load(std::memory_order_relaxed);
         const float ceiling = limiter_ceiling_.load(std::memory_order_relaxed);
         const EqCoeffBank& eq = eq_banks_[active_eq_bank_.load(std::memory_order_acquire)];
@@ -319,7 +326,7 @@ void AudioEngine::render_mix_core(float* out_interleaved, size_t frame_count) no
         const float denoise_strength = denoise_strength_.load(std::memory_order_relaxed);
         const uint32_t ch = std::min<uint32_t>(channels_, static_cast<uint32_t>(kMaxChannels));
 
-        for (size_t f = 0; f < read_frames; ++f) {
+        for (size_t f = 0; f < frame_count; ++f) {
             float* frame_ptr = out_interleaved + f * channels_;
             float frame_peak = 0.0f;
 

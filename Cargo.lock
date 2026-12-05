@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "nle-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "eframe",
@@ -1545,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "nle-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "nle-engine-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cmake",
  "nle-core",
@@ -1564,7 +1564,7 @@ dependencies = [
 
 [[package]]
 name = "nle-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "nle-core",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "nle-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nle-core",
  "serde_json",
@@ -1589,7 +1589,7 @@ dependencies = [
 
 [[package]]
 name = "nle-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "egui",

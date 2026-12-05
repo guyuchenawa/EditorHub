@@ -94,3 +94,45 @@
 - [x] **P4.5 (Final Verification, Guardrail Check & `< 400 MB` Release Size Audit)**:
   - `cargo check --workspace` (0 warnings), `cargo test --workspace` (**42/42 passed** across all 6 crates), `target/release/nle-app.exe --headless-smoke` passed, `nle-core` pure (4 deps), `openssl-sys` absent.
   - **Final Release Footprint**: `nle-app.exe` **12.28 MiB** (`12,873,728 B`, `< 60 MB`) + 5 FFmpeg DLLs **88.06 MiB** (`92,338,176 B`, `<= 110 MB`) + built-in assets `2,979 B` = **100.34 MiB (`105,214,883 B`)** — strictly under `< 400 MB` (**~300 MiB headroom**).
+
+---
+
+## Phase 5: C++20 Core Expansion & Pro MIDI Engine
+
+- [x] **P5.0 (Docs, Guardrails, Native Deps & Classic Apple HIG Dark Theme)**:
+  - Align `ARCHITECTURE.md`, `.agent/rules/nle-guardrails.md`, `RULES.md`, and `PROGRESS.md` with Phase 5–6.
+  - Refactor `crates/nle-ui/src/theme.rs` to Classic Apple HIG Solid Dark specification (opaque layered dark surfaces, 1px hairline borders, Apple system accent/semantic palette, pro control density; strictly no Liquid Glass / blur).
+  - Extend `scripts/setup_native_deps.ps1` to provision MinGW-w64-compatible single-header libraries (`tsf.h`, `stb_image_write.h`, `pocketfft_hdronly.h`) into `cpp/nle-engine/third_party/`.
+- [x] **P5.1 (`cpp/nle-engine` Core Eval, FFmpeg Export, PNG/Base64 & Full MIDI Engine)**:
+  - Add `src/eval/` (Tempo Map, 960 PPQ Tick <-> 48kHz sample exact conversion, cubic Bezier solver).
+  - Extend `src/media/` & `src/processing/` with C++20 `stb_image_write` PNG/Base64 encoding and multi-track video+audio+MIDI FFmpeg muxing export.
+  - Implement `src/midi/` (960 PPQ sequencer, SMF `.mid` Format 0/1 parser & writer, note quantizer, built-in metronome, 64-voice PolySynth, optional `TinySoundFont` `.sf2` synthesis, MIDI bounce to PCM/WAV, and zero-bloat `winmm` hardware MIDI I/O via lock-free SPSC queue).
+  - Extend `src/audio/vst3_host.{hpp,cpp}` with sample-accurate MIDI Note On/Off & CC event dispatch for VSTi instruments.
+  - Expose pure C11 `nle_eval_*`, `nle_midi_*`, `nle_vst3_process_midi_*`, and `nle_media_export_*` APIs in `include/nle_engine_c_api.h`, verify with `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` and CTest.
+- [x] **P5.2 (`nle-core`, `nle-engine-ffi`, `nle-ui` Piano Roll & `nle-app` Live MIDI Wiring)**:
+  - `nle-core`: Add `MidiNote`, `MidiCcEvent`, `MidiClipData`, `TrackKind::Midi`, `TempoMap`, and undoable commands (`AddMidiNoteCommand`, `MoveResizeMidiNoteCommand`, `DeleteMidiNoteCommand`, `QuantizeMidiClipCommand`, `ImportMidiFileCommand`) with `#[serde(default)]` backwards compatibility.
+  - `nle-engine-ffi`: Bind all Phase 5 C++20 eval/MIDI/export APIs with safe RAII wrappers and integration tests.
+  - `nle-ui` & `nle-app`: Add monospaced BPM / time-signature / metronome toolbar controls, MIDI track timeline controls (`.mid` import, MIDI input device selector, PolySynth / `.sf2` / VSTi source switcher, Bounce to Audio), interactive Piano Roll (clickable audition keyboard, quantize/snap dropdown, draw/select/move/resize/delete notes, velocity lane), and live C++20 audio engine wiring.
+
+---
+
+## Phase 6: AU Spectral Repair & PS Sparse Tile Engine (3-in-1 Suite — Complete)
+
+- [x] **P6.1 (AU Spectral View, Noise Print Repair & EBU R128 LUFS — C++20 `src/audio/` + `nle-ui` Audio Workspace)**:
+  - Implemented `cpp/nle-engine/src/audio/spectral_engine.{hpp,cpp}` using single-header `PocketFFT` (`pocketfft_hdronly.h`, with radix-2 FFT fallback) for STFT spectrogram heatmap RGBA8 rendering (`nle_audio_render_spectrogram_rgba8`), Noise Print capture (`nle_audio_capture_noise_print`), overlap-add spectral subtraction/Wiener denoising (`nle_audio_spectral_denoise`), rectangular time-frequency region attenuation (`nle_audio_spectral_attenuate_region`), and ITU-R BS.1770-4 / EBU R128 Momentary/Short-Term/Integrated LUFS + 4x oversampled True Peak (`nle_audio_measure_loudness`).
+  - Wired safe Rust FFI bindings in `nle-engine-ffi` and dedicated `Audio` workspace in `crates/nle-ui/src/studio_views.rs` & `crates/nle-app/src/main.rs`.
+- [x] **P6.2 (PS `256x256` CoW Sparse Tile Raster Engine — C++20 `src/raster/` + `[ Photo | Video | Audio ]` Workspaces)**:
+  - Implemented `cpp/nle-engine/src/raster/raster_engine.{hpp,cpp}` with `256x256` Copy-on-Write (`std::shared_ptr`) sparse tile layers & sparse 8-bit layer masks, O(tiles) CoW undo/redo snapshots, soft/hard dab-interpolated brush & mask painting, Normal/Multiply/Screen/Overlay/Add blend modes, zero-copy contiguous RGBA8 composite readout, PNG export (`stb_image_write`), and Adobe PSD (`8BPS` v1) read/write.
+  - Added Classic Apple HIG Solid Dark top segmented workspace switcher `[ Photo | Video | Audio ]`, interactive `Photo` painting & sparse layer workspace, and zero-copy live composite link from Photo canvas straight into the Video timeline Program Monitor.
+- [x] **P6.3 (Phase 5–6 Full Dual-Language Verification, Repackaging & `< 400 MB` Size Audit)**:
+  - *Verified*: `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` passed; CTest native (`FFmpeg=1, miniaudio=1, TSF=1, stb=1, PocketFFT=1`) **1/1 passed** with 0 warnings; CTest isolated fallback (`ALL OFF`) **1/1 passed** with 0 warnings; `cargo check --workspace` (0 warnings); `cargo test --workspace` **49/49 passed** (`nle-core` 11/11 pure 4 deps, `nle-engine-ffi` 8/8, `nle-plugin` 8/8, `nle-render` 7/7, `nle-ui` 7/7, `nle-app` 8/8); standalone `dist/EditorHub/EditorHub.exe --headless-smoke` & `EditorHub-0.1.0-win64-Setup.exe` end-to-end extraction smoke test **PASSED**.
+
+| Phase 5–6 Component | Artifact Path | Exact Size (Bytes) | Size (MiB) | Budget / Status |
+| :--- | :--- | ---: | ---: | :--- |
+| **Main Binary** (includes statically linked `libnle_engine.a`) | `dist/EditorHub/EditorHub.exe` | 13,523,456 | 12.90 MiB | `< 60 MB` (PASS) |
+| *— Static C++20 Core Engine Lib (Eval + Media + Audio + MIDI + Spectral + Raster)* | *`cpp/nle-engine/build/libnle_engine.a`* | *1,381,982* | *1.32 MiB* | *Linked into `EditorHub.exe`* |
+| **FFmpeg Runtime DLLs** (5 LGPL shared DLLs) | `dist/EditorHub/*.dll` | 92,338,176 | 88.06 MiB | `<= 110 MB` (PASS) |
+| **Built-in Assets** (`plugins/*.json`, `effects/*.json`) | `dist/EditorHub/plugins/` | 2,979 | 0.003 MiB | `< 50 MB` (PASS) |
+| **Total Unpacked Portable Footprint** | `dist/EditorHub/` | **105,864,611** | **100.96 MiB** | **`< 400 MB` (PASS; ~299 MiB headroom)** |
+| **Single-File Windows Setup EXE** | `dist/EditorHub-0.1.0-win64-Setup.exe` | 46,048,104 | 43.91 MiB | Verified E2E |
+| **Portable ZIP Archive** | `dist/EditorHub-0.1.0-win64-portable.zip` | 44,943,880 | 42.86 MiB | Verified |

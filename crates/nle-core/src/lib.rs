@@ -4,6 +4,7 @@
 //! Strictly pure Rust with zero GPU, UI, FFI, audio, media, or network dependencies.
 
 pub mod commands;
+pub mod midi;
 pub mod model;
 pub mod subtitles;
 pub mod time;
@@ -14,6 +15,12 @@ pub use commands::{
     MarkPlaceholderFailedCommand, MoveClipCommand, ReplaceSubtitlesCommand, SetBezierMaskCommand,
     SetHslSecondaryCommand, SetProxyMediaCommand, SetSmartMatteCommand, SetTrackAudioMixerCommand,
     SplitClipCommand, SwapPlaceholderToMediaCommand, UndoStack,
+};
+pub use midi::{
+    AddMidiNoteCommand, AddTrackCommand, DeleteMidiNoteCommand, ImportMidiFileCommand,
+    MidiCcEvent, MidiClipData, MidiInstrumentSource, MidiNote, MidiNoteId, MidiPitchBendEvent,
+    MidiQuantizeGrid, MoveResizeMidiNoteCommand, QuantizeMidiClipCommand, TempoChange, TempoMap,
+    MIDI_PPQ,
 };
 pub use model::{
     AdjustmentClipData, AiGenerationMetadata, AiGenerationMode, AudioTrackMixerState,
@@ -820,5 +827,83 @@ mod tests {
         assert_eq!(project.active_sequence().track(a1).unwrap().vst3_slots.len(), 1);
         history.undo(&mut project).unwrap();
         assert!(project.active_sequence().track(a1).unwrap().vst3_slots.is_empty());
+    }
+
+    #[test]
+    fn phase5_midi_notes_quantize_import_and_undo_redo() {
+        let mut project = Project::new("MIDI Studio");
+        let mut history = UndoStack::default();
+
+        let midi_track_id = project
+            .active_sequence()
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Midi)
+            .expect("default M1 MIDI track")
+            .id;
+
+        let initial_clip = MidiClipData {
+            notes: vec![MidiNote::new(18, 480, 60, 100, 0)],
+            ..Default::default()
+        };
+        let import_cmd = ImportMidiFileCommand::new(
+            midi_track_id,
+            "Synth Arp",
+            0,
+            ticks_from_seconds(4.0),
+            initial_clip,
+            vec![TempoChange {
+                tick: 0,
+                bpm: 128.0,
+                numerator: 4,
+                denominator: 4,
+            }],
+        );
+        let clip_id = import_cmd.clip_id();
+        history.execute(&mut project, Box::new(import_cmd)).unwrap();
+        assert!((project.active_sequence().tempo_map.primary_bpm() - 128.0).abs() < 1e-6);
+
+        // Add note + edit + quantize + delete with full Undo/Redo
+        let add_note = AddMidiNoteCommand::new(clip_id, MidiNote::new(492, 480, 67, 110, 0));
+        let note_id = add_note.note_id();
+        history.execute(&mut project, Box::new(add_note)).unwrap();
+
+        history
+            .execute(
+                &mut project,
+                Box::new(MoveResizeMidiNoteCommand::new(clip_id, note_id, 495, 720, 69, 115)),
+            )
+            .unwrap();
+        history
+            .execute(
+                &mut project,
+                Box::new(QuantizeMidiClipCommand::new(clip_id, MidiQuantizeGrid::Sixteenth, 1.0)),
+            )
+            .unwrap();
+
+        let ClipKind::Midi(ref midi_data) = project.active_sequence().clip(clip_id).unwrap().kind else {
+            panic!("expected MIDI clip");
+        };
+        assert_eq!(midi_data.notes.len(), 2);
+        assert_eq!(midi_data.notes[0].start_tick, 0);
+        assert_eq!(midi_data.notes[1].start_tick, 480);
+        assert_eq!(midi_data.notes[1].pitch, 69);
+
+        history.execute(&mut project, Box::new(DeleteMidiNoteCommand::new(clip_id, note_id))).unwrap();
+        let ClipKind::Midi(ref midi_after_del) = project.active_sequence().clip(clip_id).unwrap().kind else {
+            panic!("expected MIDI clip");
+        };
+        assert_eq!(midi_after_del.notes.len(), 1);
+
+        history.undo(&mut project).unwrap();
+        let ClipKind::Midi(ref midi_restored) = project.active_sequence().clip(clip_id).unwrap().kind else {
+            panic!("expected MIDI clip");
+        };
+        assert_eq!(midi_restored.notes.len(), 2);
+
+        // JSON serialization round-trip
+        let json = project.to_json_pretty().unwrap();
+        let reparsed = Project::from_json(&json).unwrap();
+        assert_eq!(reparsed.active_sequence().tempo_map.primary_bpm(), 128.0);
     }
 }

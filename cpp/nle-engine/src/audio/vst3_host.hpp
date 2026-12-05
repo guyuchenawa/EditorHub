@@ -9,6 +9,10 @@
 #include <memory>
 #include <string>
 
+namespace nle::midi {
+class PolySynth;
+}
+
 namespace nle::audio {
 
 /**
@@ -24,6 +28,7 @@ public:
     enum class Kind {
         BuiltinStereoWidener,
         BuiltinWarmTape,
+        BuiltinPolySynthVsti,
         NativeVst3Module,
     };
 
@@ -41,6 +46,15 @@ public:
 
     /** Real-time safe, zero-allocation stereo audio processing. */
     NleStatus process_stereo(float* interleaved_stereo, size_t frame_count) noexcept;
+
+    /** Real-time safe, sample-accurate MIDI event delivery + stereo synthesis for VSTi plugins. */
+    NleStatus process_midi_stereo(
+        const NleMidiRealtimeEvent* events,
+        size_t event_count,
+        float* interleaved_stereo,
+        size_t frame_count,
+        uint32_t sample_rate
+    ) noexcept;
 
     static NleStatus scan_directory(
         const char* dir_utf8,
@@ -61,6 +75,7 @@ private:
     void* native_lib_ = nullptr;
     uint32_t param_count_ = 2;
     std::array<std::atomic<float>, kMaxParams> params_{};
+    std::unique_ptr<nle::midi::PolySynth> vsti_synth_;
 };
 
 } // namespace nle::audio

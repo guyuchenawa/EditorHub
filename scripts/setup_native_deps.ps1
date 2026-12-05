@@ -3,7 +3,8 @@ param(
     [switch]$Force,
     [switch]$SkipOnError,
     [switch]$SkipFfmpeg,
-    [switch]$SkipMiniaudio
+    [switch]$SkipMiniaudio,
+    [switch]$SkipThirdPartyHeaders
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,7 @@ $RepoRoot = Split-Path -Parent $PSScriptRoot
 $FfmpegDir = Join-Path $RepoRoot '.ffmpeg'
 $MiniaudioDir = Join-Path $RepoRoot 'cpp\nle-engine\third_party\miniaudio'
 $MiniaudioHeader = Join-Path $MiniaudioDir 'miniaudio.h'
+$ThirdPartyRoot = Join-Path $RepoRoot 'cpp\nle-engine\third_party'
 
 function Write-Info([string]$Msg) {
     Write-Host "[setup_native_deps] $Msg"
@@ -180,6 +182,79 @@ if (-not $SkipMiniaudio) {
         }
     } else {
         Write-Info "miniaudio.h already present at $MiniaudioHeader (use -Force to reinstall)."
+    }
+}
+
+# 2b. Install MinGW-w64-compatible single-header libraries (TinySoundFont, stb_image_write, PocketFFT)
+if (-not $SkipThirdPartyHeaders) {
+    $singleHeaders = @(
+        @{
+            Name = 'TinySoundFont (tsf.h)'
+            RelPath = 'tsf\tsf.h'
+            MinBytes = 20000
+            MatchPattern = 'TSF_IMPLEMENTATION|tsf_load'
+            Urls = @(
+                'https://raw.githubusercontent.com/schellingb/TinySoundFont/master/tsf.h'
+            )
+        },
+        @{
+            Name = 'stb_image_write.h'
+            RelPath = 'stb\stb_image_write.h'
+            MinBytes = 20000
+            MatchPattern = 'STB_IMAGE_WRITE_IMPLEMENTATION|stbi_write_png'
+            Urls = @(
+                'https://raw.githubusercontent.com/nothings/stb/master/stb_image_write.h'
+            )
+        },
+        @{
+            Name = 'PocketFFT (pocketfft_hdronly.h)'
+            RelPath = 'pocketfft\pocketfft_hdronly.h'
+            MinBytes = 20000
+            MatchPattern = 'pocketfft'
+            Urls = @(
+                'https://gitlab.mpcdf.mpg.de/mtr/pocketfft/-/raw/cpp/pocketfft_hdronly.h',
+                'https://raw.githubusercontent.com/mreineck/pocketfft/cpp/pocketfft_hdronly.h'
+            )
+        }
+    )
+
+    foreach ($spec in $singleHeaders) {
+        $dstPath = Join-Path $ThirdPartyRoot $spec.RelPath
+        $dstDir = Split-Path -Parent $dstPath
+        $hasFile = (Test-Path $dstPath) -and ((Get-Item $dstPath).Length -ge $spec.MinBytes)
+        if ($Force -or -not $hasFile) {
+            New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+            $tmpFile = "$dstPath.tmp"
+            try {
+                $downloaded = $false
+                foreach ($u in $spec.Urls) {
+                    try {
+                        Invoke-CurlDownload -Url $u -OutFile $tmpFile
+                        $downloaded = $true
+                        break
+                    } catch {
+                        Write-Info "Fallback from $u ($($_.Exception.Message))"
+                    }
+                }
+                if (-not $downloaded) {
+                    throw "Failed to download $($spec.Name) from all candidate URLs"
+                }
+                $preview = Get-Content -Path $tmpFile -TotalCount 120 -ErrorAction Stop | Out-String
+                if ($preview -notmatch $spec.MatchPattern) {
+                    throw "Downloaded $($spec.Name) failed validation check"
+                }
+                Move-Item -Path $tmpFile -Destination $dstPath -Force
+                Write-Info "$($spec.Name) installed at $dstPath ($((Get-Item $dstPath).Length) bytes)"
+            } catch {
+                $hadError = $true
+                if (Test-Path $tmpFile) {
+                    Remove-Item -Path $tmpFile -Force -ErrorAction SilentlyContinue
+                }
+                Fail-Or-Warn "$($spec.Name) installation failed: $($_.Exception.Message)"
+            }
+        } else {
+            Write-Info "$($spec.Name) already present at $dstPath (use -Force to reinstall)."
+        }
     }
 }
 

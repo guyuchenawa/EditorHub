@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(nle_engine VERSION 0.1.0 LANGUAGES C CXX)
+project(nle_engine VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,6 +9,9 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(NLE_ENABLE_FFMPEG "Enable FFmpeg hardware-accelerated decoding/muxing if dev libraries are present" ON)
 option(NLE_ENABLE_MINIAUDIO "Enable miniaudio live audio device output" ON)
+option(NLE_ENABLE_TSF "Enable TinySoundFont (.sf2) MIDI synthesis if tsf.h is present" ON)
+option(NLE_ENABLE_STB_IMAGE_WRITE "Enable stb_image_write PNG encoding if stb_image_write.h is present" ON)
+option(NLE_ENABLE_POCKETFFT "Enable PocketFFT STFT spectral analysis if pocketfft_hdronly.h is present" ON)
 option(NLE_BUILD_TESTS "Build C++20 CTest unit tests" ON)
 
 # Locate optional FFmpeg development headers & libraries
@@ -63,14 +66,44 @@ if(NLE_ENABLE_MINIAUDIO)
     endif()
 endif()
 
+# Locate optional single-header TinySoundFont (tsf.h)
+set(NLE_TSF_FOUND FALSE)
+set(NLE_TSF_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tsf")
+if(NLE_ENABLE_TSF AND EXISTS "${NLE_TSF_INCLUDE_DIR}/tsf.h")
+    set(NLE_TSF_FOUND TRUE)
+    message(STATUS "[nle_engine] TinySoundFont detected: ${NLE_TSF_INCLUDE_DIR}/tsf.h")
+endif()
+
+# Locate optional single-header stb_image_write.h
+set(NLE_STB_FOUND FALSE)
+set(NLE_STB_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
+if(NLE_ENABLE_STB_IMAGE_WRITE AND EXISTS "${NLE_STB_INCLUDE_DIR}/stb_image_write.h")
+    set(NLE_STB_FOUND TRUE)
+    message(STATUS "[nle_engine] stb_image_write detected: ${NLE_STB_INCLUDE_DIR}/stb_image_write.h")
+endif()
+
+# Locate optional single-header PocketFFT (pocketfft_hdronly.h)
+set(NLE_POCKETFFT_FOUND FALSE)
+set(NLE_POCKETFFT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pocketfft")
+if(NLE_ENABLE_POCKETFFT AND EXISTS "${NLE_POCKETFFT_INCLUDE_DIR}/pocketfft_hdronly.h")
+    set(NLE_POCKETFFT_FOUND TRUE)
+    message(STATUS "[nle_engine] PocketFFT detected: ${NLE_POCKETFFT_INCLUDE_DIR}/pocketfft_hdronly.h")
+endif()
+
 add_library(nle_engine STATIC
+    src/eval/timeline_eval.cpp
     src/media/media_engine.cpp
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
+    src/audio/spectral_engine.cpp
     src/audio/vst3_host.cpp
+    src/midi/midi_engine.cpp
+    src/midi/tsf_bridge.cpp
     src/processing/color_processing.cpp
+    src/processing/image_encode.cpp
     src/processing/matting_engine.cpp
     src/processing/subtitle_engine.cpp
+    src/raster/raster_engine.cpp
     src/c_api.cpp
 )
 
@@ -101,6 +134,29 @@ if(NLE_MINIAUDIO_FOUND)
         target_link_libraries(nle_engine PUBLIC ole32 winmm uuid)
     elseif(UNIX AND NOT APPLE)
         target_link_libraries(nle_engine PUBLIC pthread dl m)
+    endif()
+endif()
+
+if(WIN32)
+    # Hardware MIDI I/O (midiInGetNumDevs / midiInOpen) uses system winmm
+    target_link_libraries(nle_engine PUBLIC winmm)
+endif()
+
+if(NLE_TSF_FOUND)
+    target_compile_definitions(nle_engine PRIVATE NLE_HAS_TSF=1)
+    target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_TSF_INCLUDE_DIR})
+endif()
+
+if(NLE_STB_FOUND)
+    target_compile_definitions(nle_engine PRIVATE NLE_HAS_STB_IMAGE_WRITE=1)
+    target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_STB_INCLUDE_DIR})
+endif()
+
+if(NLE_POCKETFFT_FOUND)
+    target_compile_definitions(nle_engine PRIVATE NLE_HAS_POCKETFFT=1)
+    target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_POCKETFFT_INCLUDE_DIR})
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set_source_files_properties(src/audio/spectral_engine.cpp PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized")
     endif()
 endif()
 
