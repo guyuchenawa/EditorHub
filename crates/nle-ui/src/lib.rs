@@ -54,6 +54,8 @@ mod tests {
             cache_hits: 0,
             lut_enabled: false,
             lut_intensity: 0.75,
+            active_lut_name: "Built-in Cinema".into(),
+            available_luts: vec!["Built-in Cinema".into()],
             status_banner: "Ready".into(),
             plugins: vec![],
             preview_frame: None,

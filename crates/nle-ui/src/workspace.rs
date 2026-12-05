@@ -660,6 +660,27 @@ impl NleWorkspaceUi {
                         self.emit(UiCommand::ToggleProxyPlayback);
                     }
                     if snap.lut_enabled {
+                        if !snap.available_luts.is_empty() {
+                            let mut selected_lut = snap.active_lut_name.clone();
+                            egui::ComboBox::from_id_salt("toolbar_lut_preset")
+                                .selected_text(
+                                    RichText::new(&selected_lut)
+                                        .size(LayoutMetrics::CAPTION_SIZE),
+                                )
+                                .width(128.0)
+                                .show_ui(ui, |ui| {
+                                    for name in &snap.available_luts {
+                                        if ui
+                                            .selectable_value(&mut selected_lut, name.clone(), name)
+                                            .changed()
+                                        {
+                                            self.emit(UiCommand::SelectLutPreset(
+                                                selected_lut.clone(),
+                                            ));
+                                        }
+                                    }
+                                });
+                        }
                         let mut intensity = snap.lut_intensity;
                         let mut pct = intensity * 100.0;
                         if ui

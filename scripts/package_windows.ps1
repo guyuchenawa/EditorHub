@@ -59,6 +59,17 @@ try {
             Copy-Item -Force $_.FullName (Join-Path $stageEffects $_.Name)
         }
     }
+    # Copy curated 3D .cube LUT presets when present
+    if (Test-Path (Join-Path $repoRoot "assets\luts")) {
+        $cubeFiles = Get-ChildItem (Join-Path $repoRoot "assets\luts") -Filter "*.cube" -File -ErrorAction SilentlyContinue
+        if ($cubeFiles) {
+            $stageLuts = Join-Path $stageDir "assets\luts"
+            New-Item -ItemType Directory -Force -Path $stageLuts | Out-Null
+            foreach ($cf in $cubeFiles) {
+                Copy-Item -Force $cf.FullName (Join-Path $stageLuts $cf.Name)
+            }
+        }
+    }
 
     # Package hygiene audit: forbid debug symbols, logs, temp media, or project secrets
     $forbidden = Get-ChildItem -Recurse -File $stageDir | Where-Object {

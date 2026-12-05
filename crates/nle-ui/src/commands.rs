@@ -185,6 +185,8 @@ pub struct UiSnapshot {
     pub cache_hits: u64,
     pub lut_enabled: bool,
     pub lut_intensity: f32,
+    pub active_lut_name: String,
+    pub available_luts: Vec<String>,
     pub status_banner: String,
     pub plugins: Vec<PluginSummaryView>,
     pub preview_frame: Option<PreviewFrame>,
@@ -251,6 +253,7 @@ pub enum UiCommand {
         enabled: bool,
         intensity: f32,
     },
+    SelectLutPreset(String),
     SaveProjectJson,
     ExportCurrentFramePpm,
     SavePluginApiKey {

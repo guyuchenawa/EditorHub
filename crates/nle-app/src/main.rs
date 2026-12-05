@@ -217,6 +217,8 @@ struct AppController {
     cinema_lut: Lut3D,
     lut_enabled: bool,
     lut_intensity: f32,
+    active_lut_name: String,
+    available_luts: Vec<(String, Option<PathBuf>)>,
 
     // Async tokio runtime & AI plugin engine
     tokio_rt: Arc<tokio::runtime::Runtime>,
@@ -398,6 +400,9 @@ impl AppController {
             .and_then(|s| RecentProjectsList::from_json(&s).ok())
             .unwrap_or_default();
 
+        let available_luts = discover_cube_luts(&project_dir);
+        let active_lut_name = "Built-in Cinema".to_string();
+
         Ok(Self {
             project,
             history,
@@ -406,6 +411,8 @@ impl AppController {
             cinema_lut,
             lut_enabled: false,
             lut_intensity: 0.75,
+            active_lut_name,
+            available_luts,
             tokio_rt,
             credentials,
             plugin_runner,
@@ -868,6 +875,9 @@ impl AppController {
                     self.lut_enabled = enabled;
                     self.lut_intensity = intensity.clamp(0.0, 1.0);
                     self.cached_preview_key = None;
+                }
+                UiCommand::SelectLutPreset(name) => {
+                    self.select_lut_preset(&name);
                 }
                 UiCommand::SaveProjectJson => {
                     let path = self.project_dir.join("project.nle.proj");
@@ -1851,6 +1861,37 @@ impl AppController {
         self.save_recent_projects();
     }
 
+    fn select_lut_preset(&mut self, name: &str) {
+        if let Some((_, maybe_path)) = self.available_luts.iter().find(|(n, _)| n == name).cloned() {
+            match maybe_path {
+                None => {
+                    if let Ok(lut) = Lut3D::from_cube_str(BUILTIN_CINEMA_LUT_CUBE) {
+                        self.cinema_lut = lut;
+                        self.active_lut_name = "Built-in Cinema".to_string();
+                        self.lut_enabled = true;
+                        self.cached_preview_key = None;
+                        self.status_banner = "Loaded LUT: Built-in Cinema".to_string();
+                    }
+                }
+                Some(path) => match std::fs::read_to_string(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|s| Lut3D::from_cube_str(&s).map_err(|e| e.to_string()))
+                {
+                    Ok(lut) => {
+                        self.cinema_lut = lut;
+                        self.active_lut_name = name.to_string();
+                        self.lut_enabled = true;
+                        self.cached_preview_key = None;
+                        self.status_banner = format!("Loaded 3D LUT: {name}");
+                    }
+                    Err(e) => {
+                        self.status_banner = format!("Failed to load LUT '{name}': {e}");
+                    }
+                },
+            }
+        }
+    }
+
     fn save_recent_projects(&self) {
         if let Some(parent) = self.recent_projects_path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -2604,6 +2645,12 @@ impl AppController {
             cache_hits: self.engine.cache_hits(),
             lut_enabled: self.lut_enabled,
             lut_intensity: self.lut_intensity,
+            active_lut_name: self.active_lut_name.clone(),
+            available_luts: self
+                .available_luts
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect(),
             status_banner: self.status_banner.clone(),
             plugins,
             preview_frame: self.cached_preview.clone(),
@@ -2887,6 +2934,44 @@ fn param_to_view(f: &ParameterField) -> ParamFieldView {
         placeholder: f.placeholder.clone(),
         required: f.required,
     }
+}
+
+fn discover_cube_luts(project_dir: &Path) -> Vec<(String, Option<PathBuf>)> {
+    let mut entries: Vec<(String, Option<PathBuf>)> = vec![("Built-in Cinema".to_string(), None)];
+    let mut search_dirs = vec![project_dir.join("assets").join("luts")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            search_dirs.push(dir.join("assets").join("luts"));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    seen.insert("Built-in Cinema".to_string());
+    for dir in search_dirs {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut found: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.eq_ignore_ascii_case("cube"))
+                            .unwrap_or(false)
+                })
+                .collect();
+            found.sort();
+            for p in found {
+                let stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("Custom LUT")
+                    .to_string();
+                if seen.insert(stem.clone()) {
+                    entries.push((stem, Some(p)));
+                }
+            }
+        }
+    }
+    entries
 }
 
 fn resolve_recent_projects_path(project_dir: &Path) -> PathBuf {
@@ -3942,6 +4027,50 @@ mod tests {
             .unwrap();
         ctrl.process_ui_commands();
         assert!(ctrl.photo_frame.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s08_cube_lut_discovery_selection_and_live_preview_apply() {
+        let dir = std::env::temp_dir().join(format!("nle_s08_{}", uuid::Uuid::new_v4()));
+        let luts_dir = dir.join("assets").join("luts");
+        let _ = std::fs::create_dir_all(&luts_dir);
+        let warm_cube = "\
+TITLE \"S08 Warm Test\"
+LUT_3D_SIZE 2
+DOMAIN_MIN 0.0 0.0 0.0
+DOMAIN_MAX 1.0 1.0 1.0
+0.10 0.00 0.00
+1.00 0.10 0.00
+0.10 0.90 0.00
+1.00 0.95 0.10
+0.10 0.00 0.80
+1.00 0.10 0.80
+0.10 0.90 0.80
+1.00 0.98 0.90
+";
+        std::fs::write(luts_dir.join("warm_test.cube"), warm_cube).unwrap();
+
+        let mut ctrl = AppController::new(dir.clone()).expect("init app");
+        assert!(ctrl.available_luts.iter().any(|(n, _)| n == "warm_test"));
+
+        ctrl.cmd_tx
+            .send(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Video,
+                preset: None,
+            })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::SelectLutPreset("warm_test".to_string()))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.active_lut_name, "warm_test");
+        assert!(ctrl.lut_enabled);
+
+        let snap = ctrl.build_snapshot();
+        assert!(snap.preview_frame.is_some());
+        assert!(snap.available_luts.iter().any(|n| n == "warm_test"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

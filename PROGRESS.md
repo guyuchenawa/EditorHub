@@ -200,3 +200,6 @@
 | **Total Unpacked Portable Footprint** | `dist/EditorHub/` | **106,439,587** | **101.51 MiB** | **`< 400 MB` (PASS; ~298.49 MiB headroom)** |
 | **Single-File Windows Setup EXE** (`SHA256: d2bf85b3...eeed22f`) | `dist/EditorHub-1.0.1-win64-Setup.exe` | 46,352,889 | 44.21 MiB | E2E Isolated Smoke PASS |
 | **Portable ZIP Archive** (`SHA256: 27523204...8d08f93`) | `dist/EditorHub-1.0.1-win64-portable.zip` | 45,209,753 | 43.12 MiB | Isolated Smoke PASS |
+
+- [x] **S08** ([specs/S08_live_3d_lut_browser_and_packaging.md](specs/S08_live_3d_lut_browser_and_packaging.md)) — `antigravity-lead`: Added automatic `assets/luts/*.cube` discovery, interactive toolbar 3D LUT preset picker (`SelectLutPreset`), live C++20 `Lut3D` hot-swap in Video preview, and `assets/luts/*.cube` bundling in `scripts/package_windows.ps1`.
+  - *S08 Verified*: `cargo check --workspace --tests` (0 warnings); `cargo test --workspace` **58/58 passed** (`nle-app` 13/13 incl. `s08_cube_lut_discovery_selection_and_live_preview_apply`); `--headless-smoke` **PASSED**.
