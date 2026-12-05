@@ -2796,11 +2796,31 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ..Default::default()
     };
 
+    let initial_screen = args
+        .windows(2)
+        .find(|w| w[0] == "--screen")
+        .and_then(|w| match w[1].to_ascii_lowercase().as_str() {
+            "home" => Some(AppScreen::Home),
+            "video" => Some(AppScreen::Workspace(WorkspaceMode::Video)),
+            "audio" => Some(AppScreen::Workspace(WorkspaceMode::Audio)),
+            "picture" | "photo" => Some(AppScreen::Workspace(WorkspaceMode::Picture)),
+            _ => None,
+        });
+
     let project_dir = resolve_project_dir();
     eframe::run_native(
         "EditorHub",
         native_options,
-        Box::new(move |_cc| Ok(Box::new(AppController::new(project_dir)?))),
+        Box::new(move |_cc| {
+            let mut app = AppController::new(project_dir)?;
+            if let Some(screen) = initial_screen {
+                app.app_screen = screen;
+                if let AppScreen::Workspace(mode) = screen {
+                    app.project.primary_workspace = mode;
+                }
+            }
+            Ok(Box::new(app))
+        }),
     )?;
     Ok(())
 }

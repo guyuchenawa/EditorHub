@@ -1,18 +1,24 @@
-//! Dedicated Home Hub launch screen for EditorHub (Classic Apple HIG Solid Dark).
+//! Dedicated Home Hub launch screen for EditorHub (Pro Desktop Solid Dark).
 //!
-//! Strictly neutral opaque dark surfaces with 1px hairline borders (zero Liquid Glass / blur).
-//! Communicates exclusively via non-blocking `UiCommand`s.
+//! Strictly opaque neutral luminance ladder (`#111113` -> `#19191C` -> `#242428`) with
+//! restrained 1px hairline borders, unified 1.5px vector icons, and zero double-borders.
 
 use std::path::PathBuf;
 
 use crossbeam_channel::Sender;
 use egui::{
-    Align, Color32, CornerRadius, Frame, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2,
 };
 use nle_core::{route_file_extension, FileDropRoute, WorkspaceMode};
 
 use crate::commands::{UiCommand, UiSnapshot, WorkspacePreset};
-use crate::theme::FluentPalette;
+use crate::icons::{draw_icon, Icon};
+use crate::theme::{FluentPalette, LayoutMetrics};
+use crate::widgets::{
+    ghost_icon_button, ghost_icon_text_button, hairline_divider, inline_pill_badge,
+    panel_section_header, primary_cta_button, secondary_button,
+};
 
 pub struct HomeHubState {
     video_preset_idx: usize,
@@ -146,16 +152,17 @@ impl HomeHubState {
     pub fn render(&mut self, ctx: &egui::Context, snap: &UiSnapshot, cmd_tx: &Sender<UiCommand>) {
         self.handle_file_drop(ctx, cmd_tx);
 
-        // 1. Top Header Bar
+        // 1. Fixed-height Top Header Bar (44px, single hairline bottom edge)
         egui::TopBottomPanel::top("home_hub_top_bar")
+            .exact_height(44.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(18, 10)),
+                    .inner_margin(egui::Margin::symmetric(20, 0)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     ui.label(
                         RichText::new("EditorHub")
                             .strong()
@@ -163,25 +170,33 @@ impl HomeHubState {
                             .color(FluentPalette::TEXT_PRIMARY),
                     );
                     let (maj, min, pat) = snap.engine_version;
-                    Frame::new()
-                        .fill(FluentPalette::SURFACE_LAYER2)
-                        .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                        .corner_radius(CornerRadius::same(4))
-                        .inner_margin(egui::Margin::symmetric(6, 2))
-                        .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(format!("v{maj}.{min}.{pat}"))
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(FluentPalette::TEXT_SECONDARY),
-                            );
-                        });
+                    inline_pill_badge(
+                        ui,
+                        &format!("v{maj}.{min}.{pat}"),
+                        FluentPalette::TEXT_SECONDARY,
+                    );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button("AI Plugins & API Key").clicked() {
+                        if ghost_icon_text_button(
+                            ui,
+                            Icon::Key,
+                            "AI Plugins & API Key",
+                            self.show_ai_settings_modal,
+                            "Configure AI provider API keys (stored in OS Keyring)",
+                        )
+                        .clicked()
+                        {
                             self.show_ai_settings_modal = true;
                         }
-                        if ui.button("Open Project (.proj)").clicked() {
+                        if ghost_icon_text_button(
+                            ui,
+                            Icon::Folder,
+                            "Open Project (.proj)",
+                            false,
+                            "Open an existing .proj workspace file",
+                        )
+                        .clicked()
+                        {
                             self.show_open_path_modal = Some(OpenPathKind::Project);
                             self.path_input_draft.clear();
                         }
@@ -194,50 +209,50 @@ impl HomeHubState {
             .frame(
                 Frame::new()
                     .fill(FluentPalette::CANVAS_BG)
-                    .inner_margin(egui::Margin::symmetric(28, 22)),
+                    .inner_margin(egui::Margin::symmetric(28, 24)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    // Subtitle + Drag & Drop hint
+                    // Page Title + Drag & Drop hint
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new("Choose a Workspace")
+                                .font(FontId::proportional(LayoutMetrics::PAGE_TITLE_SIZE))
                                 .strong()
-                                .size(18.0)
                                 .color(FluentPalette::TEXT_PRIMARY),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
-                                RichText::new("Drop .mp4/.wav/.mid/.png/.psd/.proj anywhere to open directly")
-                                    .size(11.5)
+                                RichText::new("Drop .mp4 / .wav / .mid / .png / .psd / .proj anywhere to open")
+                                    .size(LayoutMetrics::CAPTION_SIZE)
                                     .color(FluentPalette::TEXT_MUTED),
                             );
                         });
                     });
 
-                    // Hovering files drop indicator (solid, crisp 1px accent border — zero glass)
+                    // Hovering files drop banner (crisp 1px accent outline, zero glass)
                     let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
                     if hovering_files {
-                        ui.add_space(6.0);
+                        ui.add_space(8.0);
                         Frame::new()
                             .fill(FluentPalette::SURFACE_LAYER2)
-                            .stroke(Stroke::new(1.5_f32, FluentPalette::ACCENT_PRIMARY))
+                            .stroke(Stroke::new(1.0_f32, FluentPalette::ACCENT_PRIMARY))
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new("Release to route file automatically into Video / Audio / Picture workspace")
-                                        .strong()
+                                        .size(LayoutMetrics::BODY_SIZE)
                                         .color(FluentPalette::ACCENT_LIGHT),
                                 );
                             });
                     }
 
-                    ui.add_space(14.0);
+                    ui.add_space(16.0);
 
                     // Three equal-width mode entry cards
                     let avail_w = ui.available_width().max(640.0);
-                    let gap = 14.0_f32;
+                    let gap = 16.0_f32;
                     let card_w = ((avail_w - gap * 2.0) / 3.0).max(200.0);
 
                     ui.horizontal_top(|ui| {
@@ -247,9 +262,9 @@ impl HomeHubState {
                         self.render_picture_card(ui, card_w, cmd_tx);
                     });
 
-                    ui.add_space(22.0);
-                    ui.separator();
-                    ui.add_space(14.0);
+                    ui.add_space(20.0);
+                    hairline_divider(ui);
+                    ui.add_space(12.0);
 
                     // 3. Bottom Recent Projects section
                     self.render_recent_projects(ui, snap, cmd_tx);
@@ -278,12 +293,14 @@ impl HomeHubState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_mode_card(
         ui: &mut Ui,
         id_salt: &str,
         width: f32,
         accent: Color32,
-        icon_kind: WorkspaceMode,
+        icon: Icon,
+        badge: &str,
         title: &str,
         subtitle: &str,
         body: impl FnOnce(&mut Ui),
@@ -294,53 +311,64 @@ impl HomeHubState {
 
         let frame = Frame::new()
             .fill(if hovered {
-                FluentPalette::SURFACE_HOVER
+                Color32::from_rgb(30, 30, 35)
             } else {
                 FluentPalette::SURFACE_LAYER1
             })
             .stroke(Stroke::new(
                 1.0_f32,
-                if hovered { accent } else { FluentPalette::STROKE_SUBTLE },
+                if hovered {
+                    FluentPalette::STROKE_STRONG
+                } else {
+                    FluentPalette::STROKE_SUBTLE
+                },
             ))
-            .corner_radius(CornerRadius::same(6))
+            .corner_radius(CornerRadius::same(8))
             .inner_margin(egui::Margin::same(16));
 
         let resp = ui
             .allocate_ui_with_layout(
-                Vec2::new(width, 232.0),
+                Vec2::new(width, 224.0),
                 Layout::top_down(Align::Min),
                 |ui| {
                     frame
                         .show(ui, |ui| {
                             ui.set_min_width(width - 34.0);
-                            ui.set_min_height(198.0);
+                            ui.set_min_height(190.0);
 
-                            // Vector geometric icon + title
+                            // Unified 1.5px vector icon inside borderless neutral tile + title
                             ui.horizontal(|ui| {
                                 let (icon_rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                                draw_workspace_icon(ui.painter(), icon_rect, icon_kind, accent);
-                                ui.add_space(6.0);
+                                ui.painter().rect_filled(
+                                    icon_rect,
+                                    CornerRadius::same(6),
+                                    FluentPalette::SURFACE_LAYER2,
+                                );
+                                draw_icon(ui.painter(), icon_rect.shrink(8.0), icon, accent);
+
+                                ui.add_space(4.0);
                                 ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
                                     ui.label(
                                         RichText::new(title)
                                             .strong()
-                                            .size(16.0)
+                                            .size(15.5)
                                             .color(FluentPalette::TEXT_PRIMARY),
                                     );
                                     ui.label(
-                                        RichText::new(icon_kind.label())
+                                        RichText::new(badge)
                                             .monospace()
-                                            .size(10.0)
+                                            .size(10.5)
                                             .color(accent),
                                     );
                                 });
                             });
 
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
                             ui.label(
                                 RichText::new(subtitle)
-                                    .size(12.0)
+                                    .size(LayoutMetrics::BODY_SIZE)
                                     .color(FluentPalette::TEXT_SECONDARY),
                             );
                             ui.add_space(12.0);
@@ -369,38 +397,38 @@ impl HomeHubState {
             ui,
             "home_card_video",
             width,
-            FluentPalette::ACCENT_PRIMARY,
-            WorkspaceMode::Video,
+            FluentPalette::ACCENT_LIGHT,
+            Icon::Video,
+            "TIMELINE NLE",
             "Video",
-            "Multi-track NLE timeline, grading, subtitles & AI video generation.",
+            "Multi-track nonlinear editing, color grading, captions & AI generation.",
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Preset:").size(11.5).color(FluentPalette::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("Preset")
+                            .size(LayoutMetrics::PANEL_TITLE_SIZE)
+                            .color(FluentPalette::TEXT_MUTED),
+                    );
                     let cur_label = preset_label(&presets[idx]);
                     egui::ComboBox::from_id_salt("home_video_preset")
                         .selected_text(cur_label)
-                        .width(150.0)
+                        .width(156.0)
                         .show_ui(ui, |ui| {
                             for (i, p) in presets.iter().enumerate() {
                                 ui.selectable_value(&mut idx, i, preset_label(p));
                             }
                         });
                 });
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("New Video Project").strong())
-                                .fill(FluentPalette::ACCENT_PRIMARY),
-                        )
-                        .clicked()
-                    {
+                    // Single primary accent CTA on Home Hub
+                    if primary_cta_button(ui, None, "New Video Project", true, false).clicked() {
                         let _ = cmd_tx.send(UiCommand::EnterWorkspace {
                             mode: WorkspaceMode::Video,
                             preset: Some(presets[idx].clone()),
                         });
                     }
-                    if ui.button("Import Video").clicked() {
+                    if secondary_button(ui, Some(Icon::Import), "Import", true).clicked() {
                         open_import = true;
                     }
                 });
@@ -430,37 +458,36 @@ impl HomeHubState {
             "home_card_audio",
             width,
             FluentPalette::CLIP_AUDIO_ACCENT,
-            WorkspaceMode::Audio,
+            Icon::Audio,
+            "DAW & SPECTRAL",
             "Audio & MIDI",
-            "Spectral repair, LUFS mastering, DSP effects & MIDI Piano Roll.",
+            "STFT spectral repair, EBU R128 LUFS metering, DSP & 960 PPQ MIDI.",
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Preset:").size(11.5).color(FluentPalette::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("Preset")
+                            .size(LayoutMetrics::PANEL_TITLE_SIZE)
+                            .color(FluentPalette::TEXT_MUTED),
+                    );
                     let cur_label = preset_label(&presets[idx]);
                     egui::ComboBox::from_id_salt("home_audio_preset")
                         .selected_text(cur_label)
-                        .width(165.0)
+                        .width(172.0)
                         .show_ui(ui, |ui| {
                             for (i, p) in presets.iter().enumerate() {
                                 ui.selectable_value(&mut idx, i, preset_label(p));
                             }
                         });
                 });
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("New Audio Project").strong())
-                                .fill(FluentPalette::CLIP_AUDIO_BG),
-                        )
-                        .clicked()
-                    {
+                    if secondary_button(ui, None, "New Audio Project", true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EnterWorkspace {
                             mode: WorkspaceMode::Audio,
                             preset: Some(presets[idx].clone()),
                         });
                     }
-                    if ui.button("Import Audio / .mid").clicked() {
+                    if secondary_button(ui, Some(Icon::Import), "Import", true).clicked() {
                         open_import = true;
                     }
                 });
@@ -490,37 +517,36 @@ impl HomeHubState {
             "home_card_picture",
             width,
             FluentPalette::CLIP_MIDI_ACCENT,
-            WorkspaceMode::Picture,
+            Icon::Picture,
+            "SPARSE TILE RASTER",
             "Picture",
-            "256x256 sparse tile layers, brush & mask painting, PNG/PSD export.",
+            "256×256 CoW sparse tile layers, brush & mask painting, PNG/PSD export.",
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Preset:").size(11.5).color(FluentPalette::TEXT_MUTED));
+                    ui.label(
+                        RichText::new("Preset")
+                            .size(LayoutMetrics::PANEL_TITLE_SIZE)
+                            .color(FluentPalette::TEXT_MUTED),
+                    );
                     let cur_label = preset_label(&presets[idx]);
                     egui::ComboBox::from_id_salt("home_picture_preset")
                         .selected_text(cur_label)
-                        .width(150.0)
+                        .width(156.0)
                         .show_ui(ui, |ui| {
                             for (i, p) in presets.iter().enumerate() {
                                 ui.selectable_value(&mut idx, i, preset_label(p));
                             }
                         });
                 });
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("New Canvas").strong())
-                                .fill(FluentPalette::CLIP_MIDI_BG),
-                        )
-                        .clicked()
-                    {
+                    if secondary_button(ui, None, "New Canvas", true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EnterWorkspace {
                             mode: WorkspaceMode::Picture,
                             preset: Some(presets[idx].clone()),
                         });
                     }
-                    if ui.button("Open Image").clicked() {
+                    if secondary_button(ui, Some(Icon::Import), "Open", true).clicked() {
                         open_import = true;
                     }
                 });
@@ -541,16 +567,11 @@ impl HomeHubState {
 
     fn render_recent_projects(&self, ui: &mut Ui, snap: &UiSnapshot, cmd_tx: &Sender<UiCommand>) {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("RECENT PROJECTS")
-                    .strong()
-                    .size(12.0)
-                    .color(FluentPalette::TEXT_SECONDARY),
-            );
+            panel_section_header(ui, "Recent Projects");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(&snap.status_banner)
-                        .size(11.0)
+                        .size(LayoutMetrics::CAPTION_SIZE)
                         .color(FluentPalette::TEXT_MUTED),
                 );
             });
@@ -561,26 +582,30 @@ impl HomeHubState {
             Frame::new()
                 .fill(FluentPalette::SURFACE_LAYER1)
                 .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(18))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(16, 14))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
                                 RichText::new("No recent projects yet")
                                     .strong()
+                                    .size(LayoutMetrics::BODY_SIZE)
                                     .color(FluentPalette::TEXT_PRIMARY),
                             );
                             ui.label(
                                 RichText::new(
-                                    "Pick Video, Audio, or Picture above, or launch a ready-to-explore demo project.",
+                                    "Choose Video, Audio, or Picture above, or launch a starter demo workspace.",
                                 )
-                                .size(11.5)
+                                .size(LayoutMetrics::CAPTION_SIZE)
                                 .color(FluentPalette::TEXT_SECONDARY),
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Create Demo Project").clicked() {
+                            if secondary_button(ui, Some(Icon::Plus), "Create Demo Project", true)
+                                .clicked()
+                            {
                                 let _ = cmd_tx.send(UiCommand::CreateDemoProject);
                             }
                         });
@@ -589,47 +614,58 @@ impl HomeHubState {
             return;
         }
 
-        for entry in &snap.recent_projects {
-            let badge_col = match entry.workspace {
-                WorkspaceMode::Video => FluentPalette::ACCENT_LIGHT,
-                WorkspaceMode::Audio => FluentPalette::CLIP_AUDIO_ACCENT,
-                WorkspaceMode::Picture => FluentPalette::CLIP_MIDI_ACCENT,
-            };
-            Frame::new()
-                .fill(FluentPalette::SURFACE_LAYER1)
-                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                .corner_radius(CornerRadius::same(5))
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
+        // Single clean container holding separated rows (zero double-nested boxes)
+        Frame::new()
+            .fill(FluentPalette::SURFACE_LAYER1)
+            .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                for (row_idx, entry) in snap.recent_projects.iter().enumerate() {
+                    if row_idx > 0 {
+                        let (r, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), 1.0),
+                            Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(r, CornerRadius::ZERO, FluentPalette::STROKE_SUBTLE);
+                    }
+                    let badge_col = match entry.workspace {
+                        WorkspaceMode::Video => FluentPalette::ACCENT_LIGHT,
+                        WorkspaceMode::Audio => FluentPalette::CLIP_AUDIO_ACCENT,
+                        WorkspaceMode::Picture => FluentPalette::CLIP_MIDI_ACCENT,
+                    };
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        Frame::new()
-                            .fill(FluentPalette::SURFACE_LAYER2)
-                            .stroke(Stroke::new(1.0_f32, badge_col))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(egui::Margin::symmetric(6, 2))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new(entry.workspace.label())
-                                        .monospace()
-                                        .size(10.5)
-                                        .color(badge_col),
-                                );
-                            });
-                        ui.label(RichText::new(&entry.name).strong().color(FluentPalette::TEXT_PRIMARY));
+                        inline_pill_badge(ui, entry.workspace.label(), badge_col);
+                        ui.label(
+                            RichText::new(&entry.name)
+                                .strong()
+                                .size(LayoutMetrics::BODY_SIZE)
+                                .color(FluentPalette::TEXT_PRIMARY),
+                        );
                         ui.label(
                             RichText::new(&entry.path)
                                 .monospace()
-                                .size(10.5)
+                                .size(LayoutMetrics::CAPTION_SIZE)
                                 .color(FluentPalette::TEXT_MUTED),
                         );
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() {
+                            if ghost_icon_button(
+                                ui,
+                                Icon::Trash,
+                                false,
+                                true,
+                                "Remove from Recent Projects",
+                            )
+                            .clicked()
+                            {
                                 let _ = cmd_tx.send(UiCommand::RemoveRecentProject(PathBuf::from(
                                     &entry.path,
                                 )));
                             }
-                            if ui.button("Open").clicked() {
+                            if secondary_button(ui, None, "Open", true).clicked() {
                                 let _ = cmd_tx.send(UiCommand::OpenRecentProject(PathBuf::from(
                                     &entry.path,
                                 )));
@@ -638,15 +674,15 @@ impl HomeHubState {
                                 ui.label(
                                     RichText::new(&entry.modified_label)
                                         .monospace()
-                                        .size(10.5)
+                                        .size(LayoutMetrics::CAPTION_SIZE)
                                         .color(FluentPalette::TEXT_SECONDARY),
                                 );
                             }
                         });
                     });
-                });
-            ui.add_space(5.0);
-        }
+                    ui.add_space(4.0);
+                }
+            });
     }
 
     fn render_ai_settings_modal(
@@ -665,8 +701,8 @@ impl HomeHubState {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("API keys are stored exclusively in the OS Keyring and never saved in .proj files.")
-                        .size(11.5)
+                    RichText::new("API keys are stored exclusively in the OS Keyring and never written to .proj files.")
+                        .size(LayoutMetrics::CAPTION_SIZE)
                         .color(FluentPalette::TEXT_SECONDARY),
                 );
                 ui.add_space(8.0);
@@ -685,11 +721,11 @@ impl HomeHubState {
                     });
                 ui.label(
                     RichText::new(if plugin.has_api_key {
-                        "Status: API Key configured in OS Keyring"
+                        "Status: Configured in OS Keyring"
                     } else {
-                        "Status: No API Key stored yet"
+                        "Status: Not Configured"
                     })
-                    .size(11.0)
+                    .size(LayoutMetrics::CAPTION_SIZE)
                     .color(if plugin.has_api_key {
                         FluentPalette::CLIP_AUDIO_ACCENT
                     } else {
@@ -700,17 +736,23 @@ impl HomeHubState {
                     egui::TextEdit::singleline(&mut self.api_key_draft)
                         .password(true)
                         .hint_text("Enter API Key...")
-                        .desired_width(280.0),
+                        .desired_width(300.0),
                 );
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Save to Keyring").clicked() && !self.api_key_draft.trim().is_empty() {
+                    let can_save = !self.api_key_draft.trim().is_empty();
+                    if primary_cta_button(ui, Some(Icon::Key), "Save to Keyring", can_save, false)
+                        .clicked()
+                    {
                         let _ = cmd_tx.send(UiCommand::SavePluginApiKey {
                             plugin_id: plugin.id.clone(),
                             api_key: self.api_key_draft.trim().to_string(),
                         });
                         self.api_key_draft.clear();
                     }
-                    if ui.button("Delete Key").clicked() {
+                    if secondary_button(ui, Some(Icon::Trash), "Delete Key", plugin.has_api_key)
+                        .clicked()
+                    {
                         let _ = cmd_tx.send(UiCommand::DeletePluginApiKey {
                             plugin_id: plugin.id.clone(),
                         });
@@ -742,9 +784,10 @@ impl HomeHubState {
                         .hint_text(hint)
                         .desired_width(340.0),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Open").clicked() && !self.path_input_draft.trim().is_empty() {
+                    let can_open = !self.path_input_draft.trim().is_empty();
+                    if primary_cta_button(ui, None, "Open", can_open, false).clicked() {
                         let p = PathBuf::from(self.path_input_draft.trim());
                         match kind {
                             OpenPathKind::Project => {
@@ -756,7 +799,7 @@ impl HomeHubState {
                         }
                         close_now = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if secondary_button(ui, None, "Cancel", true).clicked() {
                         close_now = true;
                     }
                 });
@@ -775,40 +818,7 @@ fn preset_label(p: &WorkspacePreset) -> &str {
     }
 }
 
-fn draw_workspace_icon(painter: &egui::Painter, rect: Rect, kind: WorkspaceMode, accent: Color32) {
-    painter.rect_filled(rect, CornerRadius::same(6), FluentPalette::SURFACE_LAYER2);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, accent),
-        egui::StrokeKind::Inside,
-    );
-    let c = rect.center();
-    match kind {
-        WorkspaceMode::Video => {
-            // Crisp play triangle inside frame
-            let pts = vec![
-                Pos2::new(c.x - 5.0, c.y - 7.0),
-                Pos2::new(c.x + 8.0, c.y),
-                Pos2::new(c.x - 5.0, c.y + 7.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(pts, accent, Stroke::NONE));
-        }
-        WorkspaceMode::Audio => {
-            // 5 equalizer / waveform bars
-            let heights = [6.0_f32, 13.0, 18.0, 11.0, 7.0];
-            for (i, h) in heights.iter().enumerate() {
-                let x = c.x - 9.0 + (i as f32) * 4.5;
-                let bar = Rect::from_center_size(Pos2::new(x, c.y), Vec2::new(2.5, *h));
-                painter.rect_filled(bar, CornerRadius::same(1), accent);
-            }
-        }
-        WorkspaceMode::Picture => {
-            // Layered stacked square frames
-            let back = Rect::from_center_size(Pos2::new(c.x + 3.0, c.y - 3.0), Vec2::splat(13.0));
-            let front = Rect::from_center_size(Pos2::new(c.x - 3.0, c.y + 3.0), Vec2::splat(13.0));
-            painter.rect_stroke(back, CornerRadius::same(2), Stroke::new(1.5_f32, accent), egui::StrokeKind::Inside);
-            painter.rect_filled(front, CornerRadius::same(2), accent);
-        }
-    }
+#[allow(dead_code)]
+fn _stroke_kind_unused_guard() -> StrokeKind {
+    StrokeKind::Inside
 }

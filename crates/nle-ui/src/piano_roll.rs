@@ -17,7 +17,9 @@ use nle_core::{
 };
 
 use crate::commands::{UiCommand, UiSnapshot};
-use crate::theme::FluentPalette;
+use crate::icons::Icon;
+use crate::theme::{FluentPalette, LayoutMetrics};
+use crate::widgets::{panel_section_header, secondary_button};
 
 const PITCH_MIN: u8 = 48; // C3
 const PITCH_MAX: u8 = 84; // C6 (37 rows)
@@ -105,12 +107,7 @@ impl PianoRollState {
 
         // Row 1: MIDI Clip, Quantize, Bounce & SMF Controls
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("PIANO ROLL")
-                    .strong()
-                    .size(11.5)
-                    .color(FluentPalette::CLIP_MIDI_ACCENT),
-            );
+            panel_section_header(ui, "Piano Roll");
 
             if !midi_clips.is_empty() {
                 let current_name = self
@@ -127,7 +124,7 @@ impl PianoRollState {
                         }
                     });
             } else if let Some(tid) = first_midi_track_id {
-                if ui.button("+ Create MIDI Clip").clicked() {
+                if secondary_button(ui, Some(Icon::Plus), "Create MIDI Clip", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::AddDemoMidiClip {
                         track_id: tid,
                         start: 0,
@@ -136,9 +133,13 @@ impl PianoRollState {
             }
 
             ui.separator();
-            ui.label(RichText::new("Grid:").size(11.0).color(FluentPalette::TEXT_SECONDARY));
+            ui.label(
+                RichText::new("Grid")
+                    .size(LayoutMetrics::CAPTION_SIZE)
+                    .color(FluentPalette::TEXT_MUTED),
+            );
             egui::ComboBox::from_id_salt("pr_quantize_grid")
-                .selected_text(self.quantize_grid.label())
+                .selected_text(RichText::new(self.quantize_grid.label()).monospace())
                 .width(56.0)
                 .show_ui(ui, |ui| {
                     for g in [
@@ -154,21 +155,21 @@ impl PianoRollState {
                 });
 
             if let Some(cid) = self.active_clip {
-                if ui.button("Quantize").clicked() {
+                if secondary_button(ui, None, "Quantize", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::QuantizeMidiClip {
                         clip_id: cid,
                         grid: self.quantize_grid,
                         strength: 1.0,
                     });
                 }
-                if ui.button("Bounce -> Audio").clicked() {
+                if secondary_button(ui, Some(Icon::Audio), "Bounce -> Audio", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::BounceMidiClipToAudio { clip_id: cid });
                 }
-                if ui.button("Export .mid").clicked() {
+                if secondary_button(ui, Some(Icon::Export), "Export .mid", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::ExportMidiFile { clip_id: cid });
                 }
                 if let Some(nid) = self.selected_note {
-                    if ui.button("Del Note").clicked() {
+                    if secondary_button(ui, Some(Icon::Trash), "Del Note", true).clicked() {
                         let _ = cmd_tx.send(UiCommand::DeleteMidiNote {
                             clip_id: cid,
                             note_id: nid,
@@ -219,7 +220,9 @@ impl PianoRollState {
                         .hint_text("path/to/soundfont.sf2")
                         .desired_width(120.0),
                 );
-                if ui.button("Load .sf2").clicked() && !self.sf2_path_draft.trim().is_empty() {
+                if secondary_button(ui, Some(Icon::Import), "Load .sf2", true).clicked()
+                    && !self.sf2_path_draft.trim().is_empty()
+                {
                     let _ = cmd_tx.send(UiCommand::LoadSoundFont {
                         path: self.sf2_path_draft.trim().to_string(),
                     });
@@ -259,7 +262,7 @@ impl PianoRollState {
                         .hint_text("demo or path.mid")
                         .desired_width(105.0),
                 );
-                if ui.button("Import .mid").clicked() {
+                if secondary_button(ui, Some(Icon::Import), "Import .mid", true).clicked() {
                     let path = if self.mid_path_draft.trim().is_empty() {
                         "demo".to_string()
                     } else {
@@ -317,7 +320,7 @@ impl PianoRollState {
 
                 // Background wells
                 painter.rect_filled(notes_rect, CornerRadius::ZERO, FluentPalette::PIANO_ROW_DARK);
-                painter.rect_filled(vel_rect, CornerRadius::ZERO, Color32::from_rgb(22, 22, 24));
+                painter.rect_filled(vel_rect, CornerRadius::ZERO, FluentPalette::WELL_BG);
 
                 // Draw piano keys & horizontal pitch rows
                 for row in 0..num_rows {

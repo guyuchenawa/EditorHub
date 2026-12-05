@@ -58,7 +58,7 @@ pub struct RasterLayerView {
     pub allocated_tiles: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimelineTool {
     Select,
     Razor,

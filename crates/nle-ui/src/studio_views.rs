@@ -1,15 +1,20 @@
-//! Dedicated Audio (AU Spectral Repair + EBU R128 LUFS) and Photo (PS 256x256 CoW Sparse Tile)
-//! workspaces for the 3-in-1 EditorHub suite (Classic Apple HIG Solid Dark).
+//! Dedicated Audio (AU Spectral Repair + EBU R128 LUFS) and Picture (PS 256×256 CoW Sparse Tile)
+//! workspaces styled with Pro Desktop Solid Dark precision (zero double-borders, unified vector icons).
 
 use crossbeam_channel::Sender;
 use egui::{
     Color32, ColorImage, CornerRadius, FontId, Frame, Pos2, Rect, RichText, Sense, Stroke,
-    TextureHandle, TextureOptions, Ui, Vec2,
+    StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
 use crate::commands::{PreviewFrame, UiCommand, UiSnapshot};
+use crate::icons::Icon;
 use crate::piano_roll::PianoRollState;
-use crate::theme::FluentPalette;
+use crate::theme::{FluentPalette, LayoutMetrics};
+use crate::widgets::{
+    ghost_icon_button, ghost_icon_text_button, hairline_divider, inspector_slider,
+    panel_section_header, primary_cta_button, secondary_button,
+};
 
 pub struct AudioWorkspaceState {
     spectrogram_tex: Option<TextureHandle>,
@@ -69,114 +74,123 @@ impl AudioWorkspaceState {
     ) {
         self.sync_texture(ctx, snap.spectrogram_frame.as_ref());
 
-        // Right Panel: EBU R128 Loudness & Mastering Meters
+        // Right Panel: EBU R128 Loudness & Spectral Repair Controls (280px default)
         egui::SidePanel::right("au_mastering_panel")
             .resizable(true)
-            .default_width(270.0)
-            .min_width(220.0)
+            .default_width(280.0)
+            .min_width(240.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("EBU R128 LOUDNESS & MASTER")
-                        .strong()
-                        .size(11.5)
-                        .color(FluentPalette::CLIP_AUDIO_ACCENT),
-                );
+                panel_section_header(ui, "EBU R128 Loudness");
                 ui.label(
                     RichText::new(if snap.pocketfft_enabled {
-                        "Backend: C++20 PocketFFT + BS.1770-4"
+                        "C++20 PocketFFT · BS.1770-4"
                     } else {
-                        "Backend: C++20 Radix-2 FFT + BS.1770-4"
+                        "C++20 Radix-2 FFT · BS.1770-4"
                     })
-                    .size(10.5)
+                    .size(LayoutMetrics::CAPTION_SIZE)
                     .color(FluentPalette::TEXT_MUTED),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 let lufs = snap.loudness;
-                draw_lufs_row(ui, "Momentary (400ms)", lufs.momentary_lufs, "LUFS", -48.0, 0.0);
-                draw_lufs_row(ui, "Short-Term (3s)", lufs.short_term_lufs, "LUFS", -48.0, 0.0);
+                draw_lufs_row(ui, "Momentary", lufs.momentary_lufs, "LUFS", -48.0, 0.0);
+                draw_lufs_row(ui, "Short-Term", lufs.short_term_lufs, "LUFS", -48.0, 0.0);
                 draw_lufs_row(ui, "Integrated", lufs.integrated_lufs, "LUFS", -48.0, 0.0);
-                draw_lufs_row(ui, "True Peak (4x)", lufs.true_peak_dbtp, "dBTP", -36.0, 0.0);
+                draw_lufs_row(ui, "True Peak", lufs.true_peak_dbtp, "dBTP", -36.0, 0.0);
 
-                ui.add_space(8.0);
-                ui.separator();
+                hairline_divider(ui);
+
+                panel_section_header(ui, "Spectral Repair");
                 ui.add_space(6.0);
-
-                ui.label(
-                    RichText::new("SPECTRAL REPAIR CONTROLS")
-                        .strong()
-                        .size(11.0)
-                        .color(FluentPalette::TEXT_SECONDARY),
-                );
-                ui.add_space(4.0);
-                if ui.button("Capture Noise Print").clicked() {
+                if secondary_button(ui, Some(Icon::Audio), "Capture Noise Print", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::CaptureAudioNoisePrint);
                 }
-                ui.add(
-                    egui::Slider::new(&mut self.denoise_strength, 0.1..=1.0)
-                        .text("Denoise Strength"),
+                ui.add_space(4.0);
+                inspector_slider(
+                    ui,
+                    "au_denoise",
+                    "Strength",
+                    &mut self.denoise_strength,
+                    0.1..=1.0,
+                    0.85,
+                    "",
+                    2,
                 );
-                if ui
-                    .add_enabled(
-                        snap.noise_print_captured,
-                        egui::Button::new("Apply Spectral Denoise"),
-                    )
-                    .clicked()
+                ui.add_space(4.0);
+                // Single primary CTA in Audio workspace
+                if primary_cta_button(
+                    ui,
+                    Some(Icon::Sliders),
+                    "Apply Spectral Denoise",
+                    snap.noise_print_captured,
+                    true,
+                )
+                .clicked()
                 {
                     let _ = cmd_tx.send(UiCommand::ApplyAudioSpectralDenoise {
                         strength: self.denoise_strength,
                     });
                 }
 
-                ui.add_space(6.0);
+                hairline_divider(ui);
+
                 ui.label(
                     RichText::new(format!(
-                        "Region: {:.0}%..{:.0}% | {:.0}..{:.0} Hz",
+                        "{:.0}%–{:.0}%  ·  {:.0}–{:.0} Hz",
                         self.sel_start_norm * 100.0,
                         self.sel_end_norm * 100.0,
                         self.sel_min_hz,
                         self.sel_max_hz
                     ))
                     .monospace()
-                    .size(10.5)
+                    .size(LayoutMetrics::CAPTION_SIZE)
                     .color(FluentPalette::TEXT_SECONDARY),
                 );
-                ui.add(
-                    egui::Slider::new(&mut self.attenuation_db, -48.0..=-6.0)
-                        .suffix(" dB")
-                        .text("Attenuate"),
+                ui.add_space(4.0);
+                inspector_slider(
+                    ui,
+                    "au_atten",
+                    "Attenuate",
+                    &mut self.attenuation_db,
+                    -48.0..=-6.0,
+                    -24.0,
+                    " dB",
+                    1,
                 );
-                if ui.button("Attenuate Selection").clicked() {
-                    let _ = cmd_tx.send(UiCommand::ApplyAudioSpectralRepairRegion {
-                        start_norm: self.sel_start_norm,
-                        end_norm: self.sel_end_norm,
-                        min_freq_hz: self.sel_min_hz,
-                        max_freq_hz: self.sel_max_hz,
-                        attenuation_db: self.attenuation_db,
-                    });
-                }
-                if ui.button("Reset Spectral Buffer").clicked() {
-                    let _ = cmd_tx.send(UiCommand::ResetAudioSpectralBuffer);
-                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, None, "Attenuate Selection", true).clicked() {
+                        let _ = cmd_tx.send(UiCommand::ApplyAudioSpectralRepairRegion {
+                            start_norm: self.sel_start_norm,
+                            end_norm: self.sel_end_norm,
+                            min_freq_hz: self.sel_min_hz,
+                            max_freq_hz: self.sel_max_hz,
+                            attenuation_db: self.attenuation_db,
+                        });
+                    }
+                    if secondary_button(ui, None, "Reset", true).clicked() {
+                        let _ = cmd_tx.send(UiCommand::ResetAudioSpectralBuffer);
+                    }
+                });
             });
 
         // Bottom Panel: Embedded Piano Roll for seamless Audio + MIDI work
         egui::TopBottomPanel::bottom("au_bottom_piano_roll")
             .resizable(true)
-            .default_height(240.0)
-            .min_height(160.0)
+            .default_height(248.0)
+            .min_height(170.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(8)),
+                    .inner_margin(egui::Margin::same(10)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
                 piano_roll.render(ui, snap, selected_clip, cmd_tx);
             });
@@ -186,30 +200,27 @@ impl AudioWorkspaceState {
             .frame(
                 Frame::new()
                     .fill(FluentPalette::CANVAS_BG)
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("SPECTRAL FREQUENCY DISPLAY (STFT)")
-                            .strong()
-                            .size(11.5)
-                            .color(FluentPalette::TEXT_PRIMARY),
-                    );
-                    ui.label(
-                        RichText::new("Drag a box on the spectrogram to select a time-frequency repair region")
-                            .size(10.5)
-                            .color(FluentPalette::TEXT_MUTED),
-                    );
+                    panel_section_header(ui, "Spectral Frequency Display (STFT)");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Drag a marquee box to isolate a time-frequency repair band")
+                                .size(LayoutMetrics::CAPTION_SIZE)
+                                .color(FluentPalette::TEXT_MUTED),
+                        );
+                    });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 let avail = ui.available_size();
                 let spec_size = Vec2::new(avail.x.max(200.0), avail.y.max(140.0));
                 let (rect, resp) = ui.allocate_exact_size(spec_size, Sense::click_and_drag());
                 let painter = ui.painter_at(rect);
 
-                painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(14, 14, 18));
+                painter.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(11, 11, 14));
                 if let Some(tex) = &self.spectrogram_tex {
                     painter.image(
                         tex.id(),
@@ -218,20 +229,26 @@ impl AudioWorkspaceState {
                         Color32::WHITE,
                     );
                 }
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE),
+                    StrokeKind::Inside,
+                );
 
-                // Frequency ruler labels (0 Hz..24 kHz)
+                // Frequency ruler lines (0..24 kHz)
                 for &khz in &[2.0_f32, 6.0, 12.0, 18.0] {
                     let norm_y = 1.0 - (khz / 24.0);
                     let y = rect.top() + norm_y * rect.height();
                     painter.line_segment(
                         [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                        Stroke::new(0.5_f32, Color32::from_rgb(70, 70, 78)),
+                        Stroke::new(0.5_f32, Color32::from_rgb(56, 56, 64)),
                     );
                     painter.text(
-                        Pos2::new(rect.left() + 6.0, y - 2.0),
+                        Pos2::new(rect.left() + 8.0, y - 3.0),
                         egui::Align2::LEFT_BOTTOM,
                         format!("{khz:.0} kHz"),
-                        FontId::monospace(9.5),
+                        FontId::monospace(10.0),
                         FluentPalette::TEXT_SECONDARY,
                     );
                 }
@@ -256,7 +273,6 @@ impl AudioWorkspaceState {
                     self.drag_origin = None;
                 }
 
-                // Draw active time-frequency selection box
                 let box_rect = Rect::from_min_max(
                     Pos2::new(
                         rect.left() + self.sel_start_norm * rect.width(),
@@ -271,7 +287,7 @@ impl AudioWorkspaceState {
                     box_rect,
                     CornerRadius::same(2),
                     Stroke::new(1.5_f32, FluentPalette::CLIP_AI_PENDING_ACCENT),
-                    egui::StrokeKind::Inside,
+                    StrokeKind::Inside,
                 );
             });
     }
@@ -279,13 +295,16 @@ impl AudioWorkspaceState {
 
 fn draw_lufs_row(ui: &mut Ui, label: &str, value: f32, unit: &str, min_v: f32, max_v: f32) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.0).color(FluentPalette::TEXT_SECONDARY));
+        ui.label(
+            RichText::new(label)
+                .size(LayoutMetrics::PANEL_TITLE_SIZE)
+                .color(FluentPalette::TEXT_SECONDARY),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 RichText::new(format!("{value:>6.1} {unit}"))
                     .monospace()
-                    .strong()
-                    .size(11.5)
+                    .size(LayoutMetrics::MONO_SIZE)
                     .color(if value > -1.0 {
                         FluentPalette::CLIP_AI_FAILED_ACCENT
                     } else if value > -14.0 {
@@ -297,9 +316,9 @@ fn draw_lufs_row(ui: &mut Ui, label: &str, value: f32, unit: &str, min_v: f32, m
         });
     });
     let norm = ((value - min_v) / (max_v - min_v)).clamp(0.0, 1.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
     ui.painter()
-        .rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(24, 24, 26));
+        .rect_filled(rect, CornerRadius::same(2), FluentPalette::WELL_BG);
     let fill_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width() * norm, rect.height()));
     ui.painter().rect_filled(
         fill_rect,
@@ -310,7 +329,7 @@ fn draw_lufs_row(ui: &mut Ui, label: &str, value: f32, unit: &str, min_v: f32, m
             FluentPalette::CLIP_AUDIO_ACCENT
         },
     );
-    ui.add_space(3.0);
+    ui.add_space(6.0);
 }
 
 pub struct PhotoWorkspaceState {
@@ -369,120 +388,178 @@ impl PhotoWorkspaceState {
             self.active_layer = snap.photo_layers.len() - 1;
         }
 
-        // Left Panel: Brush & Mask Tools
+        // Left Panel: Brush, Mask & Export Controls (240px default)
         egui::SidePanel::left("ps_tools_panel")
             .resizable(true)
-            .default_width(225.0)
-            .min_width(185.0)
+            .default_width(240.0)
+            .min_width(210.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("PHOTO BRUSH & MASK")
-                        .strong()
-                        .size(11.5)
-                        .color(FluentPalette::ACCENT_LIGHT),
-                );
+                panel_section_header(ui, "Brush & Mask");
                 ui.add_space(6.0);
-                ui.add(egui::Slider::new(&mut self.brush_radius, 2.0..=80.0).text("Size px"));
-                ui.add(egui::Slider::new(&mut self.brush_hardness, 0.0..=1.0).text("Hardness"));
-                ui.checkbox(&mut self.eraser, "Eraser Mode");
+
+                ui.horizontal(|ui| {
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Brush,
+                        "Brush",
+                        !self.eraser,
+                        "Paint stroke onto active layer",
+                    )
+                    .clicked()
+                    {
+                        self.eraser = false;
+                    }
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Eraser,
+                        "Eraser",
+                        self.eraser,
+                        "Erase pixels on active layer",
+                    )
+                    .clicked()
+                    {
+                        self.eraser = true;
+                    }
+                });
+                ui.add_space(4.0);
+
+                inspector_slider(
+                    ui,
+                    "ps_size",
+                    "Size",
+                    &mut self.brush_radius,
+                    2.0..=80.0,
+                    14.0,
+                    " px",
+                    0,
+                );
+                inspector_slider(
+                    ui,
+                    "ps_hard",
+                    "Hardness",
+                    &mut self.brush_hardness,
+                    0.0..=1.0,
+                    0.75,
+                    "",
+                    2,
+                );
                 ui.checkbox(&mut self.paint_mask, "Paint Layer Mask");
 
                 ui.add_space(6.0);
-                ui.label(RichText::new("Swatches").size(11.0).color(FluentPalette::TEXT_SECONDARY));
+                ui.label(
+                    RichText::new("Swatches")
+                        .size(LayoutMetrics::CAPTION_SIZE)
+                        .color(FluentPalette::TEXT_MUTED),
+                );
                 let swatches: [(&str, [u8; 4]); 6] = [
                     ("Blue", [10, 132, 255, 255]),
-                    ("Red", [255, 69, 58, 255]),
-                    ("Orange", [255, 159, 10, 255]),
+                    ("Red", [242, 78, 68, 255]),
+                    ("Amber", [245, 166, 35, 255]),
                     ("Green", [48, 209, 88, 255]),
-                    ("Purple", [191, 90, 242, 255]),
-                    ("White", [245, 245, 247, 255]),
+                    ("Violet", [175, 108, 238, 255]),
+                    ("White", [235, 235, 240, 255]),
                 ];
-                ui.horizontal_wrapped(|ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     for (name, rgba) in swatches {
                         let col = Color32::from_rgb(rgba[0], rgba[1], rgba[2]);
-                        let sel = self.brush_color == rgba;
-                        if ui
-                            .selectable_label(sel, RichText::new(name).color(col).strong())
-                            .clicked()
-                        {
+                        let sel = self.brush_color == rgba && !self.eraser;
+                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                        ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(4), col);
+                        if sel {
+                            ui.painter().rect_stroke(
+                                r,
+                                CornerRadius::same(5),
+                                Stroke::new(1.5_f32, Color32::WHITE),
+                                StrokeKind::Inside,
+                            );
+                        }
+                        if resp.on_hover_text(name).clicked() {
                             self.brush_color = rgba;
                             self.eraser = false;
                         }
                     }
                 });
 
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
+                hairline_divider(ui);
 
                 ui.horizontal(|ui| {
-                    if ui.button("CoW Undo").clicked() {
+                    if ghost_icon_text_button(ui, Icon::Undo, "Undo", false, "CoW Tile Undo")
+                        .clicked()
+                    {
                         let _ = cmd_tx.send(UiCommand::PhotoUndo);
                     }
-                    if ui.button("CoW Redo").clicked() {
+                    if ghost_icon_text_button(ui, Icon::Redo, "Redo", false, "CoW Tile Redo")
+                        .clicked()
+                    {
                         let _ = cmd_tx.send(UiCommand::PhotoRedo);
                     }
                 });
                 ui.add_space(4.0);
-                let mut linked = snap.photo_overlay_on_video;
-                if ui
-                    .toggle_value(&mut linked, "Live Link -> Video Timeline")
-                    .changed()
+                if ghost_icon_text_button(
+                    ui,
+                    Icon::Video,
+                    "Live Link -> Video Timeline",
+                    snap.photo_overlay_on_video,
+                    "Zero-copy live composite onto Video Program Monitor",
+                )
+                .clicked()
                 {
                     let _ = cmd_tx.send(UiCommand::TogglePhotoOverlayOnVideo);
                 }
-                ui.add_space(4.0);
-                if ui.button("Export .PNG").clicked() {
+
+                hairline_divider(ui);
+
+                if secondary_button(ui, Some(Icon::Export), "Export .PNG", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::PhotoExportPng);
                 }
-                if ui.button("Export .PSD (8BPS)").clicked() {
+                ui.add_space(4.0);
+                // Single primary CTA in Picture workspace
+                if primary_cta_button(ui, Some(Icon::Export), "Export .PSD (8BPS)", true, true)
+                    .clicked()
+                {
                     let _ = cmd_tx.send(UiCommand::PhotoExportPsd);
                 }
             });
 
-        // Right Panel: 256x256 Sparse Tile Layer Tree
+        // Right Panel: 256×256 Sparse Tile Layer Tree (280px default)
         egui::SidePanel::right("ps_layers_panel")
             .resizable(true)
-            .default_width(265.0)
-            .min_width(210.0)
+            .default_width(280.0)
+            .min_width(230.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("SPARSE 256x256 LAYERS")
-                        .strong()
-                        .size(11.5)
-                        .color(FluentPalette::TEXT_PRIMARY),
-                );
+                panel_section_header(ui, "Sparse 256×256 Layers");
                 ui.label(
                     RichText::new(format!(
-                        "CoW Tiles Allocated: {} ({:.2} MiB)",
+                        "{} tiles allocated · {:.2} MiB",
                         snap.photo_allocated_tiles,
                         (snap.photo_allocated_tiles as f32) * 0.25
                     ))
                     .monospace()
-                    .size(10.5)
-                    .color(FluentPalette::TEXT_SECONDARY),
+                    .size(LayoutMetrics::CAPTION_SIZE)
+                    .color(FluentPalette::TEXT_MUTED),
                 );
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.new_layer_name)
                             .hint_text("New layer name")
-                            .desired_width(120.0),
+                            .desired_width(142.0),
                     );
-                    if ui.button("+ Add Layer").clicked() {
+                    if secondary_button(ui, Some(Icon::Plus), "Add", true).clicked() {
                         let name = if self.new_layer_name.trim().is_empty() {
                             format!("Layer {}", snap.photo_layers.len() + 1)
                         } else {
@@ -493,61 +570,93 @@ impl PhotoWorkspaceState {
                     }
                 });
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (idx, layer) in snap.photo_layers.iter().enumerate().rev() {
                         let is_sel = self.active_layer == idx;
+                        // Single clean surface per layer row (no redundant nested strokes)
                         Frame::new()
                             .fill(if is_sel {
-                                FluentPalette::SURFACE_HOVER
-                            } else {
                                 FluentPalette::SURFACE_LAYER2
+                            } else {
+                                Color32::from_rgb(30, 30, 34)
                             })
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                if is_sel {
-                                    FluentPalette::ACCENT_PRIMARY
-                                } else {
-                                    FluentPalette::STROKE_SUBTLE
-                                },
-                            ))
-                            .corner_radius(CornerRadius::same(4))
-                            .inner_margin(egui::Margin::same(6))
+                            .stroke(if is_sel {
+                                Stroke::new(1.0_f32, FluentPalette::STROKE_STRONG)
+                            } else {
+                                Stroke::NONE
+                            })
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    let mut vis = layer.visible;
-                                    if ui.checkbox(&mut vis, "").changed() {
+                                    if ghost_icon_button(
+                                        ui,
+                                        if layer.visible { Icon::Eye } else { Icon::EyeOff },
+                                        false,
+                                        true,
+                                        "Toggle layer visibility",
+                                    )
+                                    .clicked()
+                                    {
                                         let _ = cmd_tx.send(UiCommand::PhotoSetLayerProps {
                                             layer_index: idx,
-                                            visible: vis,
+                                            visible: !layer.visible,
                                             opacity: layer.opacity,
                                             blend_mode: layer.blend_mode,
                                         });
                                     }
                                     if ui
-                                        .selectable_label(is_sel, RichText::new(&layer.name).strong())
+                                        .selectable_label(
+                                            is_sel,
+                                            RichText::new(&layer.name)
+                                                .size(LayoutMetrics::BODY_SIZE)
+                                                .color(FluentPalette::TEXT_PRIMARY),
+                                        )
                                         .clicked()
                                     {
                                         self.active_layer = idx;
                                     }
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if snap.photo_layers.len() > 1 && ui.small_button("X").clicked() {
-                                            let _ = cmd_tx.send(UiCommand::PhotoRemoveLayer {
-                                                layer_index: idx,
-                                            });
-                                        }
-                                        ui.label(
-                                            RichText::new(format!("{}t", layer.allocated_tiles))
-                                                .monospace()
-                                                .size(10.0)
-                                                .color(FluentPalette::TEXT_MUTED),
-                                        );
-                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if snap.photo_layers.len() > 1
+                                                && ghost_icon_button(
+                                                    ui,
+                                                    Icon::Trash,
+                                                    false,
+                                                    true,
+                                                    "Delete layer",
+                                                )
+                                                .clicked()
+                                            {
+                                                let _ = cmd_tx.send(UiCommand::PhotoRemoveLayer {
+                                                    layer_index: idx,
+                                                });
+                                            }
+                                            ui.label(
+                                                RichText::new(format!("{}t", layer.allocated_tiles))
+                                                    .monospace()
+                                                    .size(LayoutMetrics::CAPTION_SIZE)
+                                                    .color(FluentPalette::TEXT_MUTED),
+                                            );
+                                        },
+                                    );
                                 });
 
                                 if is_sel {
+                                    ui.add_space(4.0);
                                     let mut op = layer.opacity;
-                                    if ui.add(egui::Slider::new(&mut op, 0.0..=1.0).text("Opacity")).changed() {
+                                    if inspector_slider(
+                                        ui,
+                                        &format!("ps_op_{idx}"),
+                                        "Opacity",
+                                        &mut op,
+                                        0.0..=1.0,
+                                        1.0,
+                                        "",
+                                        2,
+                                    ) {
                                         let _ = cmd_tx.send(UiCommand::PhotoSetLayerProps {
                                             layer_index: idx,
                                             visible: layer.visible,
@@ -557,23 +666,36 @@ impl PhotoWorkspaceState {
                                     }
                                     let modes = ["Normal", "Multiply", "Screen", "Overlay", "Add"];
                                     let mut bm = (layer.blend_mode as usize).min(4);
-                                    egui::ComboBox::from_id_salt(format!("ps_blend_{idx}"))
-                                        .selected_text(modes[bm])
-                                        .show_ui(ui, |ui| {
-                                            for (m_idx, m_lbl) in modes.iter().enumerate() {
-                                                if ui.selectable_value(&mut bm, m_idx, *m_lbl).changed() {
-                                                    let _ = cmd_tx.send(UiCommand::PhotoSetLayerProps {
-                                                        layer_index: idx,
-                                                        visible: layer.visible,
-                                                        opacity: layer.opacity,
-                                                        blend_mode: bm as u32,
-                                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Blend")
+                                                .size(LayoutMetrics::PANEL_TITLE_SIZE)
+                                                .color(FluentPalette::TEXT_SECONDARY),
+                                        );
+                                        egui::ComboBox::from_id_salt(format!("ps_blend_{idx}"))
+                                            .selected_text(modes[bm])
+                                            .width(120.0)
+                                            .show_ui(ui, |ui| {
+                                                for (m_idx, m_lbl) in modes.iter().enumerate() {
+                                                    if ui
+                                                        .selectable_value(&mut bm, m_idx, *m_lbl)
+                                                        .changed()
+                                                    {
+                                                        let _ = cmd_tx.send(
+                                                            UiCommand::PhotoSetLayerProps {
+                                                                layer_index: idx,
+                                                                visible: layer.visible,
+                                                                opacity: layer.opacity,
+                                                                blend_mode: bm as u32,
+                                                            },
+                                                        );
+                                                    }
                                                 }
-                                            }
-                                        });
+                                            });
+                                    });
                                 }
                             });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                     }
                 });
             });
@@ -583,11 +705,11 @@ impl PhotoWorkspaceState {
             .frame(
                 Frame::new()
                     .fill(FluentPalette::CANVAS_BG)
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
                 let Some(frame) = &snap.photo_frame else {
-                    ui.label("Photo document initializing...");
+                    ui.label("Picture canvas initializing...");
                     return;
                 };
                 let doc_w = frame.width as f32;
@@ -598,48 +720,63 @@ impl PhotoWorkspaceState {
 
                 ui.centered_and_justified(|ui| {
                     let (rect, resp) = ui.allocate_exact_size(display_size, Sense::click_and_drag());
+                    let painter = ui.painter_at(rect);
+
+                    // Subtle dark studio checkerboard behind transparent pixels
+                    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(20, 20, 24));
                     if let Some(tex) = &self.photo_tex {
-                        ui.painter().image(
+                        painter.image(
                             tex.id(),
                             rect,
                             Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                             Color32::WHITE,
                         );
                     }
-                    ui.painter().rect_stroke(
+                    painter.rect_stroke(
                         rect,
-                        CornerRadius::ZERO,
-                        Stroke::new(1.0_f32, FluentPalette::STROKE_STRONG),
-                        egui::StrokeKind::Outside,
+                        CornerRadius::same(4),
+                        Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE),
+                        StrokeKind::Inside,
                     );
 
-                    if let Some(pos) = resp.interact_pointer_pos() {
-                        if rect.contains(pos) && (resp.clicked() || resp.dragged()) {
-                            let to_doc = |p: Pos2| -> (f32, f32) {
-                                (
-                                    ((p.x - rect.left()) / rect.width() * doc_w).clamp(0.0, doc_w - 1.0),
-                                    ((p.y - rect.top()) / rect.height() * doc_h).clamp(0.0, doc_h - 1.0),
-                                )
-                            };
-                            let prev = self.last_canvas_pos.unwrap_or(pos);
-                            let (x0, y0) = to_doc(prev);
-                            let (x1, y1) = to_doc(pos);
+                    if resp.drag_started() || resp.clicked() {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let cx = ((pos.x - rect.left()) / rect.width()) * doc_w;
+                            let cy = ((pos.y - rect.top()) / rect.height()) * doc_h;
+                            self.last_canvas_pos = Some(Pos2::new(cx, cy));
                             let _ = cmd_tx.send(UiCommand::PhotoPaintStroke {
                                 layer_index: self.active_layer,
-                                x0,
-                                y0,
-                                x1,
-                                y1,
+                                x0: cx,
+                                y0: cy,
+                                x1: cx,
+                                y1: cy,
                                 radius_px: self.brush_radius,
                                 hardness: self.brush_hardness,
                                 rgba: self.brush_color,
                                 eraser: self.eraser,
                                 paint_mask: self.paint_mask,
                             });
-                            self.last_canvas_pos = Some(pos);
                         }
-                    }
-                    if !resp.is_pointer_button_down_on() {
+                    } else if resp.dragged() {
+                        if let Some(pos) = resp.interact_pointer_pos() {
+                            let cx = ((pos.x - rect.left()) / rect.width()) * doc_w;
+                            let cy = ((pos.y - rect.top()) / rect.height()) * doc_h;
+                            let prev = self.last_canvas_pos.unwrap_or(Pos2::new(cx, cy));
+                            self.last_canvas_pos = Some(Pos2::new(cx, cy));
+                            let _ = cmd_tx.send(UiCommand::PhotoPaintStroke {
+                                layer_index: self.active_layer,
+                                x0: prev.x,
+                                y0: prev.y,
+                                x1: cx,
+                                y1: cy,
+                                radius_px: self.brush_radius,
+                                hardness: self.brush_hardness,
+                                rgba: self.brush_color,
+                                eraser: self.eraser,
+                                paint_mask: self.paint_mask,
+                            });
+                        }
+                    } else if resp.drag_stopped() {
                         self.last_canvas_pos = None;
                     }
                 });

@@ -5,9 +5,11 @@
 
 pub mod commands;
 pub mod home;
+pub mod icons;
 pub mod piano_roll;
 pub mod studio_views;
 pub mod theme;
+pub mod widgets;
 pub mod workspace;
 
 pub use commands::{
@@ -16,9 +18,11 @@ pub use commands::{
     ScriptEffectView, TimelineTool, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
     WorkspacePreset,
 };
+pub use icons::Icon;
 pub use nle_core::WorkspaceMode;
 pub use theme::{
     apply_apple_hig_dark_theme, apply_windows_fluent_theme, AppleHigPalette, FluentPalette,
+    LayoutMetrics, StudioPalette,
 };
 pub use workspace::{NleWorkspaceUi, RightPanelTab};
 
@@ -212,6 +216,30 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    fn press_key(
+        ctx: &egui::Context,
+        ui_state: &mut NleWorkspaceUi,
+        snap: &UiSnapshot,
+        key: egui::Key,
+    ) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| ui_state.render(ctx, snap));
+        input.events = vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let _ = ctx.run(input, |ctx| ui_state.render(ctx, snap));
+    }
+
     #[test]
     fn toolbar_trim_tools_and_nudge_emit_phase2_trim_commands() {
         let (tx, rx) = unbounded();
@@ -236,8 +264,8 @@ mod tests {
         // Select middle clip c2
         ui_state.select_clip(Some(c2_id));
 
-        // 1. Switch to Ripple tool via toolbar button and nudge +1s
-        click_label(&ctx, &mut ui_state, &snap, "Ripple (B)");
+        // 1. Switch to Ripple tool via hotkey (B) and nudge +1s
+        press_key(&ctx, &mut ui_state, &snap, egui::Key::B);
         assert_eq!(ui_state.tool(), TimelineTool::RippleTrim);
         click_label(&ctx, &mut ui_state, &snap, "+1s");
         match rx.try_recv().expect("expected RippleTrim command") {
@@ -255,8 +283,8 @@ mod tests {
             other => panic!("unexpected command: {other:?}"),
         }
 
-        // 2. Switch to Roll tool via toolbar button and nudge -1f
-        click_label(&ctx, &mut ui_state, &snap, "Roll (N)");
+        // 2. Switch to Roll tool via hotkey (N) and nudge -1f
+        press_key(&ctx, &mut ui_state, &snap, egui::Key::N);
         assert_eq!(ui_state.tool(), TimelineTool::RollEdit);
         click_label(&ctx, &mut ui_state, &snap, "-1f");
         match rx.try_recv().expect("expected RollEdit command") {
@@ -272,8 +300,8 @@ mod tests {
             other => panic!("unexpected command: {other:?}"),
         }
 
-        // 3. Switch to Slip tool via toolbar button and nudge +1f
-        click_label(&ctx, &mut ui_state, &snap, "Slip (Y)");
+        // 3. Switch to Slip tool via hotkey (Y) and nudge +1f
+        press_key(&ctx, &mut ui_state, &snap, egui::Key::Y);
         assert_eq!(ui_state.tool(), TimelineTool::Slip);
         click_label(&ctx, &mut ui_state, &snap, "+1f");
         match rx.try_recv().expect("expected SlipClip command") {
@@ -284,8 +312,8 @@ mod tests {
             other => panic!("unexpected command: {other:?}"),
         }
 
-        // 4. Switch to Slide tool via toolbar button and nudge -1s
-        click_label(&ctx, &mut ui_state, &snap, "Slide (U)");
+        // 4. Switch to Slide tool via hotkey (U) and nudge -1s
+        press_key(&ctx, &mut ui_state, &snap, egui::Key::U);
         assert_eq!(ui_state.tool(), TimelineTool::Slide);
         click_label(&ctx, &mut ui_state, &snap, "-1s");
         match rx.try_recv().expect("expected SlideClip command") {
@@ -558,5 +586,186 @@ mod tests {
         };
         let _ = ctx.run(drop_input, |ctx| ui_state.render(ctx, &snap));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::OpenFileInWorkspace(_))));
+    }
+
+    #[test]
+    fn visual_polish_icons_ghost_buttons_and_slider_double_click_reset() {
+        let (tx, _rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("Polish UI");
+        let snap = base_snapshot(&project);
+        let ctx = egui::Context::default();
+
+        // 1. Verify clicking the Ghost Icon Button for Razor switches the active tool
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| ui_state.render(ctx, &snap));
+        let _ = ctx.run(input.clone(), |ctx| ui_state.render(ctx, &snap));
+        let razor_pos = ui_state
+            .tool_button_rects
+            .get(&TimelineTool::Razor)
+            .expect("Razor ghost icon button rect should be recorded")
+            .center();
+        input.events = vec![
+            egui::Event::PointerMoved(razor_pos),
+            egui::Event::PointerButton {
+                pos: razor_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(input.clone(), |ctx| ui_state.render(ctx, &snap));
+        input.events = vec![
+            egui::Event::PointerMoved(razor_pos),
+            egui::Event::PointerButton {
+                pos: razor_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(input, |ctx| ui_state.render(ctx, &snap));
+        assert_eq!(ui_state.tool(), TimelineTool::Razor);
+
+        // 2. Verify all 39 vector icons render cleanly & inspector_slider resets on double-click
+        let widget_ctx = egui::Context::default();
+        let all_icons = [
+            Icon::Home,
+            Icon::Video,
+            Icon::Audio,
+            Icon::Picture,
+            Icon::Play,
+            Icon::Pause,
+            Icon::StepBack,
+            Icon::StepForward,
+            Icon::JumpStart,
+            Icon::JumpEnd,
+            Icon::Select,
+            Icon::Razor,
+            Icon::Ripple,
+            Icon::Roll,
+            Icon::Slip,
+            Icon::Slide,
+            Icon::Snap,
+            Icon::Mute,
+            Icon::Volume,
+            Icon::Solo,
+            Icon::Lock,
+            Icon::Unlock,
+            Icon::Eye,
+            Icon::EyeOff,
+            Icon::Import,
+            Icon::Export,
+            Icon::Folder,
+            Icon::Key,
+            Icon::Sparkles,
+            Icon::Plus,
+            Icon::Trash,
+            Icon::Undo,
+            Icon::Redo,
+            Icon::Metronome,
+            Icon::PianoRoll,
+            Icon::Sliders,
+            Icon::Proxy,
+            Icon::Brush,
+            Icon::Eraser,
+        ];
+        let mut seg_val = 0u8;
+        let mut slider_val = 1.75_f32;
+        let mut slider_track_center = egui::Pos2::ZERO;
+        let make_input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(640.0, 480.0),
+            )),
+            ..Default::default()
+        };
+
+        let _ = widget_ctx.run(make_input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for ic in all_icons {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                        crate::icons::draw_icon(ui.painter(), r, ic, FluentPalette::TEXT_PRIMARY);
+                    }
+                });
+                crate::widgets::segmented_control(
+                    ui,
+                    "test_seg",
+                    &mut seg_val,
+                    &[(0, None, "One"), (1, None, "Two")],
+                );
+                let top_left = ui.cursor().min;
+                crate::widgets::inspector_slider(
+                    ui,
+                    "test_gain",
+                    "Gain",
+                    &mut slider_val,
+                    0.0..=2.0,
+                    1.0,
+                    "x",
+                    2,
+                );
+                slider_track_center =
+                    egui::Pos2::new(top_left.x + 160.0, top_left.y + LayoutMetrics::CONTROL_HEIGHT * 0.5);
+            });
+        });
+
+        for (t, pressed) in [(0.10, true), (0.14, false), (0.20, true), (0.24, false)] {
+            let mut ev_in = make_input();
+            ev_in.time = Some(t);
+            ev_in.events = vec![
+                egui::Event::PointerMoved(slider_track_center),
+                egui::Event::PointerButton {
+                    pos: slider_track_center,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = widget_ctx.run(ev_in, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for ic in all_icons {
+                            let (r, _) = ui
+                                .allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                            crate::icons::draw_icon(
+                                ui.painter(),
+                                r,
+                                ic,
+                                FluentPalette::TEXT_PRIMARY,
+                            );
+                        }
+                    });
+                    crate::widgets::segmented_control(
+                        ui,
+                        "test_seg",
+                        &mut seg_val,
+                        &[(0, None, "One"), (1, None, "Two")],
+                    );
+                    crate::widgets::inspector_slider(
+                        ui,
+                        "test_gain",
+                        "Gain",
+                        &mut slider_val,
+                        0.0..=2.0,
+                        1.0,
+                        "x",
+                        2,
+                    );
+                });
+            });
+        }
+        assert!(
+            (slider_val - 1.0).abs() < 1e-4,
+            "expected double-click reset to 1.0, got {slider_val}"
+        );
     }
 }

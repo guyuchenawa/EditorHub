@@ -19,9 +19,14 @@ use crate::commands::{
     TimelineTool, UiCommand, UiSnapshot,
 };
 use crate::home::HomeHubState;
+use crate::icons::Icon;
 use crate::piano_roll::PianoRollState;
 use crate::studio_views::{AudioWorkspaceState, PhotoWorkspaceState};
-use crate::theme::{apply_windows_fluent_theme, FluentPalette};
+use crate::theme::{apply_windows_fluent_theme, FluentPalette, LayoutMetrics};
+use crate::widgets::{
+    ghost_icon_button, ghost_icon_text_button, hairline_divider, inline_pill_badge,
+    inspector_slider, panel_section_header, primary_cta_button, secondary_button, segmented_control,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
@@ -53,6 +58,7 @@ pub struct NleWorkspaceUi {
     dragging_trim: Option<(ClipId, TimelineTool, TrimEdge, f32)>,
     ripple_edge: TrimEdge,
     ripple_all_unlocked_tracks: bool,
+    snap_enabled: bool,
     show_shortcuts_modal: bool,
     right_tab: RightPanelTab,
     workspace_mode: WorkspaceMode,
@@ -61,6 +67,8 @@ pub struct NleWorkspaceUi {
     audio_ws: AudioWorkspaceState,
     photo_ws: PhotoWorkspaceState,
     home_hub: HomeHubState,
+    #[cfg(test)]
+    pub tool_button_rects: HashMap<TimelineTool, Rect>,
 }
 
 impl NleWorkspaceUi {
@@ -83,6 +91,7 @@ impl NleWorkspaceUi {
             dragging_trim: None,
             ripple_edge: TrimEdge::Out,
             ripple_all_unlocked_tracks: false,
+            snap_enabled: true,
             show_shortcuts_modal: false,
             right_tab: RightPanelTab::AiPlugins,
             workspace_mode: WorkspaceMode::Video,
@@ -91,6 +100,8 @@ impl NleWorkspaceUi {
             audio_ws: AudioWorkspaceState::default(),
             photo_ws: PhotoWorkspaceState::default(),
             home_hub: HomeHubState::default(),
+            #[cfg(test)]
+            tool_button_rects: HashMap::new(),
         }
     }
 
@@ -162,9 +173,9 @@ impl NleWorkspaceUi {
                         .frame(
                             Frame::new()
                                 .fill(FluentPalette::SURFACE_LAYER1)
-                                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                                .inner_margin(egui::Margin::same(8)),
+                                .inner_margin(egui::Margin::same(10)),
                         )
+                        .show_separator_line(true)
                         .show(ctx, |ui| {
                             self.piano_roll
                                 .render(ui, snap, self.selected_clip, &self.cmd_tx);
@@ -307,196 +318,214 @@ impl NleWorkspaceUi {
     }
 
     fn render_top_menu_and_toolbar(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
+        // Row 1: Fixed 38px Header Bar — Home + Segmented Suite Switcher + Menus + Telemetry
         egui::TopBottomPanel::top("nle_top_bar")
+            .exact_height(LayoutMetrics::TOOLBAR_HEIGHT)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(10, 6)),
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                // Row 1: Home + Workspace Switcher + Standard Desktop Menu Bar
-                egui::menu::bar(ui, |ui| {
-                    let home_btn = egui::Button::new(
-                        RichText::new("Home")
-                            .strong()
-                            .color(FluentPalette::TEXT_PRIMARY),
+                ui.horizontal_centered(|ui| {
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Home,
+                        "Home",
+                        false,
+                        "Return to Home Hub (preserves active project)",
                     )
-                    .fill(FluentPalette::SURFACE_LAYER2)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_STRONG))
-                    .corner_radius(CornerRadius::same(4));
-                    if ui
-                        .add(home_btn)
-                        .on_hover_text("Return to Home Hub (preserves current project)")
-                        .clicked()
+                    .clicked()
                     {
                         self.emit(UiCommand::ReturnHome);
                     }
 
-                    ui.separator();
+                    ui.add_space(4.0);
 
-                    // Classic Apple HIG Segmented Suite Switcher: [ Video | Audio | Picture ]
-                    for mode in [WorkspaceMode::Video, WorkspaceMode::Audio, WorkspaceMode::Picture] {
-                        let selected = self.workspace_mode == mode;
-                        if ui.selectable_label(selected, mode.label()).clicked() && !selected {
-                            self.workspace_mode = mode;
-                            self.emit(UiCommand::SwitchWorkspace(mode));
-                        }
+                    let mut mode_now = self.workspace_mode;
+                    if segmented_control(
+                        ui,
+                        "top_workspace_seg",
+                        &mut mode_now,
+                        &[
+                            (WorkspaceMode::Video, Some(Icon::Video), "Video"),
+                            (WorkspaceMode::Audio, Some(Icon::Audio), "Audio"),
+                            (WorkspaceMode::Picture, Some(Icon::Picture), "Picture"),
+                        ],
+                    ) {
+                        self.workspace_mode = mode_now;
+                        self.emit(UiCommand::SwitchWorkspace(mode_now));
                     }
 
-                    ui.separator();
+                    ui.add_space(6.0);
 
-                    ui.menu_button("File", |ui| {
-                        if ui.button("Save Project (.proj JSON)   Ctrl+S").clicked() {
-                            self.emit(UiCommand::SaveProjectJson);
-                            ui.close_menu();
-                        }
-                        if ui.button("Extract Current Frame (.ppm)").clicked() {
-                            self.emit(UiCommand::ExportCurrentFramePpm);
-                            ui.close_menu();
-                        }
-                        if ui.button("Export Video + Audio/MIDI (.mkv)").clicked() {
-                            self.emit(UiCommand::ExportTimelineVideoAudio);
-                            ui.close_menu();
-                        }
-                    });
+                    egui::menu::bar(ui, |ui| {
+                        ui.menu_button("File", |ui| {
+                            if ui.button("Save Project (.proj JSON)   Ctrl+S").clicked() {
+                                self.emit(UiCommand::SaveProjectJson);
+                                ui.close_menu();
+                            }
+                            if ui.button("Extract Current Frame (.ppm)").clicked() {
+                                self.emit(UiCommand::ExportCurrentFramePpm);
+                                ui.close_menu();
+                            }
+                            if ui.button("Export Video + Audio/MIDI (.mkv)").clicked() {
+                                self.emit(UiCommand::ExportTimelineVideoAudio);
+                                ui.close_menu();
+                            }
+                        });
 
-                    ui.menu_button("Edit", |ui| {
-                        let undo_txt = snap
-                            .undo_label
-                            .as_deref()
-                            .map(|l| format!("Undo {l}   Ctrl+Z"))
-                            .unwrap_or_else(|| "Undo   Ctrl+Z".to_string());
-                        if ui.add_enabled(snap.can_undo, egui::Button::new(undo_txt)).clicked() {
-                            self.emit(UiCommand::Undo);
-                            ui.close_menu();
-                        }
+                        ui.menu_button("Edit", |ui| {
+                            let undo_txt = snap
+                                .undo_label
+                                .as_deref()
+                                .map(|l| format!("Undo {l}   Ctrl+Z"))
+                                .unwrap_or_else(|| "Undo   Ctrl+Z".to_string());
+                            if ui.add_enabled(snap.can_undo, egui::Button::new(undo_txt)).clicked() {
+                                self.emit(UiCommand::Undo);
+                                ui.close_menu();
+                            }
 
-                        let redo_txt = snap
-                            .redo_label
-                            .as_deref()
-                            .map(|l| format!("Redo {l}   Ctrl+Y"))
-                            .unwrap_or_else(|| "Redo   Ctrl+Y".to_string());
-                        if ui.add_enabled(snap.can_redo, egui::Button::new(redo_txt)).clicked() {
-                            self.emit(UiCommand::Redo);
-                            ui.close_menu();
-                        }
+                            let redo_txt = snap
+                                .redo_label
+                                .as_deref()
+                                .map(|l| format!("Redo {l}   Ctrl+Y"))
+                                .unwrap_or_else(|| "Redo   Ctrl+Y".to_string());
+                            if ui.add_enabled(snap.can_redo, egui::Button::new(redo_txt)).clicked() {
+                                self.emit(UiCommand::Redo);
+                                ui.close_menu();
+                            }
 
-                        ui.separator();
-                        let has_sel = self.selected_clip.is_some();
-                        if ui
-                            .add_enabled(has_sel, egui::Button::new("Split Selected at Playhead"))
-                            .clicked()
-                        {
-                            if let Some(cid) = self.selected_clip {
-                                self.emit(UiCommand::SplitClip {
-                                    clip_id: cid,
-                                    split_pts: snap.sequence.playhead,
+                            ui.separator();
+                            let has_sel = self.selected_clip.is_some();
+                            if ui
+                                .add_enabled(has_sel, egui::Button::new("Split Selected at Playhead"))
+                                .clicked()
+                            {
+                                if let Some(cid) = self.selected_clip {
+                                    self.emit(UiCommand::SplitClip {
+                                        clip_id: cid,
+                                        split_pts: snap.sequence.playhead,
+                                    });
+                                }
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(has_sel, egui::Button::new("Delete Selected   Del"))
+                                .clicked()
+                            {
+                                if let Some(cid) = self.selected_clip {
+                                    self.emit(UiCommand::DeleteClip { clip_id: cid });
+                                    self.selected_clip = None;
+                                }
+                                ui.close_menu();
+                            }
+                        });
+
+                        ui.menu_button("View", |ui| {
+                            let mut lut_on = snap.lut_enabled;
+                            if ui.checkbox(&mut lut_on, "C++20 3D .cube LUT Grade").changed() {
+                                self.emit(UiCommand::SetLutPreview {
+                                    enabled: lut_on,
+                                    intensity: snap.lut_intensity,
                                 });
                             }
-                            ui.close_menu();
-                        }
-                        if ui
-                            .add_enabled(has_sel, egui::Button::new("Delete Selected   Del"))
-                            .clicked()
-                        {
-                            if let Some(cid) = self.selected_clip {
-                                self.emit(UiCommand::DeleteClip { clip_id: cid });
-                                self.selected_clip = None;
+                            if ui.button("Zoom In Timeline").clicked() {
+                                self.pixels_per_second = (self.pixels_per_second * 1.25).min(240.0);
+                                ui.close_menu();
                             }
-                            ui.close_menu();
-                        }
-                    });
+                            if ui.button("Zoom Out Timeline").clicked() {
+                                self.pixels_per_second = (self.pixels_per_second * 0.8).max(20.0);
+                                ui.close_menu();
+                            }
+                        });
 
-                    ui.menu_button("View", |ui| {
-                        let mut lut_on = snap.lut_enabled;
-                        if ui.checkbox(&mut lut_on, "C++20 3D .cube LUT Grade").changed() {
-                            self.emit(UiCommand::SetLutPreview {
-                                enabled: lut_on,
-                                intensity: snap.lut_intensity,
-                            });
-                        }
-                        if ui.button("Zoom In Timeline").clicked() {
-                            self.pixels_per_second = (self.pixels_per_second * 1.25).min(240.0);
-                            ui.close_menu();
-                        }
-                        if ui.button("Zoom Out Timeline").clicked() {
-                            self.pixels_per_second = (self.pixels_per_second * 0.8).max(20.0);
-                            ui.close_menu();
-                        }
-                    });
-
-                    ui.separator();
-                    ui.menu_button("Help", |ui| {
-                        if ui.button("Keyboard Shortcuts...").clicked() {
-                            self.show_shortcuts_modal = true;
-                            ui.close_menu();
-                        }
+                        ui.menu_button("Help", |ui| {
+                            if ui.button("Keyboard Shortcuts...").clicked() {
+                                self.show_shortcuts_modal = true;
+                                ui.close_menu();
+                            }
+                        });
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let (maj, min, pat) = snap.engine_version;
-                        let ff = if snap.ffmpeg_enabled { "FFmpeg HW" } else { "Synthetic/Core" };
+                        let ff = if snap.ffmpeg_enabled { "FFmpeg HW" } else { "Core" };
                         ui.label(
                             RichText::new(format!(
-                                "C++20 v{maj}.{min}.{pat} ({ff})  •  LRU: {}  •  VRAM {:.0}/{:.0}MB ({:.0}% reuse)",
-                                snap.cache_hits,
+                                "C++20 v{maj}.{min}.{pat} · {ff} · VRAM {:.0}/{:.0} MB ({:.0}%)",
                                 snap.vram_pool.allocated_mb,
                                 snap.vram_pool.budget_mb,
                                 snap.vram_pool.reuse_pct
                             ))
-                            .size(11.5)
-                            .color(FluentPalette::TEXT_SECONDARY),
+                            .monospace()
+                            .size(LayoutMetrics::CAPTION_SIZE)
+                            .color(FluentPalette::TEXT_MUTED),
                         );
                     });
                 });
+            });
 
-                ui.add_space(4.0);
-                ui.separator();
-                ui.add_space(4.0);
+        // Row 2: Fixed 38px Studio Command Bar (Video & Audio workspaces only)
+        if self.workspace_mode == WorkspaceMode::Picture {
+            return;
+        }
 
-                // Row 2: Fluent Command Bar
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(self.tool == TimelineTool::Select, "Select (V)")
-                        .clicked()
-                    {
-                        self.tool = TimelineTool::Select;
+        egui::TopBottomPanel::top("nle_command_bar")
+            .exact_height(LayoutMetrics::TOOLBAR_HEIGHT)
+            .frame(
+                Frame::new()
+                    .fill(FluentPalette::SURFACE_LAYER1)
+                    .inner_margin(egui::Margin::symmetric(12, 0)),
+            )
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+
+                    // Unified 1.5px Vector Ghost Tool Strip
+                    for (tool, icon, tip) in [
+                        (TimelineTool::Select, Icon::Select, "Select Tool (V)"),
+                        (TimelineTool::Razor, Icon::Razor, "Razor Split Tool (C)"),
+                        (TimelineTool::RippleTrim, Icon::Ripple, "Ripple Trim Tool (B)"),
+                        (TimelineTool::RollEdit, Icon::Roll, "Roll Edit Tool (N)"),
+                        (TimelineTool::Slip, Icon::Slip, "Slip Tool (Y)"),
+                        (TimelineTool::Slide, Icon::Slide, "Slide Tool (U)"),
+                    ] {
+                        let resp = ghost_icon_button(ui, icon, self.tool == tool, true, tip);
+                        #[cfg(test)]
+                        {
+                            self.tool_button_rects.insert(tool, resp.rect);
+                        }
+                        if resp.clicked() {
+                            self.tool = tool;
+                        }
                     }
-                    if ui
-                        .selectable_label(self.tool == TimelineTool::Razor, "Razor (C)")
-                        .clicked()
+
+                    if ghost_icon_button(
+                        ui,
+                        Icon::Snap,
+                        self.snap_enabled,
+                        true,
+                        "Timeline Snapping",
+                    )
+                    .clicked()
                     {
-                        self.tool = TimelineTool::Razor;
-                    }
-                    if ui
-                        .selectable_label(self.tool == TimelineTool::RippleTrim, "Ripple (B)")
-                        .clicked()
-                    {
-                        self.tool = TimelineTool::RippleTrim;
-                    }
-                    if ui
-                        .selectable_label(self.tool == TimelineTool::RollEdit, "Roll (N)")
-                        .clicked()
-                    {
-                        self.tool = TimelineTool::RollEdit;
-                    }
-                    if ui
-                        .selectable_label(self.tool == TimelineTool::Slip, "Slip (Y)")
-                        .clicked()
-                    {
-                        self.tool = TimelineTool::Slip;
-                    }
-                    if ui
-                        .selectable_label(self.tool == TimelineTool::Slide, "Slide (U)")
-                        .clicked()
-                    {
-                        self.tool = TimelineTool::Slide;
+                        self.snap_enabled = !self.snap_enabled;
                     }
 
                     ui.separator();
 
-                    if ui.button("+ Add Demo Clip").clicked() {
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Plus,
+                        "Clip",
+                        false,
+                        "Insert Demo SMPTE Clip on V1",
+                    )
+                    .clicked()
+                    {
                         if let Some(v1) = snap.sequence.tracks.iter().find(|t| t.kind == TrackKind::Video) {
                             let next_start = v1
                                 .clips
@@ -513,14 +542,32 @@ impl NleWorkspaceUi {
                             });
                         }
                     }
-                    if ui.button("+ MIDI Track").clicked() {
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Plus,
+                        "MIDI",
+                        false,
+                        "Add a new 960 PPQ MIDI Track",
+                    )
+                    .clicked()
+                    {
                         self.emit(UiCommand::AddMidiTrack);
                     }
-                    if ui.toggle_value(&mut self.show_piano_roll, "Piano Roll").changed() {}
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::PianoRoll,
+                        "Piano Roll",
+                        self.show_piano_roll,
+                        "Toggle MIDI Piano Roll Editor",
+                    )
+                    .clicked()
+                    {
+                        self.show_piano_roll = !self.show_piano_roll;
+                    }
 
                     ui.separator();
 
-                    // Monospaced BPM / Time Signature / Metronome Transport Controls
+                    // Monospaced BPM / Time Signature / Metronome
                     let mut bpm = snap.sequence.tempo_map.primary_bpm();
                     let (mut ts_num, mut ts_den) = snap.sequence.tempo_map.primary_time_signature();
                     let bpm_resp = ui.add(
@@ -539,8 +586,8 @@ impl NleWorkspaceUi {
                     }
                     let ts_label = format!("{ts_num}/{ts_den}");
                     egui::ComboBox::from_id_salt("toolbar_time_sig")
-                        .selected_text(RichText::new(ts_label).monospace().size(11.5))
-                        .width(46.0)
+                        .selected_text(RichText::new(ts_label).monospace().size(LayoutMetrics::CAPTION_SIZE))
+                        .width(48.0)
                         .show_ui(ui, |ui| {
                             for (n, d) in [(4, 4), (3, 4), (6, 8), (2, 4)] {
                                 if ui
@@ -557,37 +604,72 @@ impl NleWorkspaceUi {
                                 }
                             }
                         });
-                    let mut metro = snap.sequence.tempo_map.metronome_enabled;
-                    if ui.toggle_value(&mut metro, "Metronome").changed() {
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Metronome,
+                        "Metronome",
+                        snap.sequence.tempo_map.metronome_enabled,
+                        "Toggle Metronome Click Track",
+                    )
+                    .clicked()
+                    {
                         self.emit(UiCommand::ToggleMetronome);
                     }
 
-                    if ui.add_enabled(snap.can_undo, egui::Button::new("Undo")).clicked() {
+                    ui.separator();
+
+                    if ghost_icon_button(ui, Icon::Undo, false, snap.can_undo, "Undo (Ctrl+Z)")
+                        .clicked()
+                    {
                         self.emit(UiCommand::Undo);
                     }
-                    if ui.add_enabled(snap.can_redo, egui::Button::new("Redo")).clicked() {
+                    if ghost_icon_button(ui, Icon::Redo, false, snap.can_redo, "Redo (Ctrl+Y)")
+                        .clicked()
+                    {
                         self.emit(UiCommand::Redo);
                     }
 
                     ui.separator();
 
-                    let mut lut_on = snap.lut_enabled;
-                    if ui.toggle_value(&mut lut_on, "3D LUT Grade").changed() {
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Sliders,
+                        "3D LUT",
+                        snap.lut_enabled,
+                        "Toggle C++20 3D .cube LUT Preview",
+                    )
+                    .clicked()
+                    {
                         self.emit(UiCommand::SetLutPreview {
-                            enabled: lut_on,
+                            enabled: !snap.lut_enabled,
                             intensity: snap.lut_intensity,
                         });
                     }
-                    let mut proxy_on = snap.proxy_playback_enabled;
-                    if ui.toggle_value(&mut proxy_on, "Proxy 1/4").changed() {
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Proxy,
+                        "Proxy 1/4",
+                        snap.proxy_playback_enabled,
+                        "Toggle 1/4 Resolution Proxy Playback",
+                    )
+                    .clicked()
+                    {
                         self.emit(UiCommand::ToggleProxyPlayback);
                     }
                     if snap.lut_enabled {
                         let mut intensity = snap.lut_intensity;
+                        let mut pct = intensity * 100.0;
                         if ui
-                            .add(egui::Slider::new(&mut intensity, 0.0..=1.0).text("Mix"))
+                            .add(
+                                egui::DragValue::new(&mut pct)
+                                    .range(0.0..=100.0)
+                                    .speed(1.0)
+                                    .fixed_decimals(0)
+                                    .suffix("%"),
+                            )
                             .changed()
                         {
+                            intensity = (pct / 100.0).clamp(0.0, 1.0);
                             self.emit(UiCommand::SetLutPreview {
                                 enabled: true,
                                 intensity,
@@ -598,8 +680,8 @@ impl NleWorkspaceUi {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(&snap.status_banner)
-                                .size(11.5)
-                                .color(FluentPalette::ACCENT_LIGHT),
+                                .size(LayoutMetrics::CAPTION_SIZE)
+                                .color(FluentPalette::TEXT_MUTED),
                         );
                     });
                 });
@@ -609,47 +691,40 @@ impl NleWorkspaceUi {
     fn render_left_media_bin(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
         egui::SidePanel::left("nle_media_bin")
             .resizable(true)
-            .default_width(240.0)
-            .min_width(180.0)
+            .default_width(264.0)
+            .min_width(220.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Project Media Bin")
-                        .strong()
-                        .size(13.5)
-                        .color(FluentPalette::TEXT_PRIMARY),
-                );
+                panel_section_header(ui, "Project Media");
                 ui.label(
                     RichText::new(format!(
-                        "{}  •  {}x{} @ {:.0} fps",
+                        "{} · {}×{} @ {:.0} fps",
                         snap.project_name,
                         snap.sequence.width,
                         snap.sequence.height,
                         snap.sequence.fps.as_f64()
                     ))
-                    .size(11.0)
-                    .color(FluentPalette::TEXT_SECONDARY),
+                    .monospace()
+                    .size(LayoutMetrics::CAPTION_SIZE)
+                    .color(FluentPalette::TEXT_MUTED),
                 );
-                ui.separator();
+                hairline_divider(ui);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some((track_id, clip)) =
                         self.selected_clip.and_then(|id| snap.sequence.find_clip(id))
                     {
                         self.render_clip_inspector(ui, snap, track_id, clip);
-                        ui.add_space(8.0);
+                        hairline_divider(ui);
                     }
 
-                    ui.label(
-                        RichText::new("BUILT-IN SOURCES")
-                            .size(10.5)
-                            .color(FluentPalette::TEXT_MUTED),
-                    );
+                    panel_section_header(ui, "Built-in Sources");
+                    ui.add_space(4.0);
                     let presets = [
                         ("SMPTE Color Bars (4s)", "synthetic://bars?w=640&h=360&fps=30&dur=4", 4),
                         ("Studio Motion Sweep (6s)", "synthetic://bars?w=640&h=360&fps=30&dur=6", 6),
@@ -657,16 +732,25 @@ impl NleWorkspaceUi {
                     for (name, uri, dur_s) in presets {
                         Frame::new()
                             .fill(FluentPalette::SURFACE_LAYER2)
-                            .corner_radius(CornerRadius::same(5))
-                            .inner_margin(egui::Margin::same(8))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(10))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(name).strong().size(12.0));
                                 ui.label(
-                                    RichText::new("640×360 • C++20 Engine")
-                                        .size(10.5)
-                                        .color(FluentPalette::TEXT_SECONDARY),
+                                    RichText::new(name)
+                                        .strong()
+                                        .size(LayoutMetrics::BODY_SIZE)
+                                        .color(FluentPalette::TEXT_PRIMARY),
                                 );
-                                if ui.small_button("Insert at Playhead").clicked() {
+                                ui.label(
+                                    RichText::new("640×360 · C++20 Synthetic")
+                                        .monospace()
+                                        .size(LayoutMetrics::CAPTION_SIZE)
+                                        .color(FluentPalette::TEXT_MUTED),
+                                );
+                                ui.add_space(4.0);
+                                if secondary_button(ui, Some(Icon::Plus), "Insert at Playhead", true)
+                                    .clicked()
+                                {
                                     if let Some(v1) = snap
                                         .sequence
                                         .tracks
@@ -683,15 +767,12 @@ impl NleWorkspaceUi {
                                     }
                                 }
                             });
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                     }
 
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("TIMELINE CLIPS")
-                            .size(10.5)
-                            .color(FluentPalette::TEXT_MUTED),
-                    );
+                    ui.add_space(6.0);
+                    panel_section_header(ui, "Timeline Clips");
+                    ui.add_space(4.0);
                     for track in &snap.sequence.tracks {
                         for clip in &track.clips {
                             let badge = match &clip.kind {
@@ -699,7 +780,7 @@ impl NleWorkspaceUi {
                                     format!("AI {:.0}%", p.progress * 100.0)
                                 }
                                 ClipKind::FailedPlaceholder(_) => "FAILED".to_string(),
-                                ClipKind::Media(m) if m.ai_metadata.is_some() => "AI Media".to_string(),
+                                ClipKind::Media(m) if m.ai_metadata.is_some() => "AI".to_string(),
                                 _ => track.name.clone(),
                             };
                             let selected = self.selected_clip == Some(clip.id);
@@ -723,51 +804,49 @@ impl NleWorkspaceUi {
         track_id: nle_core::TrackId,
         clip: &Clip,
     ) {
+        // Flat borderless elevated card inside side panel (eliminates nested double-border)
         Frame::new()
             .fill(FluentPalette::SURFACE_LAYER2)
             .corner_radius(CornerRadius::same(6))
-            .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-            .inner_margin(egui::Margin::same(8))
+            .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("CLIP INSPECTOR")
-                            .strong()
-                            .size(11.0)
-                            .color(FluentPalette::ACCENT_LIGHT),
-                    );
+                    panel_section_header(ui, "Clip Inspector");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let track_name = snap
                             .sequence
                             .track(track_id)
                             .map(|t| t.name.as_str())
                             .unwrap_or("");
-                        ui.label(
-                            RichText::new(track_name)
-                                .size(10.5)
-                                .color(FluentPalette::TEXT_MUTED),
-                        );
+                        inline_pill_badge(ui, track_name, FluentPalette::TEXT_SECONDARY);
                     });
                 });
-                ui.label(RichText::new(&clip.name).strong().size(12.0));
+                ui.label(
+                    RichText::new(&clip.name)
+                        .strong()
+                        .size(LayoutMetrics::BODY_SIZE)
+                        .color(FluentPalette::TEXT_PRIMARY),
+                );
                 ui.label(
                     RichText::new(format!(
-                        "In {} • Dur {}",
+                        "In {} · Dur {}",
                         format_timecode(clip.timeline_start, snap.sequence.fps),
                         format_timecode(clip.duration, snap.sequence.fps),
                     ))
-                    .size(10.5)
-                    .color(FluentPalette::TEXT_SECONDARY),
+                    .monospace()
+                    .size(LayoutMetrics::CAPTION_SIZE)
+                    .color(FluentPalette::TEXT_MUTED),
                 );
 
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.label(
                     RichText::new("Blend Mode")
-                        .size(11.0)
+                        .size(LayoutMetrics::CAPTION_SIZE)
                         .color(FluentPalette::TEXT_SECONDARY),
                 );
                 let current_blend = clip.transform.blend_mode;
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                     for (mode, label) in [
                         (BlendMode::Normal, "Normal"),
                         (BlendMode::Multiply, "Multiply"),
@@ -788,11 +867,11 @@ impl NleWorkspaceUi {
                     }
                 });
 
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Color Grade")
-                            .size(11.0)
+                            .size(LayoutMetrics::CAPTION_SIZE)
                             .color(FluentPalette::TEXT_SECONDARY),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -816,7 +895,13 @@ impl NleWorkspaceUi {
                     ("Gain", &mut grade.gain, 0.0_f32..=3.0_f32),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).size(10.5).color(FluentPalette::TEXT_MUTED));
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(
+                            RichText::new(format!("{label:>5}"))
+                                .monospace()
+                                .size(LayoutMetrics::CAPTION_SIZE)
+                                .color(FluentPalette::TEXT_MUTED),
+                        );
                         for (idx, ch_label) in [(0, "R"), (1, "G"), (2, "B")] {
                             let resp = ui.add(
                                 egui::DragValue::new(&mut vals[idx])
@@ -829,12 +914,26 @@ impl NleWorkspaceUi {
                     });
                 }
 
-                changed |= ui
-                    .add(egui::Slider::new(&mut grade.saturation, 0.0..=2.0).text("Sat"))
-                    .changed();
-                changed |= ui
-                    .add(egui::Slider::new(&mut grade.temperature, -1.0..=1.0).text("Temp"))
-                    .changed();
+                changed |= inspector_slider(
+                    ui,
+                    "grade_sat",
+                    "Saturation",
+                    &mut grade.saturation,
+                    0.0..=2.0,
+                    1.0,
+                    "",
+                    2,
+                );
+                changed |= inspector_slider(
+                    ui,
+                    "grade_temp",
+                    "Temp",
+                    &mut grade.temperature,
+                    -1.0..=1.0,
+                    0.0,
+                    "",
+                    2,
+                );
 
                 if changed && grade != clip.transform.color_grade {
                     self.emit(UiCommand::SetClipColorGrade {
@@ -843,8 +942,7 @@ impl NleWorkspaceUi {
                     });
                 }
 
-                ui.add_space(6.0);
-                ui.separator();
+                hairline_divider(ui);
 
                 // Phase 3: HSL Secondary Qualification & Grading
                 let mut hsl = clip.transform.hsl_secondary;
@@ -864,21 +962,56 @@ impl NleWorkspaceUi {
                     }
                 });
                 if hsl.enabled {
-                    hsl_changed |= ui
-                        .add(egui::Slider::new(&mut hsl.hue_center_deg, 0.0..=360.0).text("Hue°"))
-                        .changed();
-                    hsl_changed |= ui
-                        .add(egui::Slider::new(&mut hsl.hue_width_deg, 5.0..=120.0).text("Range°"))
-                        .changed();
-                    hsl_changed |= ui
-                        .add(egui::Slider::new(&mut hsl.hue_shift_deg, -180.0..=180.0).text("Shift°"))
-                        .changed();
-                    hsl_changed |= ui
-                        .add(egui::Slider::new(&mut hsl.sat_scale, 0.0..=2.5).text("Sat×"))
-                        .changed();
-                    hsl_changed |= ui
-                        .add(egui::Slider::new(&mut hsl.lum_offset, -0.5..=0.5).text("Lum"))
-                        .changed();
+                    hsl_changed |= inspector_slider(
+                        ui,
+                        "hsl_hue",
+                        "Hue",
+                        &mut hsl.hue_center_deg,
+                        0.0..=360.0,
+                        0.0,
+                        "°",
+                        0,
+                    );
+                    hsl_changed |= inspector_slider(
+                        ui,
+                        "hsl_rng",
+                        "Range",
+                        &mut hsl.hue_width_deg,
+                        5.0..=120.0,
+                        30.0,
+                        "°",
+                        0,
+                    );
+                    hsl_changed |= inspector_slider(
+                        ui,
+                        "hsl_shf",
+                        "Shift",
+                        &mut hsl.hue_shift_deg,
+                        -180.0..=180.0,
+                        0.0,
+                        "°",
+                        0,
+                    );
+                    hsl_changed |= inspector_slider(
+                        ui,
+                        "hsl_sat",
+                        "Sat",
+                        &mut hsl.sat_scale,
+                        0.0..=2.5,
+                        1.0,
+                        "×",
+                        2,
+                    );
+                    hsl_changed |= inspector_slider(
+                        ui,
+                        "hsl_lum",
+                        "Luma",
+                        &mut hsl.lum_offset,
+                        -0.5..=0.5,
+                        0.0,
+                        "",
+                        2,
+                    );
                     hsl_changed |= ui.checkbox(&mut hsl.show_mask, "Show Matte").changed();
                 }
                 if hsl_changed && hsl != clip.transform.hsl_secondary {
@@ -895,11 +1028,18 @@ impl NleWorkspaceUi {
                 let mut mask_changed = false;
                 mask_changed |= ui.checkbox(&mut mask.enabled, "Bezier Oval Mask").changed();
                 if mask.enabled {
-                    mask_changed |= ui
-                        .add(egui::Slider::new(&mut mask.feather_px, 0.0..=24.0).text("Feather"))
-                        .changed();
+                    mask_changed |= inspector_slider(
+                        ui,
+                        "mask_fth",
+                        "Feather",
+                        &mut mask.feather_px,
+                        0.0..=24.0,
+                        4.0,
+                        " px",
+                        1,
+                    );
                     mask_changed |= ui.checkbox(&mut mask.invert, "Invert Mask").changed();
-                    if ui.small_button("Track +1 Frame (SAD)").clicked() {
+                    if secondary_button(ui, None, "Track +1 Frame (SAD)", true).clicked() {
                         self.emit(UiCommand::TrackClipMaskForward { clip_id: clip.id });
                     }
                 }
@@ -917,12 +1057,26 @@ impl NleWorkspaceUi {
                 let mut matte_changed = false;
                 matte_changed |= ui.checkbox(&mut matte.enabled, "Smart Matte (ONNX/Key)").changed();
                 if matte.enabled {
-                    matte_changed |= ui
-                        .add(egui::Slider::new(&mut matte.threshold, 0.05..=0.80).text("Thresh"))
-                        .changed();
-                    matte_changed |= ui
-                        .add(egui::Slider::new(&mut matte.softness, 0.02..=0.40).text("Soft"))
-                        .changed();
+                    matte_changed |= inspector_slider(
+                        ui,
+                        "matte_thr",
+                        "Threshold",
+                        &mut matte.threshold,
+                        0.05..=0.80,
+                        0.30,
+                        "",
+                        2,
+                    );
+                    matte_changed |= inspector_slider(
+                        ui,
+                        "matte_sft",
+                        "Softness",
+                        &mut matte.softness,
+                        0.02..=0.40,
+                        0.12,
+                        "",
+                        2,
+                    );
                     matte_changed |= ui.checkbox(&mut matte.invert, "Invert Matte").changed();
                 }
                 if matte_changed && matte != clip.transform.smart_matte {
@@ -933,13 +1087,13 @@ impl NleWorkspaceUi {
                 }
 
                 if let ClipKind::Media(media) = &clip.kind {
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     let proxy_label = if media.proxy.enabled {
-                        "Proxy 1/4: Ready (Regenerate)"
+                        "Regenerate 1/4 Proxy"
                     } else {
                         "Generate 1/4 Proxy"
                     };
-                    if ui.small_button(proxy_label).clicked() {
+                    if secondary_button(ui, Some(Icon::Proxy), proxy_label, true).clicked() {
                         self.emit(UiCommand::GenerateProxyForClip { clip_id: clip.id });
                     }
                 }
@@ -1013,10 +1167,13 @@ impl NleWorkspaceUi {
         Frame::new()
             .fill(FluentPalette::SURFACE_LAYER2)
             .corner_radius(CornerRadius::same(6))
-            .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-            .inner_margin(egui::Margin::same(8))
+            .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
-                ui.label(RichText::new("I2V Reference Frames").strong().size(12.0));
+                ui.label(
+                    RichText::new("I2V Reference Frames")
+                        .strong()
+                        .size(LayoutMetrics::BODY_SIZE),
+                );
                 ui.add_space(4.0);
 
                 ui.horizontal(|ui| {
@@ -1058,23 +1215,28 @@ impl NleWorkspaceUi {
     fn render_right_ai_plugin_panel(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
         egui::SidePanel::right("nle_ai_plugin_panel")
             .resizable(true)
-            .default_width(320.0)
-            .min_width(260.0)
+            .default_width(328.0)
+            .min_width(276.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
-                // Windows 11 Fluent segmented right-panel selector
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.right_tab, RightPanelTab::AiPlugins, "AI");
-                    ui.selectable_value(&mut self.right_tab, RightPanelTab::AudioMixer, "Mixer");
-                    ui.selectable_value(&mut self.right_tab, RightPanelTab::Subtitles, "Captions");
-                    ui.selectable_value(&mut self.right_tab, RightPanelTab::Ecosystem, "Ecosystem");
-                });
-                ui.separator();
+                // Recessed Segmented Control for right-panel tabs
+                segmented_control(
+                    ui,
+                    "right_panel_tabs",
+                    &mut self.right_tab,
+                    &[
+                        (RightPanelTab::AiPlugins, None, "AI"),
+                        (RightPanelTab::AudioMixer, None, "Mixer"),
+                        (RightPanelTab::Subtitles, None, "Captions"),
+                        (RightPanelTab::Ecosystem, None, "Ecosystem"),
+                    ],
+                );
+                hairline_divider(ui);
 
                 match self.right_tab {
                     RightPanelTab::AudioMixer => {
@@ -1092,34 +1254,30 @@ impl NleWorkspaceUi {
                     RightPanelTab::AiPlugins => {}
                 }
 
+                panel_section_header(ui, "AI Video Generation");
                 ui.label(
-                    RichText::new("AI Video Generation Plugins")
-                        .strong()
-                        .size(14.0)
-                        .color(FluentPalette::TEXT_PRIMARY),
+                    RichText::new("Declarative JSON Manifest · OS Keyring Isolated")
+                        .size(LayoutMetrics::CAPTION_SIZE)
+                        .color(FluentPalette::TEXT_MUTED),
                 );
-                ui.label(
-                    RichText::new("Declarative JSON Manifest • OS Keyring Isolated")
-                        .size(11.0)
-                        .color(FluentPalette::TEXT_SECONDARY),
-                );
-                ui.separator();
+                ui.add_space(8.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    // Generation Mode selector (available even if no plugins are loaded)
-                    ui.horizontal(|ui| {
-                        ui.label("Mode:");
-                        ui.selectable_value(&mut self.ai_mode, AiGenerationMode::TextToVideo, "T2V");
-                        ui.selectable_value(&mut self.ai_mode, AiGenerationMode::ImageToVideo, "I2V");
-                        ui.selectable_value(
-                            &mut self.ai_mode,
-                            AiGenerationMode::FirstLastFrame,
-                            "First-Last",
-                        );
-                    });
+                    // Generation Mode segmented switcher
+                    segmented_control(
+                        ui,
+                        "ai_mode_seg",
+                        &mut self.ai_mode,
+                        &[
+                            (AiGenerationMode::TextToVideo, None, "T2V"),
+                            (AiGenerationMode::ImageToVideo, None, "I2V"),
+                            (AiGenerationMode::FirstLastFrame, None, "First-Last"),
+                        ],
+                    );
 
-                    self.render_ai_reference_frame_controls(ui, snap);
                     ui.add_space(6.0);
+                    self.render_ai_reference_frame_controls(ui, snap);
+                    ui.add_space(8.0);
 
                     if snap.plugins.is_empty() {
                         ui.label("No plugin manifests loaded from plugins/*.json.");
@@ -1139,29 +1297,31 @@ impl NleWorkspaceUi {
                             }
                         });
 
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
 
-                    // API Key card (WinUI card container)
+                    // Borderless elevated API Key section (no double-border)
                     Frame::new()
                         .fill(FluentPalette::SURFACE_LAYER2)
                         .corner_radius(CornerRadius::same(6))
-                        .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                        .inner_margin(egui::Margin::same(8))
+                        .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("API Key (OS Keyring)").strong().size(12.0));
-                                let status_color = if plugin.has_api_key {
-                                    FluentPalette::CLIP_AUDIO_ACCENT
+                                ui.label(
+                                    RichText::new("API Key (OS Keyring)")
+                                        .strong()
+                                        .size(LayoutMetrics::BODY_SIZE),
+                                );
+                                let (status_txt, status_color) = if plugin.has_api_key {
+                                    ("Configured", FluentPalette::CLIP_AUDIO_ACCENT)
                                 } else {
-                                    FluentPalette::CLIP_AI_PENDING_ACCENT
-                                };
-                                let status_txt = if plugin.has_api_key {
-                                    "Configured"
-                                } else {
-                                    "Not Set"
+                                    ("Not Set", FluentPalette::CLIP_AI_PENDING_ACCENT)
                                 };
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new(status_txt).size(11.0).color(status_color));
+                                    ui.label(
+                                        RichText::new(status_txt)
+                                            .size(LayoutMetrics::CAPTION_SIZE)
+                                            .color(status_color),
+                                    );
                                 });
                             });
 
@@ -1171,8 +1331,13 @@ impl NleWorkspaceUi {
                                     .hint_text("sk-... (never written to .proj or logs)"),
                             );
                             ui.horizontal(|ui| {
-                                if ui.small_button("Save Key").clicked()
-                                    && !self.api_key_draft.trim().is_empty()
+                                if secondary_button(
+                                    ui,
+                                    Some(Icon::Key),
+                                    "Save Key",
+                                    !self.api_key_draft.trim().is_empty(),
+                                )
+                                .clicked()
                                 {
                                     self.emit(UiCommand::SavePluginApiKey {
                                         plugin_id: plugin.id.clone(),
@@ -1180,9 +1345,7 @@ impl NleWorkspaceUi {
                                     });
                                     self.api_key_draft.clear();
                                 }
-                                if ui
-                                    .add_enabled(plugin.has_api_key, egui::Button::new("Clear").small())
-                                    .clicked()
+                                if secondary_button(ui, None, "Clear", plugin.has_api_key).clicked()
                                 {
                                     self.emit(UiCommand::DeletePluginApiKey {
                                         plugin_id: plugin.id.clone(),
@@ -1192,9 +1355,9 @@ impl NleWorkspaceUi {
 
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("Base URL Override (optional proxy)")
-                                    .size(11.0)
-                                    .color(FluentPalette::TEXT_SECONDARY),
+                                RichText::new("Base URL Override (optional)")
+                                    .size(LayoutMetrics::CAPTION_SIZE)
+                                    .color(FluentPalette::TEXT_MUTED),
                             );
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.base_url_draft)
@@ -1206,10 +1369,10 @@ impl NleWorkspaceUi {
 
                     ui.checkbox(
                         &mut self.use_mock_transport,
-                        "Simulate Local Mock Provider (instant placeholder hot-swap)",
+                        "Simulate Local Mock Provider",
                     );
 
-                    ui.separator();
+                    hairline_divider(ui);
 
                     // Dynamically generated parameter fields from manifest
                     let drafts = self
@@ -1225,26 +1388,22 @@ impl NleWorkspaceUi {
 
                     for field in &plugin.parameters {
                         render_dynamic_param_field(ui, field, drafts);
-                        ui.add_space(4.0);
+                        ui.add_space(6.0);
                     }
 
                     ui.add_space(8.0);
 
-                    // Primary Windows 11 Accent CTA Button
+                    // Single Primary Accent CTA in Video Workspace
                     let can_generate = plugin.has_api_key;
-                    let cta = egui::Button::new(
-                        RichText::new("Generate & Insert to Timeline")
-                            .strong()
-                            .color(Color32::WHITE),
+                    if primary_cta_button(
+                        ui,
+                        Some(Icon::Sparkles),
+                        "Generate & Insert to Timeline",
+                        can_generate,
+                        true,
                     )
-                    .fill(if can_generate {
-                        FluentPalette::ACCENT_PRIMARY
-                    } else {
-                        FluentPalette::SURFACE_LAYER2
-                    })
-                    .min_size(Vec2::new(ui.available_width(), 34.0));
-
-                    if ui.add_enabled(can_generate, cta).clicked() {
+                    .clicked()
+                    {
                         let target_track = snap
                             .sequence
                             .tracks
@@ -1282,9 +1441,10 @@ impl NleWorkspaceUi {
                     }
 
                     if !can_generate {
+                        ui.add_space(4.0);
                         ui.label(
-                            RichText::new("Save any API Key above to enable generation.")
-                                .size(11.0)
+                            RichText::new("Save an API Key above to enable generation.")
+                                .size(LayoutMetrics::CAPTION_SIZE)
                                 .color(FluentPalette::CLIP_AI_PENDING_ACCENT),
                         );
                     }
@@ -1293,27 +1453,26 @@ impl NleWorkspaceUi {
     }
 
     fn render_audio_mixer_tab(&self, ui: &mut Ui, snap: &UiSnapshot) {
+        panel_section_header(ui, "Audio Mixer & DSP");
         ui.label(
-            RichText::new("Multi-Track Audio Mixer & DSP")
-                .strong()
-                .size(14.0)
-                .color(FluentPalette::TEXT_PRIMARY),
+            RichText::new("48 kHz Lock-Free C++20 · 3-Band EQ · Comp · Denoise")
+                .size(LayoutMetrics::CAPTION_SIZE)
+                .color(FluentPalette::TEXT_MUTED),
         );
-        ui.label(
-            RichText::new("48kHz Lock-Free C++20 Engine • 3-Band EQ + Comp + Denoise")
-                .size(11.0)
-                .color(FluentPalette::TEXT_SECONDARY),
-        );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
-        // Live Stereo VU Meter card
+        // Borderless Master VU card
         Frame::new()
             .fill(FluentPalette::SURFACE_LAYER2)
             .corner_radius(CornerRadius::same(6))
-            .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-            .inner_margin(egui::Margin::same(8))
+            .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
-                ui.label(RichText::new("Master Stereo VU Meter").strong().size(12.0));
+                ui.label(
+                    RichText::new("Master Stereo VU")
+                        .strong()
+                        .size(LayoutMetrics::BODY_SIZE),
+                );
+                ui.add_space(4.0);
                 render_vu_bar(ui, "L", snap.audio_meters.peak_l, snap.audio_meters.rms_l);
                 render_vu_bar(ui, "R", snap.audio_meters.peak_r, snap.audio_meters.rms_r);
             });
@@ -1327,52 +1486,127 @@ impl NleWorkspaceUi {
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER2)
                     .corner_radius(CornerRadius::same(6))
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(8))
+                    .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(&track.name)
                                     .strong()
-                                    .size(12.5)
+                                    .size(LayoutMetrics::BODY_SIZE)
                                     .color(FluentPalette::CLIP_AUDIO_ACCENT),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.selectable_label(mixer.solo, "Solo").clicked() {
+                                if ghost_icon_text_button(
+                                    ui,
+                                    Icon::Solo,
+                                    "Solo",
+                                    mixer.solo,
+                                    "Solo Audio Track",
+                                )
+                                .clicked()
+                                {
                                     mixer.solo = !mixer.solo;
                                     changed = true;
                                 }
-                                if ui.selectable_label(track.muted, "Mute").clicked() {
+                                if ghost_icon_text_button(
+                                    ui,
+                                    if track.muted { Icon::Mute } else { Icon::Volume },
+                                    "Mute",
+                                    track.muted,
+                                    "Mute Audio Track",
+                                )
+                                .clicked()
+                                {
                                     self.emit(UiCommand::ToggleTrackMute(track.id));
                                 }
                             });
                         });
 
-                        changed |= ui
-                            .add(egui::Slider::new(&mut mixer.gain_db, -48.0..=12.0).text("Gain dB"))
-                            .changed();
-                        changed |= ui
-                            .add(egui::Slider::new(&mut mixer.pan, -1.0..=1.0).text("Pan L/R"))
-                            .changed();
+                        let tid = track.id.to_string();
+                        changed |= inspector_slider(
+                            ui,
+                            &format!("gain_{tid}"),
+                            "Gain",
+                            &mut mixer.gain_db,
+                            -48.0..=12.0,
+                            0.0,
+                            " dB",
+                            1,
+                        );
+                        changed |= inspector_slider(
+                            ui,
+                            &format!("pan_{tid}"),
+                            "Pan",
+                            &mut mixer.pan,
+                            -1.0..=1.0,
+                            0.0,
+                            "",
+                            2,
+                        );
 
-                        ui.label(RichText::new("3-Band Parametric EQ").size(10.5).color(FluentPalette::TEXT_MUTED));
-                        changed |= ui
-                            .add(egui::Slider::new(&mut mixer.eq_low_db, -12.0..=12.0).text("Low 120Hz"))
-                            .changed();
-                        changed |= ui
-                            .add(egui::Slider::new(&mut mixer.eq_mid_db, -12.0..=12.0).text("Mid 1kHz"))
-                            .changed();
-                        changed |= ui
-                            .add(egui::Slider::new(&mut mixer.eq_high_db, -12.0..=12.0).text("High 8kHz"))
-                            .changed();
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("3-Band Parametric EQ")
+                                .size(LayoutMetrics::CAPTION_SIZE)
+                                .color(FluentPalette::TEXT_MUTED),
+                        );
+                        changed |= inspector_slider(
+                            ui,
+                            &format!("eql_{tid}"),
+                            "Low 120Hz",
+                            &mut mixer.eq_low_db,
+                            -12.0..=12.0,
+                            0.0,
+                            " dB",
+                            1,
+                        );
+                        changed |= inspector_slider(
+                            ui,
+                            &format!("eqm_{tid}"),
+                            "Mid 1kHz",
+                            &mut mixer.eq_mid_db,
+                            -12.0..=12.0,
+                            0.0,
+                            " dB",
+                            1,
+                        );
+                        changed |= inspector_slider(
+                            ui,
+                            &format!("eqh_{tid}"),
+                            "High 8kHz",
+                            &mut mixer.eq_high_db,
+                            -12.0..=12.0,
+                            0.0,
+                            " dB",
+                            1,
+                        );
 
-                        ui.label(RichText::new("Dynamics & Denoiser").size(10.5).color(FluentPalette::TEXT_MUTED));
-                        changed |= ui
-                            .add(egui::Slider::new(&mut mixer.comp_ratio, 1.0..=12.0).text("Comp Ratio"))
-                            .changed();
-                        changed |= ui
-                            .add(egui::Slider::new(&mut mixer.denoise_strength, 0.0..=1.0).text("Denoise"))
-                            .changed();
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Dynamics & Denoise")
+                                .size(LayoutMetrics::CAPTION_SIZE)
+                                .color(FluentPalette::TEXT_MUTED),
+                        );
+                        changed |= inspector_slider(
+                            ui,
+                            &format!("cmp_{tid}"),
+                            "Comp Ratio",
+                            &mut mixer.comp_ratio,
+                            1.0..=12.0,
+                            2.0,
+                            ":1",
+                            1,
+                        );
+                        changed |= inspector_slider(
+                            ui,
+                            &format!("dn_{tid}"),
+                            "Denoise",
+                            &mut mixer.denoise_strength,
+                            0.0..=1.0,
+                            0.0,
+                            "",
+                            2,
+                        );
                     });
 
                 if changed && mixer != track.mixer {
@@ -1381,142 +1615,136 @@ impl NleWorkspaceUi {
                         mixer,
                     });
                 }
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
         });
     }
 
     fn render_subtitles_tab(&self, ui: &mut Ui, snap: &UiSnapshot) {
-        ui.label(
-            RichText::new("Vector Captions & Offline Speech")
-                .strong()
-                .size(14.0)
-                .color(FluentPalette::TEXT_PRIMARY),
-        );
+        panel_section_header(ui, "Vector Captions");
         let engine_label = if snap.whisper_enabled {
             "whisper.cpp Native ASR Active"
         } else {
-            "Offline VAD Segmenter (whisper.cpp hook ready)"
+            "Offline VAD Segmenter (whisper.cpp ready)"
         };
         ui.label(
             RichText::new(engine_label)
-                .size(11.0)
-                .color(FluentPalette::TEXT_SECONDARY),
+                .size(LayoutMetrics::CAPTION_SIZE)
+                .color(FluentPalette::TEXT_MUTED),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         let mut enabled = snap.sequence.subtitles.enabled;
         if ui.checkbox(&mut enabled, "Show Captions on Monitor").changed() {
             self.emit(UiCommand::ToggleSubtitlesEnabled);
         }
 
-        ui.add_space(4.0);
-        let transcribe_btn = egui::Button::new(
-            RichText::new("Auto Transcribe (Offline Whisper/VAD)")
-                .strong()
-                .color(Color32::WHITE),
+        ui.add_space(6.0);
+        if primary_cta_button(
+            ui,
+            Some(Icon::Audio),
+            "Auto Transcribe (Offline Whisper/VAD)",
+            true,
+            true,
         )
-        .fill(FluentPalette::ACCENT_PRIMARY)
-        .min_size(Vec2::new(ui.available_width(), 30.0));
-        if ui.add(transcribe_btn).clicked() {
+        .clicked()
+        {
             self.emit(UiCommand::AutoTranscribeSubtitles);
         }
 
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui.button("Export .SRT").clicked() {
+            if secondary_button(ui, Some(Icon::Export), "Export .SRT", true).clicked() {
                 self.emit(UiCommand::ExportSubtitlesSrt);
             }
-            if ui.button("Export .ASS").clicked() {
+            if secondary_button(ui, Some(Icon::Export), "Export .ASS", true).clicked() {
                 self.emit(UiCommand::ExportSubtitlesAss);
             }
         });
 
-        ui.separator();
+        hairline_divider(ui);
         ui.label(
             RichText::new(format!("Subtitle Cues ({})", snap.sequence.subtitles.cues.len()))
-                .size(11.5)
+                .monospace()
+                .size(LayoutMetrics::CAPTION_SIZE)
                 .color(FluentPalette::TEXT_SECONDARY),
         );
+        ui.add_space(4.0);
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             for cue in &snap.sequence.subtitles.cues {
                 let is_active = cue.contains(snap.sequence.playhead);
-                let border = if is_active {
-                    FluentPalette::ACCENT_LIGHT
-                } else {
-                    FluentPalette::STROKE_SUBTLE
-                };
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER2)
-                    .corner_radius(CornerRadius::same(5))
-                    .stroke(Stroke::new(1.0_f32, border))
-                    .inner_margin(egui::Margin::same(6))
+                    .corner_radius(CornerRadius::same(6))
+                    .stroke(if is_active {
+                        Stroke::new(1.0_f32, FluentPalette::ACCENT_PRIMARY)
+                    } else {
+                        Stroke::NONE
+                    })
+                    .inner_margin(egui::Margin::same(8))
                     .show(ui, |ui| {
                         let ts = format!(
                             "{} -> {}",
                             format_timecode(cue.start_ticks, snap.sequence.fps),
                             format_timecode(cue.end_ticks, snap.sequence.fps)
                         );
-                        if ui.small_button(ts).clicked() {
+                        if ui.small_button(RichText::new(ts).monospace()).clicked() {
                             self.emit(UiCommand::Seek(cue.start_ticks));
                         }
-                        ui.label(RichText::new(&cue.text).size(11.5));
+                        ui.label(RichText::new(&cue.text).size(LayoutMetrics::BODY_SIZE));
                     });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
             }
         });
     }
 
     fn render_ecosystem_tab(&self, ui: &mut Ui, snap: &UiSnapshot) {
-        ui.label(
-            RichText::new("Phase 4 Ecosystem & Models")
-                .strong()
-                .size(14.0)
-                .color(FluentPalette::TEXT_PRIMARY),
-        );
+        panel_section_header(ui, "Ecosystem & Plugins");
         let onnx_status = if snap.onnx_enabled {
             "ONNX Runtime Native Active"
         } else {
-            "Chroma Smart Matte Active (ONNX hook ready)"
+            "Chroma Smart Matte Active (ONNX ready)"
         };
         ui.label(
             RichText::new(onnx_status)
-                .size(11.0)
-                .color(FluentPalette::TEXT_SECONDARY),
+                .size(LayoutMetrics::CAPTION_SIZE)
+                .color(FluentPalette::TEXT_MUTED),
         );
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
         egui::ScrollArea::vertical().show(ui, |ui| {
-            // 1. On-Demand Local AI Model Downloads
+            // 1. On-Demand Local AI Models (borderless card)
             Frame::new()
                 .fill(FluentPalette::SURFACE_LAYER2)
                 .corner_radius(CornerRadius::same(6))
-                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                .inner_margin(egui::Margin::same(8))
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("On-Demand Local AI Models").strong().size(12.0));
                     ui.label(
-                        RichText::new("Cached in user AppData • Keeps app bundle < 400 MB")
-                            .size(10.5)
+                        RichText::new("On-Demand Local AI Models")
+                            .strong()
+                            .size(LayoutMetrics::BODY_SIZE),
+                    );
+                    ui.label(
+                        RichText::new("Cached in user AppData · keeps bundle < 400 MB")
+                            .size(LayoutMetrics::CAPTION_SIZE)
                             .color(FluentPalette::TEXT_MUTED),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     for m in &snap.models {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{} (~{} MB)", m.name, m.approx_size_mb))
-                                    .size(11.0),
-                            );
-                        });
+                        ui.label(
+                            RichText::new(format!("{} (~{} MB)", m.name, m.approx_size_mb))
+                                .size(LayoutMetrics::CAPTION_SIZE),
+                        );
                         ui.horizontal(|ui| {
                             if m.installed {
                                 ui.label(
                                     RichText::new("Installed")
-                                        .size(10.5)
+                                        .size(LayoutMetrics::CAPTION_SIZE)
                                         .color(FluentPalette::CLIP_AUDIO_ACCENT),
                                 );
-                                if ui.small_button("Remove").clicked() {
+                                if secondary_button(ui, Some(Icon::Trash), "Remove", true).clicked()
+                                {
                                     self.emit(UiCommand::DeleteAiModel {
                                         model_id: m.id.clone(),
                                     });
@@ -1524,33 +1752,39 @@ impl NleWorkspaceUi {
                             } else if let Some(pct) = m.download_progress {
                                 ui.label(
                                     RichText::new(format!("Downloading {:.0}%...", pct * 100.0))
-                                        .size(10.5)
+                                        .monospace()
+                                        .size(LayoutMetrics::CAPTION_SIZE)
                                         .color(FluentPalette::CLIP_AI_PENDING_ACCENT),
                                 );
-                            } else if ui.small_button("Download Model").clicked() {
+                            } else if secondary_button(ui, Some(Icon::Import), "Download Model", true)
+                                .clicked()
+                            {
                                 self.emit(UiCommand::DownloadAiModel {
                                     model_id: m.id.clone(),
                                     use_mock: true,
                                 });
                             }
                         });
-                        ui.add_space(3.0);
+                        ui.add_space(4.0);
                     }
                 });
 
             ui.add_space(8.0);
 
-            // 2. VST3 Audio Plugin Host
+            // 2. VST3 Audio Plugin Host (borderless card)
             Frame::new()
                 .fill(FluentPalette::SURFACE_LAYER2)
                 .corner_radius(CornerRadius::same(6))
-                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                .inner_margin(egui::Margin::same(8))
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("VST3 Audio Plugin Host").strong().size(12.0));
+                        ui.label(
+                            RichText::new("VST3 Plugin Host")
+                                .strong()
+                                .size(LayoutMetrics::BODY_SIZE),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Scan VST3").clicked() {
+                            if secondary_button(ui, None, "Scan VST3", true).clicked() {
                                 self.emit(UiCommand::ScanVst3Plugins);
                             }
                         });
@@ -1563,7 +1797,7 @@ impl NleWorkspaceUi {
                         .map(|t| t.id);
                     for vst in &snap.vst3_plugins {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&vst.name).size(11.0));
+                            ui.label(RichText::new(&vst.name).size(LayoutMetrics::CAPTION_SIZE));
                             if let Some(tid) = a1_id {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui.small_button("+ A1").clicked() {
@@ -1581,14 +1815,17 @@ impl NleWorkspaceUi {
 
             ui.add_space(8.0);
 
-            // 3. Sandboxed Third-Party Script Effects
+            // 3. Sandboxed Script Effects (borderless card)
             Frame::new()
                 .fill(FluentPalette::SURFACE_LAYER2)
                 .corner_radius(CornerRadius::same(6))
-                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                .inner_margin(egui::Margin::same(8))
+                .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("Sandboxed Script Effects").strong().size(12.0));
+                    ui.label(
+                        RichText::new("Sandboxed Script Effects")
+                            .strong()
+                            .size(LayoutMetrics::BODY_SIZE),
+                    );
                     let none_sel = snap.active_script_effect.is_none();
                     if ui.selectable_label(none_sel, "None (Bypass)").clicked() {
                         self.emit(UiCommand::SetActiveScriptEffect {
@@ -1607,7 +1844,7 @@ impl NleWorkspaceUi {
                     }
                     if snap.active_script_effect.is_some() {
                         let mut mix = snap.script_effect_mix;
-                        if ui.add(egui::Slider::new(&mut mix, 0.0..=1.0).text("Mix")).changed() {
+                        if inspector_slider(ui, "script_fx_mix", "Mix", &mut mix, 0.0..=1.0, 0.75, "", 2) {
                             self.emit(UiCommand::SetActiveScriptEffect {
                                 effect_id: snap.active_script_effect.clone(),
                                 mix,
@@ -1623,37 +1860,32 @@ impl NleWorkspaceUi {
             .frame(
                 Frame::new()
                     .fill(FluentPalette::CANVAS_BG)
-                    .inner_margin(egui::Margin::same(12)),
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Program Monitor")
-                            .strong()
-                            .size(13.5)
-                            .color(FluentPalette::TEXT_PRIMARY),
-                    );
+                    panel_section_header(ui, "Program Monitor");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let tc = format_timecode(snap.sequence.playhead, snap.sequence.fps);
                         ui.label(
                             RichText::new(tc)
-                                .font(FontId::monospace(15.0))
+                                .font(FontId::monospace(LayoutMetrics::TIMECODE_SIZE))
                                 .color(FluentPalette::ACCENT_LIGHT),
                         );
                     });
                 });
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
-                // Video Canvas Frame
-                let transport_h = 44.0;
+                // Video Canvas Well (#0B0B0D inside #111113 canvas with single 1px border)
+                let transport_h = LayoutMetrics::TOOLBAR_HEIGHT + 6.0;
                 let avail = ui.available_size();
                 let canvas_h = (avail.y - transport_h).max(160.0);
                 let canvas_rect =
                     ui.allocate_space(Vec2::new(avail.x.max(240.0), canvas_h)).1;
 
                 let painter = ui.painter_at(canvas_rect);
-                painter.rect_filled(canvas_rect, CornerRadius::same(6), Color32::from_rgb(14, 14, 16));
+                painter.rect_filled(canvas_rect, CornerRadius::same(6), Color32::from_rgb(10, 10, 12));
                 painter.rect_stroke(
                     canvas_rect,
                     CornerRadius::same(6),
@@ -1749,35 +1981,68 @@ impl NleWorkspaceUi {
                     );
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
-                // Transport Bar
+                // Centered Vector Ghost Transport Bar (zero ASCII "|<<" / ">>|" buttons)
+                let frame_step = snap.sequence.fps.frame_duration_ticks();
                 ui.horizontal(|ui| {
-                    if ui.button("|<<").clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ghost_icon_button(ui, Icon::JumpStart, false, true, "Jump to Start").clicked()
+                    {
                         self.emit(UiCommand::Seek(0));
                     }
-                    let play_label = if snap.is_playing { "Pause (Space)" } else { "Play (Space)" };
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new(play_label).strong().color(Color32::WHITE))
-                                .fill(FluentPalette::ACCENT_PRIMARY),
-                        )
-                        .clicked()
+                    if ghost_icon_button(
+                        ui,
+                        Icon::StepBack,
+                        false,
+                        true,
+                        "Step Back 1 Frame (Left Arrow)",
+                    )
+                    .clicked()
+                    {
+                        self.emit(UiCommand::Seek((snap.sequence.playhead - frame_step).max(0)));
+                    }
+                    if ghost_icon_button(
+                        ui,
+                        if snap.is_playing { Icon::Pause } else { Icon::Play },
+                        snap.is_playing,
+                        true,
+                        if snap.is_playing {
+                            "Pause (Space)"
+                        } else {
+                            "Play (Space)"
+                        },
+                    )
+                    .clicked()
                     {
                         self.emit(UiCommand::TogglePlayback);
                     }
-                    if ui.button(">>|").clicked() {
+                    if ghost_icon_button(
+                        ui,
+                        Icon::StepForward,
+                        false,
+                        true,
+                        "Step Forward 1 Frame (Right Arrow)",
+                    )
+                    .clicked()
+                    {
+                        self.emit(UiCommand::Seek(snap.sequence.playhead + frame_step));
+                    }
+                    if ghost_icon_button(ui, Icon::JumpEnd, false, true, "Jump to End").clicked() {
                         self.emit(UiCommand::Seek(snap.sequence.duration_ticks()));
                     }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!(
-                            "Duration: {}",
-                            format_timecode(snap.sequence.duration_ticks(), snap.sequence.fps)
-                        ))
-                        .size(11.5)
-                        .color(FluentPalette::TEXT_SECONDARY),
-                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "DUR {}",
+                                format_timecode(snap.sequence.duration_ticks(), snap.sequence.fps)
+                            ))
+                            .monospace()
+                            .size(LayoutMetrics::CAPTION_SIZE)
+                            .color(FluentPalette::TEXT_SECONDARY),
+                        );
+                    });
                 });
             });
     }
@@ -1785,40 +2050,34 @@ impl NleWorkspaceUi {
     fn render_bottom_timeline(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
         egui::TopBottomPanel::bottom("nle_timeline_panel")
             .resizable(true)
-            .default_height(270.0)
+            .default_height(268.0)
             .min_height(190.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
-                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                    .inner_margin(egui::Margin::same(8)),
+                    .inner_margin(egui::Margin::same(10)),
             )
+            .show_separator_line(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Timeline — {}", snap.sequence.name))
-                            .strong()
-                            .size(13.0),
-                    );
+                    panel_section_header(ui, &format!("Timeline — {}", snap.sequence.name));
                     ui.separator();
                     ui.label(
-                        RichText::new(format!(
-                            "Tool: {}",
-                            match self.tool {
-                                TimelineTool::Select => "Select (drag clip to move, right-click for actions)",
-                                TimelineTool::Razor => "Razor (click clip to split)",
-                                TimelineTool::RippleTrim => "Ripple Trim (drag clip edge or nudge)",
-                                TimelineTool::RollEdit => "Roll Edit (drag adjacent boundary or nudge)",
-                                TimelineTool::Slip => "Slip (drag clip or nudge source offset)",
-                                TimelineTool::Slide => "Slide (drag clip or nudge between neighbors)",
-                            }
-                        ))
-                        .size(11.5)
-                        .color(FluentPalette::TEXT_SECONDARY),
+                        RichText::new(match self.tool {
+                            TimelineTool::Select => "Select · Drag clip to move, right-click for actions",
+                            TimelineTool::Razor => "Razor · Click clip to split",
+                            TimelineTool::RippleTrim => "Ripple Trim · Drag edge or nudge",
+                            TimelineTool::RollEdit => "Roll Edit · Drag cut boundary or nudge",
+                            TimelineTool::Slip => "Slip · Drag clip or nudge source offset",
+                            TimelineTool::Slide => "Slide · Drag clip between neighbors",
+                        })
+                        .size(LayoutMetrics::CAPTION_SIZE)
+                        .color(FluentPalette::TEXT_MUTED),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add(
                             egui::Slider::new(&mut self.pixels_per_second, 24.0..=200.0)
+                                .show_value(false)
                                 .text("Zoom"),
                         );
                     });
@@ -1905,7 +2164,14 @@ impl NleWorkspaceUi {
                     }
 
                     let painter = ui.painter().clone();
-                    painter.rect_filled(ruler_rect, CornerRadius::ZERO, FluentPalette::SURFACE_LAYER2);
+                    painter.rect_filled(ruler_rect, CornerRadius::ZERO, FluentPalette::WELL_BG);
+                    painter.line_segment(
+                        [
+                            Pos2::new(ruler_rect.left(), ruler_rect.bottom()),
+                            Pos2::new(ruler_rect.right(), ruler_rect.bottom()),
+                        ],
+                        Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE),
+                    );
                     let max_sec = total_secs.ceil() as i32;
                     for s in 0..=max_sec {
                         let x = timeline_left + (s as f32) * self.pixels_per_second;
@@ -1939,45 +2205,52 @@ impl NleWorkspaceUi {
                             lane_rect,
                             CornerRadius::same(4),
                             if t_idx % 2 == 0 {
-                                Color32::from_rgb(24, 24, 26)
+                                Color32::from_rgb(20, 20, 23)
                             } else {
-                                Color32::from_rgb(29, 29, 32)
+                                Color32::from_rgb(24, 24, 28)
                             },
                         );
 
-                        // Track header title & Mute/Lock controls
+                        // Track header title & Vector Mute/Lock ghost icon controls
                         let mut header_ui = ui.new_child(
                             egui::UiBuilder::new()
                                 .max_rect(header_rect.shrink(4.0))
                                 .layout(Layout::left_to_right(Align::Center)),
                         );
-                        header_ui.vertical(|ui| {
+                        header_ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(&track.name)
                                     .strong()
-                                    .size(11.5)
+                                    .size(LayoutMetrics::PANEL_TITLE_SIZE)
                                     .color(match track.kind {
                                         TrackKind::Video => FluentPalette::ACCENT_LIGHT,
                                         TrackKind::Audio => FluentPalette::CLIP_AUDIO_ACCENT,
                                         TrackKind::Midi => FluentPalette::CLIP_MIDI_ACCENT,
                                     }),
                             );
-                            ui.horizontal(|ui| {
-                                let m_col = if track.muted {
-                                    FluentPalette::CLIP_AI_FAILED_ACCENT
-                                } else {
-                                    FluentPalette::TEXT_MUTED
-                                };
-                                if ui.small_button(RichText::new("M").color(m_col)).clicked() {
-                                    self.emit(UiCommand::ToggleTrackMute(track.id));
-                                }
-                                let l_col = if track.locked {
-                                    FluentPalette::CLIP_AI_PENDING_ACCENT
-                                } else {
-                                    FluentPalette::TEXT_MUTED
-                                };
-                                if ui.small_button(RichText::new("L").color(l_col)).clicked() {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if ghost_icon_button(
+                                    ui,
+                                    if track.locked { Icon::Lock } else { Icon::Unlock },
+                                    track.locked,
+                                    true,
+                                    "Lock / Unlock Track",
+                                )
+                                .clicked()
+                                {
                                     self.emit(UiCommand::ToggleTrackLock(track.id));
+                                }
+                                if ghost_icon_button(
+                                    ui,
+                                    if track.muted { Icon::Mute } else { Icon::Volume },
+                                    track.muted,
+                                    true,
+                                    "Mute / Unmute Track",
+                                )
+                                .clicked()
+                                {
+                                    self.emit(UiCommand::ToggleTrackMute(track.id));
                                 }
                             });
                         });
