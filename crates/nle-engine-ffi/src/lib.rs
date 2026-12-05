@@ -1752,6 +1752,68 @@ impl RasterDocument {
     }
 }
 
+/// Applies primary Lift/Gamma/Gain, BT.709 saturation, temperature, and opacity in-place via C++20.
+pub fn apply_color_grade_rgba8(
+    grade: &nle_core::ColorGradeParams,
+    opacity: f32,
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+) -> Result<(), EngineError> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or(EngineError::InvalidArg)?;
+    if rgba.len() < expected || expected == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let raw = sys::NleColorGradeParams {
+        lift: grade.lift,
+        gamma: grade.gamma,
+        gain: grade.gain,
+        saturation: grade.saturation,
+        temperature: grade.temperature,
+        opacity,
+    };
+    check_status(unsafe {
+        sys::nle_apply_color_grade_rgba8(&raw, rgba.as_mut_ptr(), width, height)
+    })
+}
+
+/// Composites a source RGBA8 layer scaled over a destination RGBA8 frame via C++20.
+pub fn composite_overlay_rgba8(
+    dst_rgba: &mut [u8],
+    dst_width: u32,
+    dst_height: u32,
+    src_rgba: &[u8],
+    src_width: u32,
+    src_height: u32,
+    opacity: f32,
+) -> Result<(), EngineError> {
+    let dst_need = (dst_width as usize)
+        .checked_mul(dst_height as usize)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or(EngineError::InvalidArg)?;
+    let src_need = (src_width as usize)
+        .checked_mul(src_height as usize)
+        .and_then(|p| p.checked_mul(4))
+        .ok_or(EngineError::InvalidArg)?;
+    if dst_rgba.len() < dst_need || src_rgba.len() < src_need || dst_need == 0 || src_need == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    check_status(unsafe {
+        sys::nle_composite_overlay_rgba8(
+            dst_rgba.as_mut_ptr(),
+            dst_width,
+            dst_height,
+            src_rgba.as_ptr(),
+            src_width,
+            src_height,
+            opacity,
+        )
+    })
+}
+
 impl Drop for Vst3Plugin {
     fn drop(&mut self) {
         unsafe { sys::nle_vst3_unload_plugin(self.raw.as_ptr()) }
@@ -2108,5 +2170,18 @@ LUT_3D_SIZE 2
         let imported = RasterDocument::import_psd(&psd_s).expect("import psd");
         assert_eq!((imported.width(), imported.height()), (640, 360));
         let _ = std::fs::remove_file(&psd);
+
+        // C++20 primary color grade & overlay composite FFI verification
+        let mut frame = vec![100u8, 100, 100, 255, 40, 40, 200, 255];
+        let grade = nle_core::ColorGradeParams {
+            gain: [1.3, 1.0, 0.9],
+            temperature: 0.25,
+            ..Default::default()
+        };
+        apply_color_grade_rgba8(&grade, 0.5, &mut frame, 2, 1).expect("grade ffi");
+        assert!(frame[0] > 120 && frame[3] <= 128);
+        let overlay = [240u8, 20, 20, 255];
+        composite_overlay_rgba8(&mut frame, 2, 1, &overlay, 1, 1, 0.85).expect("overlay ffi");
+        assert!(frame[0] > 200);
     }
 }

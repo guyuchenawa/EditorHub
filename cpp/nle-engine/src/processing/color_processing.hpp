@@ -100,4 +100,21 @@ NleStatus track_patch_rgba8(
     float& out_confidence
 ) noexcept;
 
+NleStatus apply_color_grade_rgba8(
+    const NleColorGradeParams& params,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height
+) noexcept;
+
+NleStatus composite_overlay_rgba8(
+    uint8_t* dst_rgba,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    const uint8_t* src_rgba,
+    uint32_t src_width,
+    uint32_t src_height,
+    float opacity
+) noexcept;
+
 } // namespace nle::processing

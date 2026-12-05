@@ -153,3 +153,16 @@
 - [x] **Verification & Repackaged Footprint (`v1.0.1`)**:
   - *Verified*: CTest **1/1 passed**; `cargo check --workspace --tests` (0 warnings); `cargo test --workspace` **52/52 passed** (`nle-core` 12/12, `nle-engine-ffi` 8/8, `nle-plugin` 8/8, `nle-render` 7/7, `nle-ui` 8/8, `nle-app` 9/9); Debug & isolated-PATH Release `--headless-smoke` (`Home->Video->Audio->Picture->Home`, `C++20 v1.0.1`) **PASSED**; `EditorHub-1.0.1-win64-Setup.exe` E2E extraction + smoke test **PASSED**.
   - Unpacked portable footprint: **101.29 MiB** (`< 400 MB`, ~298.7 MiB headroom); `EditorHub-1.0.1-win64-Setup.exe`: **44.08 MiB** (`SHA256: cde75cf922c9f92e664e8ab24e473d61d479c2b1d7f7e89a5a13603294ef3b24`); `EditorHub-1.0.1-win64-portable.zip`: **42.99 MiB** (`SHA256: 8dbb4cd5cc56b26ad8c389abf1c660565633b59117070cd69457f09dcb8364f3`).
+
+## Post-v1.0.1 — Pro Solid Dark UI Polish, C++20 Pixel-Pipeline Sink & Dual-Agent Hub (`gilbarbara/agent-hub-mcp`)
+
+- [x] **Pro Solid Dark UI Visual Polish (`crates/nle-ui` + `crates/nle-app`)**:
+  - Rebuilt `theme.rs` with strict neutral luminance ladder (`#111113` canvas / `#19191C` panels / `#242428` elevated / `#2E2E34` hover / `#2A2A30` 1px hairlines), system font loader (`Segoe UI` + `SimHei` + `Cascadia Mono/Consolas`), strict typography scale, and `4px/8px` grid (`38px` toolbar, `26px` control height).
+  - Created `crates/nle-ui/src/icons.rs` (38 unified 1.5px vector wireframe icons, zero emojis) and `crates/nle-ui/src/widgets.rs` (`ghost_icon_button`, `segmented_control`, `inspector_slider` with double-click reset, restrained single primary CTA per view), removing nested double-border frames across `home.rs`, `workspace.rs`, `studio_views.rs`, and `piano_roll.rs`.
+  - Added `--screen <home|video|audio|picture>` direct-launch flag in `crates/nle-app/src/main.rs`.
+- [x] **C++20 Core Engine Pixel-Pipeline Sink (`cpp/nle-engine/src/processing/color_processing.{hpp,cpp}` + `nle-engine-ffi` + `nle-app`)**:
+  - Sunk primary Lift/Gamma/Gain + BT.709 saturation + temperature + opacity grading (`nle_apply_color_grade_rgba8`) and scaled Picture-over-Video RGBA8 alpha-over compositing (`nle_composite_overlay_rgba8`) into C++20 with pure C11 ABI (`NleColorGradeParams`) and safe Rust FFI wrappers, eliminating the last remaining per-pixel preview loops in `nle-app`.
+  - *Verified*: `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` **PASSED**; CTest **1/1 passed** (`1.46s`); `cargo check --workspace --tests` (0 warnings); `cargo test --workspace` **53/53 passed**; `--headless-smoke` **PASSED**.
+- [x] **Dual-Agent Collaboration via `gilbarbara/agent-hub-mcp@0.4.0`**:
+  - Installed `agent-hub-mcp@0.4.0` globally, configured shared persistent `FileStorage` (`AGENT_HUB_DATA_DIR=C:\Users\Administrator\.agent-hub`) + Streamable HTTP server (`http://127.0.0.1:3737/mcp`, `scripts/start_agent_hub.ps1`) for both Antigravity (`mcp_config.json`) and Cursor (`d:\editorhub-cursor\.cursor\mcp.json`).
+  - Created isolated Cursor worktree `d:\editorhub-cursor` (`feat/cursor-collab`) with NTFS junctions for `.ffmpeg` and `cpp\nle-engine\third_party`, documented protocol in `docs/AGENT_HUB_PROTOCOL.md`, registered `antigravity-lead`, and delegated `EH-COLLAB-001` (`EH-AUDIT-001`, `EH-ECO-001`, `EH-CI-001`) to `cursor-partner`.

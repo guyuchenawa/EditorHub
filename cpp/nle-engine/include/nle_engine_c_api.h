@@ -313,6 +313,16 @@ typedef struct NleRasterLayerInfo {
     uint32_t allocated_tiles;
 } NleRasterLayerInfo;
 
+/** Primary color grade + opacity parameters applied in-place by C++20 engine. */
+typedef struct NleColorGradeParams {
+    float lift[3];
+    float gamma[3];
+    float gain[3];
+    float saturation;
+    float temperature;
+    float opacity;
+} NleColorGradeParams;
+
 /* ==================== Lifecycle & Capabilities ==================== */
 
 void nle_engine_version(uint32_t* major, uint32_t* minor, uint32_t* patch);
@@ -895,6 +905,27 @@ size_t nle_raster_composite_len(const NleRasterDocHandle* handle);
 NleStatus nle_raster_export_png(NleRasterDocHandle* handle, const char* output_png_path_utf8);
 NleStatus nle_raster_export_psd(NleRasterDocHandle* handle, const char* output_psd_path_utf8);
 NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHandle** out_handle);
+
+/* ==================== Primary Color Grade & Scaled RGBA8 Compositor ==================== */
+
+/** Applies Lift/Gamma/Gain, BT.709 saturation, temperature, and opacity in-place on RGBA8. */
+NleStatus nle_apply_color_grade_rgba8(
+    const NleColorGradeParams* params,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height
+);
+
+/** Composites a source RGBA8 layer scaled over a destination RGBA8 frame with global opacity. */
+NleStatus nle_composite_overlay_rgba8(
+    uint8_t* dst_rgba,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    const uint8_t* src_rgba,
+    uint32_t src_width,
+    uint32_t src_height,
+    float opacity
+);
 
 #ifdef __cplusplus
 }

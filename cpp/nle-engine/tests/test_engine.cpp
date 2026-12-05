@@ -786,6 +786,39 @@ void test_phase6_spectral_lufs_and_sparse_raster() {
     std::filesystem::remove(psd_path, ec);
 }
 
+void test_color_grade_and_overlay_composite() {
+    // 1. Primary Lift/Gamma/Gain + Saturation + Temperature + Opacity
+    uint8_t px[4 * 4] = {
+        100, 100, 100, 255,
+        200,  50,  50, 255,
+         40, 180,  40, 255,
+         40,  40, 200, 200,
+    };
+    NleColorGradeParams grade{};
+    grade.lift[0] = 0.05f; grade.lift[1] = 0.0f; grade.lift[2] = -0.05f;
+    grade.gamma[0] = 1.0f; grade.gamma[1] = 1.0f; grade.gamma[2] = 1.0f;
+    grade.gain[0] = 1.2f;  grade.gain[1] = 1.0f; grade.gain[2] = 0.9f;
+    grade.saturation = 1.2f;
+    grade.temperature = 0.3f;
+    grade.opacity = 0.5f;
+    NLE_EXPECT(nle_apply_color_grade_rgba8(&grade, px, 2, 2) == NLE_OK);
+    NLE_EXPECT(px[0] > 120);   // warm red boosted
+    NLE_EXPECT(px[3] <= 128);  // 50% opacity applied
+    NLE_EXPECT(nle_apply_color_grade_rgba8(nullptr, px, 2, 2) == NLE_ERR_INVALID_ARG);
+
+    // 2. Scaled RGBA8 alpha-over composite (2x2 red overlay onto 4x4 dark canvas)
+    std::vector<uint8_t> dst(4 * 4 * 4, 0);
+    for (size_t i = 0; i < 16; ++i) dst[i * 4 + 3] = 255;
+    std::vector<uint8_t> src(2 * 2 * 4, 0);
+    for (size_t i = 0; i < 4; ++i) {
+        src[i * 4 + 0] = 240;
+        src[i * 4 + 3] = 255;
+    }
+    NLE_EXPECT(nle_composite_overlay_rgba8(dst.data(), 4, 4, src.data(), 2, 2, 0.85f) == NLE_OK);
+    NLE_EXPECT(dst[0] >= 200 && dst[1] == 0 && dst[2] == 0);
+    NLE_EXPECT(nle_composite_overlay_rgba8(nullptr, 4, 4, src.data(), 2, 2, 1.0f) == NLE_ERR_INVALID_ARG);
+}
+
 } // namespace
 
 int main() {
@@ -801,6 +834,7 @@ int main() {
     test_phase4_proxy_smart_matting_and_vst3_host();
     test_phase5_eval_png_midi_synth_smf_bounce_and_export();
     test_phase6_spectral_lufs_and_sparse_raster();
+    test_color_grade_and_overlay_composite();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "

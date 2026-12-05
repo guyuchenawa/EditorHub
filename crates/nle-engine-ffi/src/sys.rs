@@ -348,6 +348,17 @@ pub struct NleBrushStroke {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct NleColorGradeParams {
+    pub lift: [f32; 3],
+    pub gamma: [f32; 3],
+    pub gain: [f32; 3],
+    pub saturation: f32,
+    pub temperature: f32,
+    pub opacity: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct NleRasterLayerInfo {
     pub id: u32,
     pub name: [c_char; 128],
@@ -887,5 +898,20 @@ extern "C" {
     pub fn nle_raster_import_psd(
         input_psd_path_utf8: *const c_char,
         out_handle: *mut *mut NleRasterDocHandle,
+    ) -> NleStatus;
+    pub fn nle_apply_color_grade_rgba8(
+        params: *const NleColorGradeParams,
+        rgba: *mut u8,
+        width: u32,
+        height: u32,
+    ) -> NleStatus;
+    pub fn nle_composite_overlay_rgba8(
+        dst_rgba: *mut u8,
+        dst_width: u32,
+        dst_height: u32,
+        src_rgba: *const u8,
+        src_width: u32,
+        src_height: u32,
+        opacity: f32,
     ) -> NleStatus;
 }

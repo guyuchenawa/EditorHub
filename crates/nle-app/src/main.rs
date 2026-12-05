@@ -24,14 +24,15 @@ use nle_core::{
     TICKS_PER_SECOND,
 };
 use nle_engine_ffi::{
-    apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print, compute_peaks,
-    encode_rgba8_to_base64_png, has_onnxruntime, has_pocketfft, has_tinysoundfont, has_whisper,
-    measure_loudness, midi_export_smf_file, midi_import_smf_file, midi_list_input_devices,
-    rasterize_bezier_mask, render_spectrogram_rgba8, smart_matte_rgba8, spectral_attenuate_region,
-    spectral_denoise, track_patch_rgba8, transcribe_pcm_subtitles, vst3_scan_directory,
-    AudioEngine, BrushStroke, DspChainParams, EngineConfig, EngineError, LoudnessMetrics, Lut3D,
-    MediaExportConfig, MidiDeviceInfo, MidiSynthMode, NleEngine, PolySynthParams, RasterBlendMode,
-    RasterDocument, SpectralRegion, Vst3Plugin, Vst3PluginDescriptor,
+    apply_color_grade_rgba8, apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print,
+    composite_overlay_rgba8, compute_peaks, encode_rgba8_to_base64_png, has_onnxruntime,
+    has_pocketfft, has_tinysoundfont, has_whisper, measure_loudness, midi_export_smf_file,
+    midi_import_smf_file, midi_list_input_devices, rasterize_bezier_mask,
+    render_spectrogram_rgba8, smart_matte_rgba8, spectral_attenuate_region, spectral_denoise,
+    track_patch_rgba8, transcribe_pcm_subtitles, vst3_scan_directory, AudioEngine, BrushStroke,
+    DspChainParams, EngineConfig, EngineError, LoudnessMetrics, Lut3D, MediaExportConfig,
+    MidiDeviceInfo, MidiSynthMode, NleEngine, PolySynthParams, RasterBlendMode, RasterDocument,
+    SpectralRegion, Vst3Plugin, Vst3PluginDescriptor,
 };
 use nle_plugin::{
     load_manifests_from_dir, load_script_effects_from_dir, AiJobEvent, AiJobRequest, AiJobRunner,
@@ -2174,7 +2175,13 @@ impl AppController {
                         format: TextureFormat::Rgba8Unorm,
                     });
                     let mut rgba = frame.as_rgba_slice().to_vec();
-                    apply_evaluated_transform_rgba8(&mut rgba, &eval_xform);
+                    let _ = apply_color_grade_rgba8(
+                        &eval_xform.color_grade,
+                        eval_xform.opacity,
+                        &mut rgba,
+                        frame.width(),
+                        frame.height(),
+                    );
 
                     // Phase 3: C++20 HSL Secondary grading
                     if eval_xform.hsl_secondary.enabled {
@@ -2250,32 +2257,21 @@ impl AppController {
                             effective_lut,
                         );
                     }
-                    // Phase 6.2: Zero-copy live composite of PS sparse tile Photo canvas onto Video preview
+                    // Phase 6.2: C++20 zero-copy live composite of PS sparse tile canvas onto Video preview
                     if self.photo_overlay_on_video {
                         let photo_w = self.raster_doc.width();
                         let photo_h = self.raster_doc.height();
                         let photo_rgba = self.raster_doc.composite_rgba_slice();
                         if !photo_rgba.is_empty() && photo_w > 0 && photo_h > 0 {
-                            let vw = frame.width();
-                            let vh = frame.height();
-                            for y in 0..vh {
-                                let py = ((y as u64 * photo_h as u64) / vh as u64) as u32;
-                                for x in 0..vw {
-                                    let px = ((x as u64 * photo_w as u64) / vw as u64) as u32;
-                                    let sidx = ((py * photo_w + px) * 4) as usize;
-                                    let didx = ((y * vw + x) * 4) as usize;
-                                    let sa = photo_rgba[sidx + 3] as f32 / 255.0;
-                                    if sa > 0.01 {
-                                        let sr = photo_rgba[sidx] as f32;
-                                        let sg = photo_rgba[sidx + 1] as f32;
-                                        let sb = photo_rgba[sidx + 2] as f32;
-                                        let blend_a = sa * 0.85;
-                                        rgba[didx] = (sr * blend_a + rgba[didx] as f32 * (1.0 - blend_a)) as u8;
-                                        rgba[didx + 1] = (sg * blend_a + rgba[didx + 1] as f32 * (1.0 - blend_a)) as u8;
-                                        rgba[didx + 2] = (sb * blend_a + rgba[didx + 2] as f32 * (1.0 - blend_a)) as u8;
-                                    }
-                                }
-                            }
+                            let _ = composite_overlay_rgba8(
+                                &mut rgba,
+                                frame.width(),
+                                frame.height(),
+                                photo_rgba,
+                                photo_w,
+                                photo_h,
+                                0.85,
+                            );
                         }
                     }
                     self.texture_pool.release(tex_id);
@@ -2578,42 +2574,6 @@ fn synthesize_spectral_demo_pcm(sample_rate: u32, seconds: usize) -> Vec<f32> {
         pcm[i * 2 + 1] = voice + hum;
     }
     pcm
-}
-
-fn apply_evaluated_transform_rgba8(rgba: &mut [u8], xform: &EvaluatedTransform) {
-    let grade = &xform.color_grade;
-    let has_grade = *grade != ColorGradeParams::default();
-    let has_opacity = (xform.opacity - 1.0).abs() > 1e-4;
-    if !has_grade && !has_opacity {
-        return;
-    }
-
-    for px in rgba.chunks_exact_mut(4) {
-        if has_grade {
-            let mut r = px[0] as f32 / 255.0;
-            let mut g = px[1] as f32 / 255.0;
-            let mut b = px[2] as f32 / 255.0;
-
-            r = (r + grade.lift[0]).clamp(0.0, 1.0).powf(1.0 / grade.gamma[0].max(0.1)) * grade.gain[0];
-            g = (g + grade.lift[1]).clamp(0.0, 1.0).powf(1.0 / grade.gamma[1].max(0.1)) * grade.gain[1];
-            b = (b + grade.lift[2]).clamp(0.0, 1.0).powf(1.0 / grade.gamma[2].max(0.1)) * grade.gain[2];
-
-            let luma = r * 0.2126 + g * 0.7152 + b * 0.0722;
-            r = luma + (r - luma) * grade.saturation;
-            g = luma + (g - luma) * grade.saturation;
-            b = luma + (b - luma) * grade.saturation;
-
-            r += grade.temperature * 0.1;
-            b -= grade.temperature * 0.1;
-
-            px[0] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-            px[1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-            px[2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-        if has_opacity {
-            px[3] = ((px[3] as f32) * xform.opacity.clamp(0.0, 1.0)).round() as u8;
-        }
-    }
 }
 
 impl eframe::App for AppController {

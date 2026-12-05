@@ -569,4 +569,104 @@ NleStatus track_patch_rgba8(
     return NLE_OK;
 }
 
+NleStatus apply_color_grade_rgba8(
+    const NleColorGradeParams& params,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height
+) noexcept {
+    if (!rgba || width == 0 || height == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+
+    const float opacity = std::clamp(params.opacity, 0.0f, 1.0f);
+    const bool has_grade =
+        std::fabs(params.lift[0]) > 1e-5f || std::fabs(params.lift[1]) > 1e-5f ||
+        std::fabs(params.lift[2]) > 1e-5f || std::fabs(params.gamma[0] - 1.0f) > 1e-5f ||
+        std::fabs(params.gamma[1] - 1.0f) > 1e-5f || std::fabs(params.gamma[2] - 1.0f) > 1e-5f ||
+        std::fabs(params.gain[0] - 1.0f) > 1e-5f || std::fabs(params.gain[1] - 1.0f) > 1e-5f ||
+        std::fabs(params.gain[2] - 1.0f) > 1e-5f || std::fabs(params.saturation - 1.0f) > 1e-5f ||
+        std::fabs(params.temperature) > 1e-5f;
+    const bool has_opacity = std::fabs(opacity - 1.0f) > 1e-4f;
+    if (!has_grade && !has_opacity) {
+        return NLE_OK;
+    }
+
+    const float inv_g0 = 1.0f / std::max(params.gamma[0], 0.1f);
+    const float inv_g1 = 1.0f / std::max(params.gamma[1], 0.1f);
+    const float inv_g2 = 1.0f / std::max(params.gamma[2], 0.1f);
+    const float temp_shift = params.temperature * 0.1f;
+
+    const size_t pixel_count = static_cast<size_t>(width) * static_cast<size_t>(height);
+    for (size_t i = 0; i < pixel_count; ++i) {
+        uint8_t* px = rgba + i * 4;
+        if (has_grade) {
+            float r = static_cast<float>(px[0]) / 255.0f;
+            float g = static_cast<float>(px[1]) / 255.0f;
+            float b = static_cast<float>(px[2]) / 255.0f;
+
+            r = std::pow(std::clamp(r + params.lift[0], 0.0f, 1.0f), inv_g0) * params.gain[0];
+            g = std::pow(std::clamp(g + params.lift[1], 0.0f, 1.0f), inv_g1) * params.gain[1];
+            b = std::pow(std::clamp(b + params.lift[2], 0.0f, 1.0f), inv_g2) * params.gain[2];
+
+            const float luma = r * 0.2126f + g * 0.7152f + b * 0.0722f;
+            r = luma + (r - luma) * params.saturation + temp_shift;
+            g = luma + (g - luma) * params.saturation;
+            b = luma + (b - luma) * params.saturation - temp_shift;
+
+            px[0] = static_cast<uint8_t>(std::lround(std::clamp(r, 0.0f, 1.0f) * 255.0f));
+            px[1] = static_cast<uint8_t>(std::lround(std::clamp(g, 0.0f, 1.0f) * 255.0f));
+            px[2] = static_cast<uint8_t>(std::lround(std::clamp(b, 0.0f, 1.0f) * 255.0f));
+        }
+        if (has_opacity) {
+            px[3] = static_cast<uint8_t>(std::lround(static_cast<float>(px[3]) * opacity));
+        }
+    }
+    return NLE_OK;
+}
+
+NleStatus composite_overlay_rgba8(
+    uint8_t* dst_rgba,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    const uint8_t* src_rgba,
+    uint32_t src_width,
+    uint32_t src_height,
+    float opacity
+) noexcept {
+    if (!dst_rgba || !src_rgba || dst_width == 0 || dst_height == 0 ||
+        src_width == 0 || src_height == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    const float alpha_scale = std::clamp(opacity, 0.0f, 1.0f);
+    if (alpha_scale <= 1e-5f) {
+        return NLE_OK;
+    }
+
+    for (uint32_t y = 0; y < dst_height; ++y) {
+        const uint32_t sy = static_cast<uint32_t>(
+            (static_cast<uint64_t>(y) * static_cast<uint64_t>(src_height)) /
+            static_cast<uint64_t>(dst_height));
+        const uint8_t* src_row = src_rgba + static_cast<size_t>(sy) * src_width * 4;
+        uint8_t* dst_row = dst_rgba + static_cast<size_t>(y) * dst_width * 4;
+
+        for (uint32_t x = 0; x < dst_width; ++x) {
+            const uint32_t sx = static_cast<uint32_t>(
+                (static_cast<uint64_t>(x) * static_cast<uint64_t>(src_width)) /
+                static_cast<uint64_t>(dst_width));
+            const uint8_t* s = src_row + static_cast<size_t>(sx) * 4;
+            const float sa = static_cast<float>(s[3]) / 255.0f;
+            if (sa > 0.01f) {
+                uint8_t* d = dst_row + static_cast<size_t>(x) * 4;
+                const float blend_a = sa * alpha_scale;
+                const float inv_a = 1.0f - blend_a;
+                d[0] = static_cast<uint8_t>(static_cast<float>(s[0]) * blend_a + static_cast<float>(d[0]) * inv_a);
+                d[1] = static_cast<uint8_t>(static_cast<float>(s[1]) * blend_a + static_cast<float>(d[1]) * inv_a);
+                d[2] = static_cast<uint8_t>(static_cast<float>(s[2]) * blend_a + static_cast<float>(d[2]) * inv_a);
+            }
+        }
+    }
+    return NLE_OK;
+}
+
 } // namespace nle::processing

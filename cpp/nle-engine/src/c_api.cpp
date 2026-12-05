@@ -1403,4 +1403,33 @@ NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHan
     });
 }
 
+NleStatus nle_apply_color_grade_rgba8(
+    const NleColorGradeParams* params,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height
+) {
+    if (!params) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::apply_color_grade_rgba8(*params, rgba, width, height);
+    });
+}
+
+NleStatus nle_composite_overlay_rgba8(
+    uint8_t* dst_rgba,
+    uint32_t dst_width,
+    uint32_t dst_height,
+    const uint8_t* src_rgba,
+    uint32_t src_width,
+    uint32_t src_height,
+    float opacity
+) {
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::composite_overlay_rgba8(
+            dst_rgba, dst_width, dst_height, src_rgba, src_width, src_height, opacity);
+    });
+}
+
 } // extern "C"
