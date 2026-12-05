@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "RUNNING",
-    "current_spec":  "specs/S08_live_3d_lut_browser_and_packaging.md",
-    "current_step":  "S08 committed; syncing gilbarbara/agent-hub-mcp for cursor-partner S03 HANDOFF",
+    "current_spec":  "specs/S09_cursor_s08_lut_tests_and_release_audit.md",
+    "current_step":  "Merged S03 + fixed 3 audit observations; dispatched S09 to cursor-partner while rebuilding \u003c400MB packages",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "1c2d190b95e3a43b818ce77e292e405e63d1313c",
-    "last_heartbeat_utc":  "2026-12-05T19:27:19Z",
+    "last_checkpoint_commit":  "aea06aa543a3382613d3bd4dc52cce1944e9d10c",
+    "last_heartbeat_utc":  "2026-12-05T19:40:39Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Review and merge cursor-partner S03 feat/cursor-collab deliverables and dispatch next spec"
+    "next_exact_action":  "Rebuild Windows packages with S03+S08 LUTs/plugins and review cursor-partner S09 HANDOFF"
 }
