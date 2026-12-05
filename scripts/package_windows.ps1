@@ -2,12 +2,13 @@
 .SYNOPSIS
   Packages EditorHub for Windows (x86_64):
     1. Standalone portable folder: dist/EditorHub/EditorHub.exe (+ 5 FFmpeg DLLs + plugins/)
-    2. Portable ZIP archive: dist/EditorHub-0.2.0-win64-portable.zip
-    3. Single-file Windows Setup EXE: dist/EditorHub-0.2.0-win64-Setup.exe (native C++20 SFX stub)
+    2. Portable ZIP archive: dist/EditorHub-1.0.0-win64-portable.zip
+    3. Single-file Windows Setup EXE: dist/EditorHub-1.0.0-win64-Setup.exe (native C++20 SFX stub with Desktop/Start Menu shortcuts & Uninstall)
+    4. Checksums manifest: dist/SHA256SUMS.txt
 #>
 param(
     [switch]$SkipBuild,
-    [string]$Version = "0.2.0"
+    [string]$Version = "1.0.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,6 +58,14 @@ try {
         Get-ChildItem (Join-Path $repoRoot "plugins\effects") -Filter "*.json" -File | ForEach-Object {
             Copy-Item -Force $_.FullName (Join-Path $stageEffects $_.Name)
         }
+    }
+
+    # Package hygiene audit: forbid debug symbols, logs, temp media, or project secrets
+    $forbidden = Get-ChildItem -Recurse -File $stageDir | Where-Object {
+        $_.Extension -in @(".pdb", ".log", ".tmp", ".proj", ".mp4", ".mkv", ".wav", ".gguf", ".onnx")
+    }
+    if ($forbidden) {
+        throw "Package hygiene check failed; forbidden files staged: $($forbidden.Name -join ', ')"
     }
 
     # Verify standalone portability from a clean PATH & foreign working directory
@@ -150,17 +159,35 @@ try {
     }
     Write-Host "      Single-file Setup EXE end-to-end extraction & smoke test PASSED."
 
-    # Size summary
+    # Size & checksum summary + SHA256SUMS.txt
     $unpackedBytes = (Get-ChildItem -Recurse -File $stageDir | Measure-Object -Property Length -Sum).Sum
+    if ($unpackedBytes -ge (400L * 1024L * 1024L)) {
+        throw "Unpacked portable footprint ($unpackedBytes bytes) exceeds 400 MB budget!"
+    }
     $exeBytes = (Get-Item (Join-Path $stageDir "EditorHub.exe")).Length
     $setupBytes = (Get-Item $setupExe).Length
     $zipBytes = (Get-Item $portableZip).Length
+    $setupHash = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLower()
+    $zipHash = (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLower()
+
+    $sumsPath = Join-Path $distRoot "SHA256SUMS.txt"
+    $sumsLines = @(
+        "# EditorHub v$Version (Windows x64) SHA-256 Checksums"
+        "# Unpacked Portable Footprint: $unpackedBytes bytes ($([math]::Round($unpackedBytes / 1MB, 2)) MiB, budget < 400 MiB)"
+        "# $(Split-Path -Leaf $setupExe): $setupBytes bytes ($([math]::Round($setupBytes / 1MB, 2)) MiB)"
+        "# $(Split-Path -Leaf $portableZip): $zipBytes bytes ($([math]::Round($zipBytes / 1MB, 2)) MiB)"
+        "$setupHash  $(Split-Path -Leaf $setupExe)"
+        "$zipHash  $(Split-Path -Leaf $portableZip)"
+    )
+    [System.IO.File]::WriteAllText($sumsPath, ($sumsLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+
     Write-Host ""
-    Write-Host "=== WINDOWS PACKAGE READY ==="
+    Write-Host "=== WINDOWS PACKAGE READY (v$Version) ==="
     Write-Host "Portable EXE  : $(Join-Path $stageDir 'EditorHub.exe') ($([math]::Round($exeBytes / 1MB, 2)) MiB)"
     Write-Host "Portable Dir  : $stageDir ($([math]::Round($unpackedBytes / 1MB, 2)) MiB total, budget < 400 MiB)"
-    Write-Host "Portable ZIP  : $portableZip ($([math]::Round($zipBytes / 1MB, 2)) MiB)"
-    Write-Host "Single Setup  : $setupExe ($([math]::Round($setupBytes / 1MB, 2)) MiB single-file installer)"
+    Write-Host "Portable ZIP  : $portableZip ($([math]::Round($zipBytes / 1MB, 2)) MiB) | SHA256: $zipHash"
+    Write-Host "Single Setup  : $setupExe ($([math]::Round($setupBytes / 1MB, 2)) MiB) | SHA256: $setupHash"
+    Write-Host "Checksums     : $sumsPath"
 } finally {
     Pop-Location
 }

@@ -68,8 +68,8 @@ NleStatus ffi_guard(Fn&& fn) noexcept {
 extern "C" {
 
 void nle_engine_version(uint32_t* major, uint32_t* minor, uint32_t* patch) {
-    if (major) *major = 0;
-    if (minor) *minor = 2;
+    if (major) *major = 1;
+    if (minor) *minor = 0;
     if (patch) *patch = 0;
 }
 

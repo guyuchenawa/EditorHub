@@ -162,14 +162,55 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     const std::filesystem::path app_exe = install_dir / L"EditorHub.exe";
+    const std::filesystem::path uninstall_cmd = install_dir / L"Uninstall.cmd";
+
+    // Write clean self-contained per-user uninstaller script inside install_dir
+    {
+        std::ofstream uout(uninstall_cmd, std::ios::binary | std::ios::trunc);
+        if (uout.is_open()) {
+            uout << "@echo off\r\n"
+                 << "setlocal\r\n"
+                 << "echo Uninstalling EditorHub...\r\n"
+                 << "taskkill /F /IM EditorHub.exe >nul 2>&1\r\n"
+                 << "del /F /Q \"%USERPROFILE%\\Desktop\\EditorHub.lnk\" >nul 2>&1\r\n"
+                 << "rmdir /S /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\EditorHub\" >nul 2>&1\r\n"
+                 << "reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EditorHub\" /f >nul 2>&1\r\n"
+                 << "set \"INST_DIR=%~dp0\"\r\n"
+                 << "if \"%INST_DIR:~-1%\"==\"\\\" set \"INST_DIR=%INST_DIR:~0,-1%\"\r\n"
+                 << "start \"\" /min cmd /c \"ping 127.0.0.1 -n 2 >nul & rmdir /S /Q \\\"%INST_DIR%\\\"\"\r\n"
+                 << "exit /b 0\r\n";
+        }
+    }
+
     if (!no_shortcut) {
         const std::wstring ps_cmd =
             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \""
             L"$ws = New-Object -ComObject WScript.Shell; "
-            L"$lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\EditorHub.lnk'); "
+            L"$desk = [Environment]::GetFolderPath('Desktop'); "
+            L"$lnk = $ws.CreateShortcut($desk + '\\EditorHub.lnk'); "
             L"$lnk.TargetPath = '" + app_exe.wstring() + L"'; "
             L"$lnk.WorkingDirectory = '" + install_dir.wstring() + L"'; "
-            L"$lnk.Save()\"";
+            L"$lnk.Save(); "
+            L"$smDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'EditorHub'; "
+            L"New-Item -ItemType Directory -Force -Path $smDir | Out-Null; "
+            L"$smLnk = $ws.CreateShortcut((Join-Path $smDir 'EditorHub.lnk')); "
+            L"$smLnk.TargetPath = '" + app_exe.wstring() + L"'; "
+            L"$smLnk.WorkingDirectory = '" + install_dir.wstring() + L"'; "
+            L"$smLnk.Save(); "
+            L"$unLnk = $ws.CreateShortcut((Join-Path $smDir 'Uninstall EditorHub.lnk')); "
+            L"$unLnk.TargetPath = '" + uninstall_cmd.wstring() + L"'; "
+            L"$unLnk.WorkingDirectory = '" + install_dir.wstring() + L"'; "
+            L"$unLnk.Save(); "
+            L"$reg = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EditorHub'; "
+            L"New-Item -Path $reg -Force | Out-Null; "
+            L"Set-ItemProperty -Path $reg -Name 'DisplayName' -Value 'EditorHub'; "
+            L"Set-ItemProperty -Path $reg -Name 'DisplayVersion' -Value '1.0.0'; "
+            L"Set-ItemProperty -Path $reg -Name 'Publisher' -Value 'EditorHub'; "
+            L"Set-ItemProperty -Path $reg -Name 'InstallLocation' -Value '" + install_dir.wstring() + L"'; "
+            L"Set-ItemProperty -Path $reg -Name 'DisplayIcon' -Value '" + app_exe.wstring() + L"'; "
+            L"Set-ItemProperty -Path $reg -Name 'UninstallString' -Value 'cmd.exe /c \\\"" + uninstall_cmd.wstring() + L"\\\"'; "
+            L"Set-ItemProperty -Path $reg -Name 'NoModify' -Type DWord -Value 1; "
+            L"Set-ItemProperty -Path $reg -Name 'NoRepair' -Type DWord -Value 1\"";
         run_hidden_cmd(ps_cmd);
     }
 

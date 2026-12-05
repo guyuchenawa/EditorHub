@@ -1,53 +1,73 @@
 # EditorHub
 
-A lightweight (`< 400 MB`), 3-in-1 creative studio (**Photo | Video | Audio**) powered by a **C++20 core media, MIDI, spectral audio, and sparse-tile raster engine** and a **Rust Classic Apple HIG Solid Dark UI** (`egui`/`eframe` + `wgpu`).
+**EditorHub** 是一款体积不到 400 MB、开箱即用的轻量级全能创作与剪辑软件。它集成了**视频剪辑（Video）**、**音频修复与 MIDI 编曲（Audio）**、**图层图像绘制（Photo）**以及**云端 AI 视频插件直连**，主打体积小巧、启动迅速、界面清爽。
 
-## Highlights
+---
 
-- **Ultra-Lightweight Footprint (v0.2.0)**:
-  - Single-file Windows Setup Installer (`EditorHub-0.2.0-win64-Setup.exe`): **~43.9 MiB**
-  - Portable Unpacked Package (`EditorHub/`): **~101.0 MiB** (`EditorHub.exe` 12.90 MiB + FFmpeg 7.1.5 LGPL shared DLLs 88.06 MiB), strictly under the 400 MB budget (~299 MiB headroom).
-- **3-in-1 Segmented Suite `[ Photo | Video | Audio ]`** (see [ARCHITECTURE.md](ARCHITECTURE.md)):
-  - **Video (NLE)**: Multi-track timeline, Ripple/Roll/Slip/Slide trim, nested sequences, 3D `.cube` LUT, HSL secondary, cubic Bezier masks + SAD tracking, 4K/8K VRAM pool, Proxy workflow, FFmpeg multi-track video+audio+MIDI muxing export, and declarative JSON AI video plugins (`reqwest(rustls-tls)` + OS `keyring`).
-  - **MIDI & Piano Roll**: 960 PPQ Tempo Map & Metronome, SMF `.mid` Format 0/1 import/export, note quantizer, 64-voice virtual-analog **PolySynth**, optional **TinySoundFont (`.sf2`)**, sample-accurate **VSTi** routing, one-click Bounce to WAV, and zero-bloat Windows `winmm` hardware MIDI input.
-  - **Audio (AU Spectral & Mastering)**: `PocketFFT` STFT spectrogram heatmap, Noise Print capture & spectral denoising, rectangular time-frequency region attenuation repair, and ITU-R BS.1770-4 / EBU R128 Momentary/Short-Term/Integrated LUFS + 4x True Peak metering.
-  - **Photo (PS Sparse Tile Engine)**: `256×256` Copy-on-Write (CoW) sparse tile layer tree & masks, soft/hard brush/eraser/mask painting, blend modes, PNG & Adobe PSD (`8BPS`) read/write, and zero-copy **Live Link -> Video Timeline** compositing.
+## 为什么这么小、这么快？
 
-## Quick Start (Windows)
+- **原生音视频与音频内核**：视频解码/导出、实时混音、MIDI 合成、频谱修复和图像图层都直接由原生 C++20 与 FFmpeg 实现，运行效率高、内存占用低。
+- **轻量化原生界面**：桌面界面由原生 Rust 直接绘制，不捆绑臃肿的浏览器内核（无 Electron/WebView），安装包仅约 44 MB，解压完整版仅约 101 MB。
+- **AI 插件按需云端调用**：通过填写自己的模型 API Key 直接对接外部视频生成服务，不需要把动辄数 GB 的大模型塞进本地安装包，凭据保存在系统安全钥匙串中。
 
-Download the latest build from [GitHub Releases](https://github.com/guyuchenawa/EditorHub/releases):
+---
 
-- **Installer**: Run `EditorHub-0.2.0-win64-Setup.exe` (installs to `%LOCALAPPDATA%\EditorHub`, creates a Desktop shortcut, and launches the app).
-- **Portable**: Extract `EditorHub-0.2.0-win64-portable.zip` and run `EditorHub.exe`.
+## 下载与安装（Windows x64）
 
-## Building from Source (Windows x64)
+前往 **[GitHub Releases](https://github.com/guyuchenawa/EditorHub/releases)** 下载最新版本 `v1.0.0`：
 
-### Prerequisites
+| 版本类型 | 文件名 | 大小 | 适合人群 |
+| --- | --- | --- | --- |
+| **安装版** | `EditorHub-1.0.0-win64-Setup.exe` | 约 44 MB | **推荐日常使用**：双击一键安装，自动创建桌面与开始菜单快捷方式，并在系统“已安装的应用”中自带卸载入口。 |
+| **完整便携版** | `EditorHub-1.0.0-win64-portable.zip` | 约 43 MB（解压约 101 MB） | **适合免安装 / U 盘携带**：内置主程序、全部 FFmpeg 运行库与插件模板，全新 Windows 电脑解压后双击 `EditorHub.exe` 即可直接运行。 |
 
-- Rust toolchain (`stable-x86_64-pc-windows-gnu`)
-- MinGW-w64 GCC (`g++` with C++20 support)
-- CMake & Ninja
+> 下载后可使用同页面提供的 `SHA256SUMS.txt` 核对文件完整性。
 
-### Steps
+---
+
+## 基本操作指南
+
+### 1. 视频剪辑与常用快捷键
+1. 在顶部切换栏选择 **Video** 工作区，点击 **+ Add Demo Clip** 或导入素材到轨道。
+2. 在时间轴上拖动片段调整位置，或在右侧面板调整调色、蒙版与代理预览。
+
+| 快捷键 | 功能 | 快捷键 | 功能 |
+| --- | --- | --- | --- |
+| `Space` | 播放 / 暂停 | `←` / `→` | 逐帧前后移动 |
+| `V` | 选择与移动工具 | `Ctrl + Z` | 撤销 |
+| `C` | 剃刀切割片段 | `Ctrl + Y` | 重做 |
+| `B` | 波纹修剪（Ripple） | `Ctrl + S` | 保存工程文件 |
+| `Delete` | 删除选中片段 | | |
+
+### 2. 音频、频谱修复与 MIDI 编曲
+- 在顶部工具栏调整 **BPM**、**拍号** 与 **Metronome（节拍器）**，点击 **Piano Roll** 打开钢琴卷帘窗。
+- 点击左侧钢琴键可实时试听发声，在网格中点击绘制或拖动音符、调节底部力度条；支持导入/导出 `.mid`、切换内置合成器 / `.sf2` 音色库，并可一键 **Bounce -> Audio** 并轨为音频轨。
+- 切换到顶部 **Audio** 工作区，可查看频谱热力图、采样噪声降噪、框选频段修复并实时监测 LUFS 响度；切换到 **Photo** 工作区可进行多图层画笔绘制，并开启 **Live Link -> Video Timeline** 实时叠加到视频预览中。
+
+### 3. 配置 AI 视频插件
+1. 在右侧栏切换到 **AI Plugins** 标签，选择已加载的插件模板（内置 OpenAI 兼容模板）。
+2. 填入你的 **API Key**（加密存入系统凭据管理器，不会写入工程文件）并选择文生视频或图生视频模式。
+3. 输入提示词点击生成，时间轴会立即插入进度占位条，生成完成后自动替换为成品视频片段。
+
+### 4. 导出成品
+- 在顶部菜单选择 **File -> Export Video + Audio/MIDI (.mkv)** 即可导出音画混合成品；MIDI 轨和图像画布也分别支持导出 `.mid`、`.wav`、`.png` 和 `.psd`。
+
+---
+
+## 开发者说明
 
 ```powershell
-# 1. Download local FFmpeg 7.1.5 LGPL shared libs & single-header C++ libs (miniaudio, tsf, stb, PocketFFT)
+# 1. 拉取本地 FFmpeg 与单头文件 C++ 依赖
 powershell -ExecutionPolicy Bypass -File scripts/setup_native_deps.ps1
 
-# 2. Run C++20 engine unit tests (CTest)
+# 2. 运行 C++ 与 Rust 全量测试
 cmake -S cpp/nle-engine -B cpp/nle-engine/build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/nle-engine/build
 ctest --test-dir cpp/nle-engine/build --output-on-failure
-
-# 3. Run Rust workspace tests
 cargo test --workspace
 
-# 4. Package Release EXE, Portable ZIP & Installer into dist/
+# 3. 构建 Windows 安装包、完整便携包与 SHA256SUMS.txt
 powershell -ExecutionPolicy Bypass -File scripts/package_windows.ps1
 ```
 
-## Documentation
-
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System architecture, C++20/Rust DAG, thread isolation, and C11 ABI contract
-- [PROGRESS.md](PROGRESS.md) — Roadmap milestones (Phases 1–6) and release size audit
-- [RULES.md](RULES.md) — Size budget and engineering guardrails
+更多架构与开发规范文档：[ARCHITECTURE.md](ARCHITECTURE.md) · [PROGRESS.md](PROGRESS.md) · [RULES.md](RULES.md)
