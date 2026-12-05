@@ -97,9 +97,19 @@ impl CredentialStore for OsKeyringStore {
 }
 
 /// Ephemeral in-memory credential store for automated unit tests and sandboxed sessions.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct InMemoryCredentialStore {
     keys: RwLock<HashMap<String, String>>,
+}
+
+impl std::fmt::Debug for InMemoryCredentialStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = self.keys.read().map(|g| g.len()).unwrap_or(0);
+        f.debug_struct("InMemoryCredentialStore")
+            .field("stored_plugins", &count)
+            .field("keys", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl InMemoryCredentialStore {

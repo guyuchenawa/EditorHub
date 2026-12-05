@@ -295,7 +295,11 @@ NleStatus nv12_to_rgba8_bt709(
     if (!y_plane || !uv_plane || !out_rgba || width == 0 || height == 0) {
         return NLE_ERR_INVALID_ARG;
     }
-    if (y_stride < width || out_stride < width * 4) {
+    const size_t min_uv_stride = (static_cast<size_t>(width) + 1u) & ~static_cast<size_t>(1u);
+    const size_t min_out_stride = static_cast<size_t>(width) * 4u;
+    if (static_cast<size_t>(y_stride) < static_cast<size_t>(width) ||
+        static_cast<size_t>(uv_stride) < min_uv_stride ||
+        static_cast<size_t>(out_stride) < min_out_stride) {
         return NLE_ERR_INVALID_ARG;
     }
 

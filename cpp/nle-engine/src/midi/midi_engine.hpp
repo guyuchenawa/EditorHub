@@ -276,6 +276,7 @@ public:
 
 private:
     void dispatch_event_to_synths(const NleMidiRealtimeEvent& ev) noexcept;
+    void close_input_device_locked() noexcept;
 
     uint32_t sample_rate_ = 48000;
     std::atomic<uint32_t> synth_mode_{NLE_MIDI_SYNTH_POLYSYNTH};

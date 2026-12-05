@@ -700,7 +700,7 @@ NleStatus MidiEngine::list_input_devices(
 NleStatus MidiEngine::open_input_device(uint32_t device_index) {
     std::lock_guard<std::mutex> lock(hw_mutex_);
     if (hw_midi_in_handle_) {
-        close_input_device();
+        close_input_device_locked();
     }
 #if defined(_WIN32)
     if (device_index >= midiInGetNumDevs()) {
@@ -732,6 +732,10 @@ NleStatus MidiEngine::open_input_device(uint32_t device_index) {
 
 void MidiEngine::close_input_device() noexcept {
     std::lock_guard<std::mutex> lock(hw_mutex_);
+    close_input_device_locked();
+}
+
+void MidiEngine::close_input_device_locked() noexcept {
     hw_input_open_.store(false, std::memory_order_release);
 #if defined(_WIN32)
     if (hw_midi_in_handle_) {
