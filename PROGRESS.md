@@ -166,3 +166,10 @@
 - [x] **Dual-Agent Collaboration via `gilbarbara/agent-hub-mcp@0.4.0`**:
   - Installed `agent-hub-mcp@0.4.0` globally, configured shared persistent `FileStorage` (`AGENT_HUB_DATA_DIR=C:\Users\Administrator\.agent-hub`) + Streamable HTTP server (`http://127.0.0.1:3737/mcp`, `scripts/start_agent_hub.ps1`) for both Antigravity (`mcp_config.json`) and Cursor (`d:\editorhub-cursor\.cursor\mcp.json`).
   - Created isolated Cursor worktree `d:\editorhub-cursor` (`feat/cursor-collab`) with NTFS junctions for `.ffmpeg` and `cpp\nle-engine\third_party`, documented protocol in `docs/AGENT_HUB_PROTOCOL.md`, registered `antigravity-lead`, and delegated `EH-COLLAB-001` (`EH-AUDIT-001`, `EH-ECO-001`, `EH-CI-001`) to `cursor-partner`.
+
+## Autonomous Self-Prompting Specs Index (`specs/`)
+
+- [ ] **S01** ([specs/S01_cpp_raster_image_and_audio_wav_io.md](specs/S01_cpp_raster_image_and_audio_wav_io.md)) — `antigravity-lead`: C++20 `stb_image` real PNG/JPG/BMP raster import, CoW sparse tile Brightness/Contrast/Saturation adjustment, and pure C++20 WAV decoder into Audio Spectral Repair & LUFS.
+- [ ] **S02** ([specs/S02_real_timeline_export_midi_cc_and_snap.md](specs/S02_real_timeline_export_midi_cc_and_snap.md)) — `antigravity-lead`: Real multi-track timeline evaluation in FFmpeg `.mkv` export, MIDI CC & Pitch Bend real-time dispatch, and magnetic timeline snapping (`S` hotkey + guide line).
+- [ ] **S03** ([specs/S03_cursor_audit_ecosystem_ci.md](specs/S03_cursor_audit_ecosystem_ci.md)) — `cursor-partner` (`feat/cursor-collab`): Redline audit (`docs/AUDIT_REPORT.md`) + boundary tests + curated AI manifests & `.cube` LUTs + Windows MinGW-w64 CI.
+- [ ] **S04** ([specs/S04_release_packaging_and_footprint_audit.md](specs/S04_release_packaging_and_footprint_audit.md)) — `antigravity-lead`: Full native + fallback CTest, C11 ABI, Rust tests, `--headless-smoke`, and `< 400 MB` Windows dual-package build & footprint audit.
