@@ -45,7 +45,9 @@ try {
 
     if (-not $SkipBroadcast) {
         $broadcastScript = @'
-const [hubUrl, fromAgent, status, payloadJson] = process.argv.slice(1);
+const fs = require('fs');
+const [hubUrl, fromAgent, status, jsonPath] = process.argv.slice(2);
+const payloadJson = fs.readFileSync(jsonPath, 'utf8').trim();
 let sid = null, id = 1;
 async function call(m, p) {
   const h = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
@@ -56,7 +58,7 @@ async function call(m, p) {
   const js = t.startsWith('{') ? t : t.split(/\r?\n/).filter(l => l.startsWith('data:')).pop().slice(5).trim();
   return JSON.parse(js);
 }
-try {
+(async () => {
   await call('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: fromAgent, version: '1.0.1' } });
   const msgType = status === 'HANDOFF_REQUESTED' ? 'task' : 'context';
   const priority = status === 'HANDOFF_REQUESTED' ? 'urgent' : 'normal';
@@ -72,13 +74,13 @@ try {
     }
   });
   console.log('[HUB] Broadcast ok:', res.result?.content?.[0]?.text ?? 'sent');
-} catch (err) {
+})().catch(err => {
   console.log('[HUB] Broadcast skipped (HTTP server offline):', err.message);
-}
+});
 '@
-        $tmpScript = Join-Path $env:TEMP "editorhub_handoff_sync.mjs"
+        $tmpScript = Join-Path $env:TEMP "editorhub_handoff_sync.cjs"
         [System.IO.File]::WriteAllText($tmpScript, $broadcastScript, (New-Object System.Text.UTF8Encoding($false)))
-        node $tmpScript $HubUrl $ActiveLead $Status $json
+        node $tmpScript $HubUrl $ActiveLead $Status $outPath
         Remove-Item -Force -ErrorAction SilentlyContinue $tmpScript
     }
 } finally {
