@@ -207,6 +207,15 @@ if (-not $SkipThirdPartyHeaders) {
             )
         },
         @{
+            Name = 'stb_image.h'
+            RelPath = 'stb\stb_image.h'
+            MinBytes = 50000
+            MatchPattern = 'STB_IMAGE_IMPLEMENTATION|stbi_load'
+            Urls = @(
+                'https://raw.githubusercontent.com/nothings/stb/master/stb_image.h'
+            )
+        },
+        @{
             Name = 'PocketFFT (pocketfft_hdronly.h)'
             RelPath = 'pocketfft\pocketfft_hdronly.h'
             MinBytes = 20000

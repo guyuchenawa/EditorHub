@@ -6,6 +6,22 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <sstream>
+
+#ifdef NLE_HAS_STB_IMAGE
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_NO_FAILURE_STRINGS
+#include "stb_image.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+#endif
 
 namespace nle::raster {
 
@@ -596,6 +612,143 @@ NleStatus RasterDocument::import_psd(const char* input_psd_path_utf8, std::uniqu
     }
     (void)doc->composite();
     out_doc = std::move(doc);
+    return NLE_OK;
+}
+
+bool RasterDocument::has_stb_image() noexcept {
+#ifdef NLE_HAS_STB_IMAGE
+    return true;
+#else
+    return false;
+#endif
+}
+
+NleStatus RasterDocument::import_image(const char* input_path_utf8, std::unique_ptr<RasterDocument>& out_doc) {
+    out_doc.reset();
+    if (!input_path_utf8 || input_path_utf8[0] == '\0') {
+        return NLE_ERR_INVALID_ARG;
+    }
+
+    uint32_t width = 0;
+    uint32_t height = 0;
+    std::vector<uint8_t> rgba;
+
+#ifdef NLE_HAS_STB_IMAGE
+    int w = 0, h = 0, comp = 0;
+    stbi_uc* decoded = stbi_load(input_path_utf8, &w, &h, &comp, 4);
+    if (decoded && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+        width = static_cast<uint32_t>(w);
+        height = static_cast<uint32_t>(h);
+        const size_t bytes = static_cast<size_t>(width) * height * 4;
+        rgba.assign(decoded, decoded + bytes);
+        stbi_image_free(decoded);
+    } else if (decoded) {
+        stbi_image_free(decoded);
+        return NLE_ERR_UNSUPPORTED;
+    }
+#endif
+
+    // Pure C++20 binary PPM (P6) fallback when stb_image is disabled or file is PPM
+    if (rgba.empty()) {
+        std::ifstream in(input_path_utf8, std::ios::binary);
+        if (!in.is_open()) {
+            return NLE_ERR_IO;
+        }
+        std::string magic;
+        in >> magic;
+        if (magic != "P6") {
+            return NLE_ERR_UNSUPPORTED;
+        }
+        uint32_t pw = 0, ph = 0, maxval = 0;
+        in >> pw >> ph >> maxval;
+        in.get(); // single whitespace separator
+        if (!in.good() || pw == 0 || ph == 0 || pw > 8192 || ph > 8192 || maxval != 255) {
+            return NLE_ERR_PARSE;
+        }
+        std::vector<uint8_t> rgb(static_cast<size_t>(pw) * ph * 3);
+        in.read(reinterpret_cast<char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+        if (static_cast<size_t>(in.gcount()) != rgb.size()) {
+            return NLE_ERR_PARSE;
+        }
+        width = pw;
+        height = ph;
+        rgba.resize(static_cast<size_t>(width) * height * 4);
+        for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
+            rgba[i * 4 + 0] = rgb[i * 3 + 0];
+            rgba[i * 4 + 1] = rgb[i * 3 + 1];
+            rgba[i * 4 + 2] = rgb[i * 3 + 2];
+            rgba[i * 4 + 3] = 255;
+        }
+    }
+
+    auto doc = std::make_unique<RasterDocument>(width, height);
+    doc->layers_.clear();
+    doc->next_layer_id_ = 1;
+    const uint32_t lidx = doc->add_layer("Imported Image");
+    auto& layer = doc->layers_[lidx];
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            const size_t sidx = (static_cast<size_t>(y) * width + x) * 4;
+            if (rgba[sidx + 3] == 0) continue;
+            const TileCoord tc{static_cast<int32_t>(x / kTileSize), static_cast<int32_t>(y / kTileSize)};
+            auto& tile = layer.ensure_unique_tile(tc);
+            const size_t didx = (static_cast<size_t>(y % kTileSize) * kTileSize + (x % kTileSize)) * 4;
+            tile.pixels[didx + 0] = rgba[sidx + 0];
+            tile.pixels[didx + 1] = rgba[sidx + 1];
+            tile.pixels[didx + 2] = rgba[sidx + 2];
+            tile.pixels[didx + 3] = rgba[sidx + 3];
+        }
+    }
+    doc->add_layer("Retouch Layer");
+    (void)doc->composite();
+    out_doc = std::move(doc);
+    return NLE_OK;
+}
+
+NleStatus RasterDocument::adjust_layer_color(
+    uint32_t layer_index,
+    float brightness,
+    float contrast,
+    float saturation
+) {
+    if (layer_index >= layers_.size()) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    const float br = std::clamp(brightness, -1.0f, 1.0f);
+    const float ct = std::clamp(contrast, -1.0f, 1.0f);
+    const float sat = std::clamp(saturation, 0.0f, 2.0f);
+    const float c_factor = (ct >= 0.0f) ? (1.0f + ct * 1.5f) : (1.0f + ct * 0.85f);
+
+    push_undo_snapshot();
+    auto& layer = layers_[layer_index];
+    std::vector<TileCoord> coords;
+    coords.reserve(layer.tiles.size());
+    for (const auto& kv : layer.tiles) {
+        coords.push_back(kv.first);
+    }
+
+    for (const TileCoord tc : coords) {
+        auto& tile = layer.ensure_unique_tile(tc);
+        for (size_t i = 0; i < kTileRgbaBytes; i += 4) {
+            if (tile.pixels[i + 3] == 0) continue;
+            float r = static_cast<float>(tile.pixels[i + 0]) / 255.0f;
+            float g = static_cast<float>(tile.pixels[i + 1]) / 255.0f;
+            float b = static_cast<float>(tile.pixels[i + 2]) / 255.0f;
+
+            r = (r - 0.5f) * c_factor + 0.5f + br;
+            g = (g - 0.5f) * c_factor + 0.5f + br;
+            b = (b - 0.5f) * c_factor + 0.5f + br;
+
+            const float luma = r * 0.2126f + g * 0.7152f + b * 0.0722f;
+            r = luma + (r - luma) * sat;
+            g = luma + (g - luma) * sat;
+            b = luma + (b - luma) * sat;
+
+            tile.pixels[i + 0] = static_cast<uint8_t>(std::lround(std::clamp(r, 0.0f, 1.0f) * 255.0f));
+            tile.pixels[i + 1] = static_cast<uint8_t>(std::lround(std::clamp(g, 0.0f, 1.0f) * 255.0f));
+            tile.pixels[i + 2] = static_cast<uint8_t>(std::lround(std::clamp(b, 0.0f, 1.0f) * 255.0f));
+        }
+    }
     return NLE_OK;
 }
 

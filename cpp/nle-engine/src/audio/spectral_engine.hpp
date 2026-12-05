@@ -89,4 +89,16 @@ NleStatus measure_ebu_r128_loudness(
     NleLoudnessMetrics& out_metrics
 ) noexcept;
 
+/**
+ * Decodes a standard RIFF WAVE (.wav) file (PCM16, PCM24, or IEEE float32) into
+ * interleaved stereo float32 PCM (capped at `max_frames`). Pure C++20, zero external deps.
+ */
+NleStatus decode_wav_file_stereo_f32(
+    const char* input_wav_path_utf8,
+    float* out_interleaved_stereo,
+    size_t max_frames,
+    size_t& out_frames_read,
+    uint32_t& out_sample_rate
+);
+
 } // namespace nle::audio

@@ -523,8 +523,31 @@ mod tests {
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
         click_label(&ctx, &mut ui_state, &snap, "Live Link -> Video Timeline");
         assert!(matches!(rx.try_recv(), Ok(UiCommand::TogglePhotoOverlayOnVideo)));
+        click_label(&ctx, &mut ui_state, &snap, "Apply Layer Adjust");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoAdjustLayerColor { .. })));
         click_label(&ctx, &mut ui_state, &snap, "Export .PSD (8BPS)");
         assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoExportPsd)));
+
+        // Verify magnetic timeline snapping math (leading & trailing edge snap within 10px)
+        let targets = [0, 3 * TICKS_PER_SECOND, 8 * TICKS_PER_SECOND];
+        let (s1, g1) = workspace::compute_snapped_start(
+            3 * TICKS_PER_SECOND + 30_000, // 0.05s = 3.6px at 72px/s -> snaps to 3s
+            2 * TICKS_PER_SECOND,
+            &targets,
+            72.0,
+            10.0,
+        );
+        assert_eq!(s1, 3 * TICKS_PER_SECOND);
+        assert_eq!(g1, Some(3 * TICKS_PER_SECOND));
+        let (s2, g2) = workspace::compute_snapped_start(
+            6 * TICKS_PER_SECOND - 30_000, // end at 8s - 0.05s -> snaps end to 8s (start=6s)
+            2 * TICKS_PER_SECOND,
+            &targets,
+            72.0,
+            10.0,
+        );
+        assert_eq!(s2, 6 * TICKS_PER_SECOND);
+        assert_eq!(g2, Some(8 * TICKS_PER_SECOND));
     }
 
     #[test]

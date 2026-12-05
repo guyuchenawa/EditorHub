@@ -905,6 +905,27 @@ size_t nle_raster_composite_len(const NleRasterDocHandle* handle);
 NleStatus nle_raster_export_png(NleRasterDocHandle* handle, const char* output_png_path_utf8);
 NleStatus nle_raster_export_psd(NleRasterDocHandle* handle, const char* output_psd_path_utf8);
 NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHandle** out_handle);
+uint32_t nle_raster_has_stb_image(void);
+NleStatus nle_raster_import_image(const char* input_path_utf8, NleRasterDocHandle** out_handle);
+NleStatus nle_raster_adjust_layer_color(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float brightness,
+    float contrast,
+    float saturation
+);
+
+/**
+ * Decodes a RIFF WAVE (.wav) audio file (PCM16 / PCM24 / IEEE float32, mono or stereo)
+ * into interleaved stereo float32 PCM (capped at `max_frames`). Pure C++20.
+ */
+NleStatus nle_audio_decode_wav_file(
+    const char* input_wav_path_utf8,
+    float* out_interleaved_stereo,
+    size_t max_frames,
+    size_t* out_frames_read,
+    uint32_t* out_sample_rate
+);
 
 /* ==================== Primary Color Grade & Scaled RGBA8 Compositor ==================== */
 

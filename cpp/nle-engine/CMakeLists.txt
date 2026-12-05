@@ -11,6 +11,7 @@ option(NLE_ENABLE_FFMPEG "Enable FFmpeg hardware-accelerated decoding/muxing if 
 option(NLE_ENABLE_MINIAUDIO "Enable miniaudio live audio device output" ON)
 option(NLE_ENABLE_TSF "Enable TinySoundFont (.sf2) MIDI synthesis if tsf.h is present" ON)
 option(NLE_ENABLE_STB_IMAGE_WRITE "Enable stb_image_write PNG encoding if stb_image_write.h is present" ON)
+option(NLE_ENABLE_STB_IMAGE "Enable stb_image PNG/JPG/BMP decoding if stb_image.h is present" ON)
 option(NLE_ENABLE_POCKETFFT "Enable PocketFFT STFT spectral analysis if pocketfft_hdronly.h is present" ON)
 option(NLE_BUILD_TESTS "Build C++20 CTest unit tests" ON)
 
@@ -74,12 +75,17 @@ if(NLE_ENABLE_TSF AND EXISTS "${NLE_TSF_INCLUDE_DIR}/tsf.h")
     message(STATUS "[nle_engine] TinySoundFont detected: ${NLE_TSF_INCLUDE_DIR}/tsf.h")
 endif()
 
-# Locate optional single-header stb_image_write.h
+# Locate optional single-header stb_image_write.h & stb_image.h
 set(NLE_STB_FOUND FALSE)
+set(NLE_STB_IMAGE_FOUND FALSE)
 set(NLE_STB_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb")
 if(NLE_ENABLE_STB_IMAGE_WRITE AND EXISTS "${NLE_STB_INCLUDE_DIR}/stb_image_write.h")
     set(NLE_STB_FOUND TRUE)
     message(STATUS "[nle_engine] stb_image_write detected: ${NLE_STB_INCLUDE_DIR}/stb_image_write.h")
+endif()
+if(NLE_ENABLE_STB_IMAGE AND EXISTS "${NLE_STB_INCLUDE_DIR}/stb_image.h")
+    set(NLE_STB_IMAGE_FOUND TRUE)
+    message(STATUS "[nle_engine] stb_image detected: ${NLE_STB_INCLUDE_DIR}/stb_image.h")
 endif()
 
 # Locate optional single-header PocketFFT (pocketfft_hdronly.h)
@@ -149,6 +155,11 @@ endif()
 
 if(NLE_STB_FOUND)
     target_compile_definitions(nle_engine PRIVATE NLE_HAS_STB_IMAGE_WRITE=1)
+    target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_STB_INCLUDE_DIR})
+endif()
+
+if(NLE_STB_IMAGE_FOUND)
+    target_compile_definitions(nle_engine PRIVATE NLE_HAS_STB_IMAGE=1)
     target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_STB_INCLUDE_DIR})
 endif()
 

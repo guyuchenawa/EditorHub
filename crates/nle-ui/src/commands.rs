@@ -449,6 +449,12 @@ pub enum UiCommand {
     PhotoRedo,
     PhotoExportPng,
     PhotoExportPsd,
+    PhotoAdjustLayerColor {
+        layer_index: usize,
+        brightness: f32,
+        contrast: f32,
+        saturation: f32,
+    },
     TogglePhotoOverlayOnVideo,
     EnterWorkspace {
         mode: WorkspaceMode,

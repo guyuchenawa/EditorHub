@@ -101,6 +101,14 @@ public:
     NleStatus export_png(const char* output_png_path_utf8);
     NleStatus export_psd(const char* output_psd_path_utf8);
     static NleStatus import_psd(const char* input_psd_path_utf8, std::unique_ptr<RasterDocument>& out_doc);
+    static bool has_stb_image() noexcept;
+    static NleStatus import_image(const char* input_path_utf8, std::unique_ptr<RasterDocument>& out_doc);
+    NleStatus adjust_layer_color(
+        uint32_t layer_index,
+        float brightness,
+        float contrast,
+        float saturation
+    );
 
 private:
     uint32_t width_ = 512;

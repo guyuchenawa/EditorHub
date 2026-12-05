@@ -1403,6 +1403,61 @@ NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHan
     });
 }
 
+uint32_t nle_raster_has_stb_image(void) {
+    return nle::raster::RasterDocument::has_stb_image() ? 1u : 0u;
+}
+
+NleStatus nle_raster_import_image(const char* input_path_utf8, NleRasterDocHandle** out_handle) {
+    if (!out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto h = std::make_unique<NleRasterDocHandle>();
+        const NleStatus st = nle::raster::RasterDocument::import_image(input_path_utf8, h->doc);
+        if (st != NLE_OK) {
+            return st;
+        }
+        *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_raster_adjust_layer_color(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float brightness,
+    float contrast,
+    float saturation
+) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->adjust_layer_color(layer_index, brightness, contrast, saturation);
+    });
+}
+
+NleStatus nle_audio_decode_wav_file(
+    const char* input_wav_path_utf8,
+    float* out_interleaved_stereo,
+    size_t max_frames,
+    size_t* out_frames_read,
+    uint32_t* out_sample_rate
+) {
+    if (!out_frames_read || !out_sample_rate) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::decode_wav_file_stereo_f32(
+            input_wav_path_utf8,
+            out_interleaved_stereo,
+            max_frames,
+            *out_frames_read,
+            *out_sample_rate);
+    });
+}
+
 NleStatus nle_apply_color_grade_rgba8(
     const NleColorGradeParams* params,
     uint8_t* rgba,

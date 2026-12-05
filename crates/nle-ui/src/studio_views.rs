@@ -343,6 +343,9 @@ pub struct PhotoWorkspaceState {
     paint_mask: bool,
     last_canvas_pos: Option<Pos2>,
     new_layer_name: String,
+    adj_brightness: f32,
+    adj_contrast: f32,
+    adj_saturation: f32,
 }
 
 impl Default for PhotoWorkspaceState {
@@ -358,6 +361,9 @@ impl Default for PhotoWorkspaceState {
             paint_mask: false,
             last_canvas_pos: None,
             new_layer_name: String::new(),
+            adj_brightness: 0.0,
+            adj_contrast: 0.0,
+            adj_saturation: 1.0,
         }
     }
 }
@@ -512,6 +518,50 @@ impl PhotoWorkspaceState {
                 .clicked()
                 {
                     let _ = cmd_tx.send(UiCommand::TogglePhotoOverlayOnVideo);
+                }
+
+                hairline_divider(ui);
+
+                panel_section_header(ui, "Layer Color Adjust");
+                ui.add_space(4.0);
+                inspector_slider(
+                    ui,
+                    "ps_adj_br",
+                    "Brightness",
+                    &mut self.adj_brightness,
+                    -0.8..=0.8,
+                    0.0,
+                    "",
+                    2,
+                );
+                inspector_slider(
+                    ui,
+                    "ps_adj_ct",
+                    "Contrast",
+                    &mut self.adj_contrast,
+                    -0.8..=0.8,
+                    0.0,
+                    "",
+                    2,
+                );
+                inspector_slider(
+                    ui,
+                    "ps_adj_sat",
+                    "Saturation",
+                    &mut self.adj_saturation,
+                    0.0..=2.0,
+                    1.0,
+                    "",
+                    2,
+                );
+                ui.add_space(4.0);
+                if secondary_button(ui, Some(Icon::Sliders), "Apply Layer Adjust", true).clicked() {
+                    let _ = cmd_tx.send(UiCommand::PhotoAdjustLayerColor {
+                        layer_index: self.active_layer,
+                        brightness: self.adj_brightness,
+                        contrast: self.adj_contrast,
+                        saturation: self.adj_saturation,
+                    });
                 }
 
                 hairline_divider(ui);

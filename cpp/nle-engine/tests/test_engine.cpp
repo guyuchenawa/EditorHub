@@ -819,6 +819,77 @@ void test_color_grade_and_overlay_composite() {
     NLE_EXPECT(nle_composite_overlay_rgba8(nullptr, 4, 4, src.data(), 2, 2, 1.0f) == NLE_ERR_INVALID_ARG);
 }
 
+void test_s01_raster_image_color_adjust_and_wav_decode() {
+    // 1. Export PNG via RasterDocument, re-import via nle_raster_import_image, and test CoW adjust_layer_color + undo
+    NleRasterDocHandle* doc = nullptr;
+    NLE_EXPECT(nle_raster_create(64, 64, &doc) == NLE_OK && doc != nullptr);
+    NLE_EXPECT(nle_raster_fill_layer_solid(doc, 0, 100, 120, 140, 255) == NLE_OK);
+    NLE_EXPECT(nle_raster_composite(doc) == NLE_OK);
+
+    const auto tmp = std::filesystem::temp_directory_path();
+    const auto png_path = tmp / "nle_s01_test.png";
+    const auto wav_path = tmp / "nle_s01_test.wav";
+    std::error_code ec;
+
+    NLE_EXPECT(nle_raster_export_png(doc, png_path.string().c_str()) == NLE_OK);
+    if (nle_raster_has_stb_image()) {
+        NleRasterDocHandle* imported = nullptr;
+        NLE_EXPECT(nle_raster_import_image(png_path.string().c_str(), &imported) == NLE_OK && imported != nullptr);
+        NLE_EXPECT(nle_raster_width(imported) == 64 && nle_raster_height(imported) == 64);
+        const uint8_t* before = nle_raster_composite_data(imported);
+        NLE_EXPECT(before != nullptr && before[0] == 100 && before[1] == 120 && before[2] == 140);
+
+        // Apply +0.25 brightness, +0.2 contrast, 1.2 saturation -> verify pixel brightens & CoW undo restores it
+        NLE_EXPECT(nle_raster_adjust_layer_color(imported, 0, 0.25f, 0.20f, 1.2f) == NLE_OK);
+        NLE_EXPECT(nle_raster_composite(imported) == NLE_OK);
+        const uint8_t* after = nle_raster_composite_data(imported);
+        NLE_EXPECT(after[0] > 140);
+        NLE_EXPECT(nle_raster_undo(imported) == 1);
+        NLE_EXPECT(nle_raster_composite(imported) == NLE_OK);
+        const uint8_t* undone = nle_raster_composite_data(imported);
+        NLE_EXPECT(undone[0] == 100 && undone[1] == 120);
+        nle_raster_destroy(imported);
+    }
+    nle_raster_destroy(doc);
+    std::filesystem::remove(png_path, ec);
+
+    // 2. Write minimal stereo 16-bit PCM WAV (48000Hz, 128 frames) and decode via nle_audio_decode_wav_file
+    {
+        const uint32_t sr = 48000;
+        const uint16_t ch = 2;
+        const uint16_t bps = 16;
+        const uint32_t frames = 128;
+        const uint32_t data_bytes = frames * ch * (bps / 8);
+        const uint32_t riff_sz = 36 + data_bytes;
+        std::ofstream wf(wav_path, std::ios::binary | std::ios::trunc);
+        wf.write("RIFF", 4); wf.write(reinterpret_cast<const char*>(&riff_sz), 4);
+        wf.write("WAVEfmt ", 8);
+        const uint32_t fmt_sz = 16; const uint16_t pcm_tag = 1;
+        const uint32_t byte_rate = sr * ch * (bps / 8); const uint16_t align = ch * (bps / 8);
+        wf.write(reinterpret_cast<const char*>(&fmt_sz), 4);
+        wf.write(reinterpret_cast<const char*>(&pcm_tag), 2);
+        wf.write(reinterpret_cast<const char*>(&ch), 2);
+        wf.write(reinterpret_cast<const char*>(&sr), 4);
+        wf.write(reinterpret_cast<const char*>(&byte_rate), 4);
+        wf.write(reinterpret_cast<const char*>(&align), 2);
+        wf.write(reinterpret_cast<const char*>(&bps), 2);
+        wf.write("data", 4); wf.write(reinterpret_cast<const char*>(&data_bytes), 4);
+        for (uint32_t i = 0; i < frames; ++i) {
+            const int16_t l = static_cast<int16_t>(16384);
+            const int16_t r = static_cast<int16_t>(-16384);
+            wf.write(reinterpret_cast<const char*>(&l), 2);
+            wf.write(reinterpret_cast<const char*>(&r), 2);
+        }
+    }
+    std::vector<float> decoded(256 * 2, 0.0f);
+    size_t got_frames = 0;
+    uint32_t got_sr = 0;
+    NLE_EXPECT(nle_audio_decode_wav_file(wav_path.string().c_str(), decoded.data(), 256, &got_frames, &got_sr) == NLE_OK);
+    NLE_EXPECT(got_frames == 128 && got_sr == 48000);
+    NLE_EXPECT(decoded[0] > 0.45f && decoded[1] < -0.45f);
+    std::filesystem::remove(wav_path, ec);
+}
+
 } // namespace
 
 int main() {
@@ -835,6 +906,7 @@ int main() {
     test_phase5_eval_png_midi_synth_smf_bounce_and_export();
     test_phase6_spectral_lufs_and_sparse_raster();
     test_color_grade_and_overlay_composite();
+    test_s01_raster_image_color_adjust_and_wav_decode();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "

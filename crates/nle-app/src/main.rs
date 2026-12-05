@@ -25,9 +25,9 @@ use nle_core::{
 };
 use nle_engine_ffi::{
     apply_color_grade_rgba8, apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print,
-    composite_overlay_rgba8, compute_peaks, encode_rgba8_to_base64_png, has_onnxruntime,
-    has_pocketfft, has_tinysoundfont, has_whisper, measure_loudness, midi_export_smf_file,
-    midi_import_smf_file, midi_list_input_devices, rasterize_bezier_mask,
+    composite_overlay_rgba8, compute_peaks, decode_wav_file, encode_rgba8_to_base64_png,
+    has_onnxruntime, has_pocketfft, has_tinysoundfont, has_whisper, measure_loudness,
+    midi_export_smf_file, midi_import_smf_file, midi_list_input_devices, rasterize_bezier_mask,
     render_spectrogram_rgba8, smart_matte_rgba8, spectral_attenuate_region, spectral_denoise,
     track_patch_rgba8, transcribe_pcm_subtitles, vst3_scan_directory, AudioEngine, BrushStroke,
     DspChainParams, EngineConfig, EngineError, LoudnessMetrics, Lut3D, MediaExportConfig,
@@ -1377,6 +1377,28 @@ impl AppController {
                         Err(e) => self.status_banner = format!("PSD export failed: {e}"),
                     }
                 }
+                UiCommand::PhotoAdjustLayerColor {
+                    layer_index,
+                    brightness,
+                    contrast,
+                    saturation,
+                } => {
+                    match self.raster_doc.adjust_layer_color(
+                        layer_index as u32,
+                        brightness,
+                        contrast,
+                        saturation,
+                    ) {
+                        Ok(()) => {
+                            self.refresh_photo_canvas();
+                            self.status_banner = format!(
+                                "Adjusted layer {} (Br {:+.2}, Ct {:+.2}, Sat {:.2})",
+                                layer_index, brightness, contrast, saturation
+                            );
+                        }
+                        Err(e) => self.status_banner = format!("Layer color adjust failed: {e}"),
+                    }
+                }
                 UiCommand::TogglePhotoOverlayOnVideo => {
                     self.photo_overlay_on_video = !self.photo_overlay_on_video;
                     self.cached_preview_key = None;
@@ -1604,26 +1626,38 @@ impl AppController {
                             )),
                         );
                     }
-                } else if let Some(a1) = self
-                    .project
-                    .active_sequence()
-                    .tracks
-                    .iter()
-                    .find(|t| t.kind == TrackKind::Audio)
-                    .map(|t| t.id)
-                {
-                    let dur_ticks = self
-                        .engine
-                        .probe(&path_str)
-                        .ok()
-                        .filter(|p| p.duration_ticks > 0)
-                        .map(|p| p.duration_ticks)
-                        .unwrap_or(5 * TICKS_PER_SECOND);
-                    let start = self.project.active_sequence().playhead;
-                    let clip = Clip::new_media(file_name.clone(), path_str, start, dur_ticks);
-                    let _ = self
-                        .history
-                        .execute(&mut self.project, Box::new(AddClipCommand::new(a1, clip)));
+                } else {
+                    if lower_ext == "wav" {
+                        if let Ok((pcm, _sr)) = decode_wav_file(&path_str, 48_000 * 30) {
+                            if !pcm.is_empty() {
+                                self.spectral_orig_pcm = pcm.clone();
+                                self.spectral_pcm = pcm;
+                                self.noise_print = None;
+                                self.refresh_spectral_views();
+                            }
+                        }
+                    }
+                    if let Some(a1) = self
+                        .project
+                        .active_sequence()
+                        .tracks
+                        .iter()
+                        .find(|t| t.kind == TrackKind::Audio)
+                        .map(|t| t.id)
+                    {
+                        let dur_ticks = self
+                            .engine
+                            .probe(&path_str)
+                            .ok()
+                            .filter(|p| p.duration_ticks > 0)
+                            .map(|p| p.duration_ticks)
+                            .unwrap_or(5 * TICKS_PER_SECOND);
+                        let start = self.project.active_sequence().playhead;
+                        let clip = Clip::new_media(file_name.clone(), path_str, start, dur_ticks);
+                        let _ = self
+                            .history
+                            .execute(&mut self.project, Box::new(AddClipCommand::new(a1, clip)));
+                    }
                 }
                 self.project.primary_workspace = WorkspaceMode::Audio;
                 self.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
@@ -1635,6 +1669,9 @@ impl AppController {
                         self.raster_doc = doc;
                         self.refresh_photo_canvas();
                     }
+                } else if let Ok(doc) = RasterDocument::import_image(&path_str) {
+                    self.raster_doc = doc;
+                    self.refresh_photo_canvas();
                 } else {
                     self.refresh_photo_canvas();
                 }
@@ -1941,6 +1978,21 @@ impl AppController {
                         let _ = midi.note_off(note.channel, note.pitch);
                     }
                 }
+                for cc in &data.cc_events {
+                    if cc.tick >= local_prev && cc.tick < local_curr {
+                        let status = 0xB0u8 | (cc.channel & 0x0F);
+                        let _ = midi.send_realtime_event(status, cc.controller & 0x7F, cc.value & 0x7F);
+                    }
+                }
+                for bend in &data.pitch_bends {
+                    if bend.tick >= local_prev && bend.tick < local_curr {
+                        let raw14 = (i32::from(bend.value) + 8192).clamp(0, 16383) as u16;
+                        let status = 0xE0u8 | (bend.channel & 0x0F);
+                        let lsb = (raw14 & 0x7F) as u8;
+                        let msb = ((raw14 >> 7) & 0x7F) as u8;
+                        let _ = midi.send_realtime_event(status, lsb, msb);
+                    }
+                }
             }
         }
     }
@@ -2016,46 +2068,83 @@ impl AppController {
         let out_dir = self.project_dir.join("generated_media");
         let _ = std::fs::create_dir_all(&out_dir);
         let out_path = out_dir.join("editorhub_export.mkv");
-        let frame_step = self.project.active_sequence().fps.frame_duration_ticks();
+        let seq = self.project.active_sequence();
+        let fps = seq.fps;
+        let frame_step = fps.frame_duration_ticks().max(1);
+        let seq_dur = seq.duration_ticks().max(frame_step * 8);
+        let max_export_frames = ((seq_dur / frame_step) as usize).clamp(8, 30);
 
-        let mut owned_frames: Vec<Vec<u8>> = Vec::new();
+        let saved_screen = self.app_screen;
+        let saved_playhead = self.project.active_sequence().playhead;
+        let saved_cache_key = self.cached_preview_key.clone();
+        self.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        let mut owned_frames: Vec<Vec<u8>> = Vec::with_capacity(max_export_frames);
         let mut width = 320u32;
         let mut height = 180u32;
-        for i in 0..8 {
-            let pts = i * frame_step;
-            if let Ok(f) = self
-                .engine
-                .decode_frame_rgba8("synthetic://bars?w=320&h=180&fps=30&dur=2", pts)
-            {
-                width = f.width();
-                height = f.height();
-                owned_frames.push(f.as_rgba_slice().to_vec());
+        for i in 0..max_export_frames {
+            let pts = (i as TimeTicks) * frame_step;
+            self.project.active_sequence_mut().playhead = pts;
+            self.cached_preview_key = None;
+            let _ = self.evaluate_preview_frame();
+            if let Some(ref pf) = self.cached_preview {
+                if owned_frames.is_empty() {
+                    width = pf.width;
+                    height = pf.height;
+                }
+                if pf.width == width && pf.height == height {
+                    owned_frames.push(pf.rgba.as_ref().clone());
+                } else {
+                    owned_frames.push(vec![0u8; (width as usize) * (height as usize) * 4]);
+                }
             }
         }
+        // Fallback frame if timeline had no video clips
+        if owned_frames.is_empty() {
+            for i in 0..8 {
+                let pts = i * frame_step;
+                if let Ok(f) = self
+                    .engine
+                    .decode_frame_rgba8("synthetic://bars?w=320&h=180&fps=30&dur=2", pts)
+                {
+                    width = f.width();
+                    height = f.height();
+                    owned_frames.push(f.as_rgba_slice().to_vec());
+                }
+            }
+        }
+
+        // Restore live UI state cleanly
+        self.project.active_sequence_mut().playhead = saved_playhead;
+        self.app_screen = saved_screen;
+        self.cached_preview_key = saved_cache_key;
+
         let frame_refs: Vec<&[u8]> = owned_frames.iter().map(|v| v.as_slice()).collect();
 
-        // Mix bounced MIDI clip if present, else silence/demo tone
-        let mut audio_pcm = vec![0.0_f32; 16_000 * 2];
-        if let Some(midi_clip) = self
+        // Mix active unmuted MIDI clips into stereo 48kHz PCM matching exported frame duration
+        let audio_frames = ((owned_frames.len() as f64 / fps.as_f64().max(1.0)) * 48_000.0)
+            .round()
+            .clamp(16_000.0, 48_000.0 * 10.0) as usize;
+        let mut audio_pcm = vec![0.0_f32; audio_frames * 2];
+        let midi_clips: Vec<MidiClipData> = self
             .project
             .active_sequence()
             .tracks
             .iter()
             .filter(|t| t.kind == TrackKind::Midi && !t.muted)
             .flat_map(|t| t.clips.iter())
-            .find_map(|c| match &c.kind {
+            .filter_map(|c| match &c.kind {
                 ClipKind::Midi(d) => Some(d.clone()),
                 _ => None,
             })
-        {
-            if let Some(midi) = self.audio.midi_engine() {
-                if let Ok(rendered) = midi.render_clip_pcm(
-                    &midi_clip,
-                    &self.project.active_sequence().tempo_map.changes,
-                    None,
-                    16_000,
-                ) {
-                    audio_pcm = rendered;
+            .collect();
+        if let Some(midi) = self.audio.midi_engine() {
+            let tempos = &self.project.active_sequence().tempo_map.changes;
+            for mc in &midi_clips {
+                if let Ok(rendered) = midi.render_clip_pcm(mc, tempos, None, audio_frames) {
+                    for (dst, src) in audio_pcm.iter_mut().zip(rendered.iter()) {
+                        *dst = (*dst + *src).clamp(-0.98, 0.98);
+                    }
                 }
             }
         }
@@ -2063,8 +2152,8 @@ impl AppController {
         let cfg = MediaExportConfig {
             width,
             height,
-            fps_num: 30,
-            fps_den: 1,
+            fps_num: fps.num,
+            fps_den: fps.den,
             video_bitrate_kbps: 1500,
             audio_sample_rate: 48_000,
             audio_channels: 2,
@@ -2077,7 +2166,11 @@ impl AppController {
             &audio_pcm,
         ) {
             Ok(()) => {
-                self.status_banner = format!("Exported Video+Audio/MIDI to {}", out_path.display());
+                self.status_banner = format!(
+                    "Exported {} timeline frames + Audio/MIDI to {}",
+                    owned_frames.len(),
+                    out_path.display()
+                );
             }
             Err(e) => self.status_banner = format!("Export failed: {e}"),
         }
@@ -3499,6 +3592,77 @@ mod tests {
             .unwrap();
         ctrl2.process_ui_commands();
         assert!(ctrl2.recent_projects.entries.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s01_s02_png_wav_import_layer_color_adjust_midi_cc_and_real_timeline_export() {
+        let dir = make_temp_project_dir("s01_s02");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
+
+        // 1. Export current canvas to PNG, re-import via OpenFileInWorkspace, and run CoW color adjust
+        ctrl.raster_doc
+            .fill_layer_solid(0, 90, 110, 130, 255)
+            .expect("fill");
+        ctrl.refresh_photo_canvas();
+        ctrl.cmd_tx.send(UiCommand::PhotoExportPng).unwrap();
+        ctrl.process_ui_commands();
+        let exported_png = dir.join("generated_media").join("photo_canvas.png");
+        assert!(exported_png.exists());
+
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(exported_png))
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoAdjustLayerColor {
+                layer_index: 0,
+                brightness: 0.25,
+                contrast: 0.15,
+                saturation: 1.1,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Picture));
+        let pf = ctrl.photo_frame.as_ref().expect("photo frame after adjust");
+        assert!(pf.rgba[0] > 120, "brightness adjust should lighten imported PNG pixels");
+
+        // 2. Bounce starter MIDI clip to WAV and import that WAV into Audio spectral workspace
+        let midi_clip_id = ctrl
+            .project
+            .active_sequence()
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Midi)
+            .unwrap()
+            .clips[0]
+            .id;
+        ctrl.cmd_tx
+            .send(UiCommand::BounceMidiClipToAudio {
+                clip_id: midi_clip_id,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let wav_path = dir
+            .join("generated_media")
+            .join(format!("midi_bounce_{}.wav", midi_clip_id.simple()));
+        assert!(wav_path.exists());
+
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(wav_path))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Audio));
+        assert!(ctrl.spectrogram_frame.is_some());
+
+        // 3. Dispatch MIDI CC & Pitch Bend window + Real timeline Video+Audio/MIDI export
+        ctrl.trigger_midi_window(0, TICKS_PER_SECOND);
+        ctrl.cmd_tx.send(UiCommand::ExportTimelineVideoAudio).unwrap();
+        ctrl.process_ui_commands();
+        let exported_mkv = dir.join("generated_media").join("editorhub_export.mkv");
+        assert!(exported_mkv.exists());
+        assert!(std::fs::metadata(&exported_mkv).unwrap().len() > 256);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

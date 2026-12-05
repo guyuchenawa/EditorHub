@@ -262,6 +262,9 @@ impl NleWorkspaceUi {
             if i.consume_key(Modifiers::NONE, Key::U) {
                 self.tool = TimelineTool::Slide;
             }
+            if i.consume_key(Modifiers::NONE, Key::S) {
+                self.snap_enabled = !self.snap_enabled;
+            }
             if i.consume_key(Modifiers::NONE, Key::Delete) {
                 if let Some(clip_id) = self.selected_clip {
                     self.emit(UiCommand::DeleteClip { clip_id });
@@ -2255,14 +2258,45 @@ impl NleWorkspaceUi {
                             });
                         });
 
+                        // Collect snap targets (origin, playhead, all other clip starts/ends)
+                        let mut snap_targets: Vec<TimeTicks> = vec![0, snap.sequence.playhead];
+                        if self.snap_enabled {
+                            for tr in &snap.sequence.tracks {
+                                for c in &tr.clips {
+                                    if self.dragging_clip.is_none_or(|(cid, _, _, _)| cid != c.id) {
+                                        snap_targets.push(c.timeline_start);
+                                        snap_targets.push(c.timeline_end());
+                                    }
+                                }
+                            }
+                        }
+                        let mut active_snap_guide: Option<TimeTicks> = None;
+
                         // Render clips on this lane
                         for clip in &track.clips {
                             let start_s = seconds_from_ticks(clip.timeline_start) as f32;
                             let dur_s = seconds_from_ticks(clip.duration) as f32;
                             let mut x0 = timeline_left + start_s * self.pixels_per_second;
-                            if let Some((drag_id, _, _, dx)) = self.dragging_clip {
+                            if let Some((drag_id, _, orig_start, dx)) = self.dragging_clip {
                                 if drag_id == clip.id {
-                                    x0 = (x0 + dx).max(timeline_left);
+                                    let raw_start = (orig_start
+                                        + ticks_from_seconds(f64::from(dx / self.pixels_per_second)))
+                                    .max(0);
+                                    let (snapped_start, guide) = if self.snap_enabled {
+                                        compute_snapped_start(
+                                            raw_start,
+                                            clip.duration,
+                                            &snap_targets,
+                                            self.pixels_per_second,
+                                            10.0,
+                                        )
+                                    } else {
+                                        (raw_start, None)
+                                    };
+                                    active_snap_guide = guide;
+                                    x0 = timeline_left
+                                        + (seconds_from_ticks(snapped_start) as f32)
+                                            * self.pixels_per_second;
                                 }
                             }
                             let clip_w = (dur_s * self.pixels_per_second).max(16.0);
@@ -2428,10 +2462,23 @@ impl NleWorkspaceUi {
                                             let delta_ticks = ticks_from_seconds(f64::from(
                                                 dx / self.pixels_per_second,
                                             ));
+                                            let raw_start = (orig_start + delta_ticks).max(0);
+                                            let final_start = if self.snap_enabled {
+                                                compute_snapped_start(
+                                                    raw_start,
+                                                    clip.duration,
+                                                    &snap_targets,
+                                                    self.pixels_per_second,
+                                                    10.0,
+                                                )
+                                                .0
+                                            } else {
+                                                raw_start
+                                            };
                                             self.emit(UiCommand::MoveClip {
                                                 clip_id: cid,
                                                 target_track_id: tid,
-                                                new_start: (orig_start + delta_ticks).max(0),
+                                                new_start: final_start,
                                             });
                                         }
                                     }
@@ -2517,6 +2564,15 @@ impl NleWorkspaceUi {
                                     ui.close_menu();
                                 }
                             });
+                        }
+
+                        if let Some(guide_pts) = active_snap_guide {
+                            let gx = timeline_left
+                                + (seconds_from_ticks(guide_pts) as f32) * self.pixels_per_second;
+                            painter.line_segment(
+                                [Pos2::new(gx, full_rect.top()), Pos2::new(gx, full_rect.bottom())],
+                                Stroke::new(1.0_f32, FluentPalette::ACCENT_LIGHT),
+                            );
                         }
                     }
 
@@ -2682,4 +2738,41 @@ fn render_vu_bar(ui: &mut Ui, ch_label: &str, peak: f32, rms: f32) {
             );
         }
     });
+}
+
+/// Magnetic timeline snapping helper: snaps either the clip's leading edge (`raw_start`)
+/// or trailing edge (`raw_start + clip_duration`) to the closest snap target within `threshold_px`.
+pub fn compute_snapped_start(
+    raw_start: TimeTicks,
+    clip_duration: TimeTicks,
+    snap_targets: &[TimeTicks],
+    px_per_sec: f32,
+    threshold_px: f32,
+) -> (TimeTicks, Option<TimeTicks>) {
+    if px_per_sec <= 0.0 || threshold_px <= 0.0 || snap_targets.is_empty() {
+        return (raw_start.max(0), None);
+    }
+    let threshold_ticks = ticks_from_seconds(f64::from(threshold_px / px_per_sec)).max(1);
+    let mut best_dist = threshold_ticks + 1;
+    let mut best_start = raw_start.max(0);
+    let mut best_guide = None;
+
+    for &target in snap_targets {
+        // Snap clip start to target
+        let dist_start = (raw_start - target).abs();
+        if dist_start <= threshold_ticks && dist_start < best_dist {
+            best_dist = dist_start;
+            best_start = target.max(0);
+            best_guide = Some(target);
+        }
+        // Snap clip end to target
+        let raw_end = raw_start + clip_duration;
+        let dist_end = (raw_end - target).abs();
+        if dist_end <= threshold_ticks && dist_end < best_dist && target >= clip_duration {
+            best_dist = dist_end;
+            best_start = (target - clip_duration).max(0);
+            best_guide = Some(target);
+        }
+    }
+    (best_start, best_guide)
 }

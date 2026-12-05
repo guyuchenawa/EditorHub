@@ -899,6 +899,25 @@ extern "C" {
         input_psd_path_utf8: *const c_char,
         out_handle: *mut *mut NleRasterDocHandle,
     ) -> NleStatus;
+    pub fn nle_raster_has_stb_image() -> u32;
+    pub fn nle_raster_import_image(
+        input_path_utf8: *const c_char,
+        out_handle: *mut *mut NleRasterDocHandle,
+    ) -> NleStatus;
+    pub fn nle_raster_adjust_layer_color(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        brightness: f32,
+        contrast: f32,
+        saturation: f32,
+    ) -> NleStatus;
+    pub fn nle_audio_decode_wav_file(
+        input_wav_path_utf8: *const c_char,
+        out_interleaved_stereo: *mut f32,
+        max_frames: usize,
+        out_frames_read: *mut usize,
+        out_sample_rate: *mut u32,
+    ) -> NleStatus;
     pub fn nle_apply_color_grade_rgba8(
         params: *const NleColorGradeParams,
         rgba: *mut u8,

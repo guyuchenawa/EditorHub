@@ -1255,6 +1255,17 @@ impl MidiEngine {
         check_status(unsafe { sys::nle_midi_all_notes_off(self.raw.as_ptr()) })
     }
 
+    pub fn send_realtime_event(&self, status: u8, data1: u8, data2: u8) -> Result<(), EngineError> {
+        let ev = sys::NleMidiRealtimeEvent {
+            sample_offset: 0,
+            status,
+            data1,
+            data2,
+            _pad: 0,
+        };
+        check_status(unsafe { sys::nle_midi_send_realtime_event(self.raw.as_ptr(), &ev) })
+    }
+
     pub fn open_input_device(&self, device_index: u32) -> Result<(), EngineError> {
         check_status(unsafe { sys::nle_midi_open_input_device(self.raw.as_ptr(), device_index) })
     }
@@ -1378,6 +1389,17 @@ impl<'a> BorrowedMidiEngine<'a> {
 
     pub fn all_notes_off(&self) -> Result<(), EngineError> {
         check_status(unsafe { sys::nle_midi_all_notes_off(self.raw.as_ptr()) })
+    }
+
+    pub fn send_realtime_event(&self, status: u8, data1: u8, data2: u8) -> Result<(), EngineError> {
+        let ev = sys::NleMidiRealtimeEvent {
+            sample_offset: 0,
+            status,
+            data1,
+            data2,
+            _pad: 0,
+        };
+        check_status(unsafe { sys::nle_midi_send_realtime_event(self.raw.as_ptr(), &ev) })
     }
 
     pub fn open_input_device(&self, device_index: u32) -> Result<(), EngineError> {
@@ -1750,6 +1772,58 @@ impl RasterDocument {
         let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
         check_status(unsafe { sys::nle_raster_export_psd(self.raw.as_ptr(), c_path.as_ptr()) })
     }
+
+    pub fn import_image(path: &str) -> Result<Self, EngineError> {
+        let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+        let mut raw = ptr::null_mut();
+        check_status(unsafe { sys::nle_raster_import_image(c_path.as_ptr(), &mut raw) })?;
+        let raw = NonNull::new(raw).ok_or(EngineError::Internal)?;
+        Ok(Self { raw })
+    }
+
+    pub fn adjust_layer_color(
+        &self,
+        layer_index: u32,
+        brightness: f32,
+        contrast: f32,
+        saturation: f32,
+    ) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_raster_adjust_layer_color(
+                self.raw.as_ptr(),
+                layer_index,
+                brightness,
+                contrast,
+                saturation,
+            )
+        })
+    }
+}
+
+pub fn has_stb_image() -> bool {
+    unsafe { sys::nle_raster_has_stb_image() != 0 }
+}
+
+/// Decodes a RIFF WAV file into interleaved stereo float32 PCM (`(pcm, sample_rate)`).
+pub fn decode_wav_file(path: &str, max_frames: usize) -> Result<(Vec<f32>, u32), EngineError> {
+    if max_frames == 0 {
+        return Err(EngineError::InvalidArg);
+    }
+    let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+    let mut pcm = vec![0.0_f32; max_frames * 2];
+    let mut frames_read: usize = 0;
+    let mut sample_rate: u32 = 0;
+    check_status(unsafe {
+        sys::nle_audio_decode_wav_file(
+            c_path.as_ptr(),
+            pcm.as_mut_ptr(),
+            max_frames,
+            &mut frames_read,
+            &mut sample_rate,
+        )
+    })?;
+    pcm.truncate(frames_read * 2);
+    Ok((pcm, sample_rate))
 }
 
 /// Applies primary Lift/Gamma/Gain, BT.709 saturation, temperature, and opacity in-place via C++20.

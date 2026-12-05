@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <fstream>
 #include <numbers>
 
 #if defined(NLE_HAS_POCKETFFT)
@@ -583,6 +584,116 @@ NleStatus measure_ebu_r128_loudness(
     out_metrics.short_term_lufs = static_cast<float>(energy_to_lufs(st_mean));
     out_metrics.integrated_lufs = static_cast<float>(integrated);
     out_metrics.true_peak_dbtp = static_cast<float>(20.0 * std::log10(std::max(max_true_peak, 1e-5)));
+    return NLE_OK;
+}
+
+NleStatus decode_wav_file_stereo_f32(
+    const char* input_wav_path_utf8,
+    float* out_interleaved_stereo,
+    size_t max_frames,
+    size_t& out_frames_read,
+    uint32_t& out_sample_rate
+) {
+    out_frames_read = 0;
+    out_sample_rate = 0;
+    if (!input_wav_path_utf8 || input_wav_path_utf8[0] == '\0' ||
+        !out_interleaved_stereo || max_frames == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+
+    std::ifstream in(input_wav_path_utf8, std::ios::binary | std::ios::ate);
+    if (!in.is_open()) {
+        return NLE_ERR_IO;
+    }
+    const std::streamoff sz = in.tellg();
+    if (sz < 44) {
+        return NLE_ERR_PARSE;
+    }
+    in.seekg(0, std::ios::beg);
+    std::vector<uint8_t> buf(static_cast<size_t>(sz));
+    in.read(reinterpret_cast<char*>(buf.data()), sz);
+    if (!in.good()) {
+        return NLE_ERR_IO;
+    }
+
+    if (std::memcmp(buf.data(), "RIFF", 4) != 0 || std::memcmp(buf.data() + 8, "WAVE", 4) != 0) {
+        return NLE_ERR_PARSE;
+    }
+
+    auto rd16 = [&](size_t off) -> uint16_t {
+        return static_cast<uint16_t>(buf[off]) | (static_cast<uint16_t>(buf[off + 1]) << 8);
+    };
+    auto rd32 = [&](size_t off) -> uint32_t {
+        return static_cast<uint32_t>(buf[off]) |
+               (static_cast<uint32_t>(buf[off + 1]) << 8) |
+               (static_cast<uint32_t>(buf[off + 2]) << 16) |
+               (static_cast<uint32_t>(buf[off + 3]) << 24);
+    };
+
+    uint16_t audio_fmt = 0;
+    uint16_t num_channels = 0;
+    uint32_t sample_rate = 0;
+    uint16_t bits_per_sample = 0;
+    size_t data_offset = 0;
+    size_t data_size = 0;
+
+    size_t pos = 12;
+    while (pos + 8 <= buf.size()) {
+        const uint32_t chunk_sz = rd32(pos + 4);
+        const size_t body = pos + 8;
+        if (body + chunk_sz > buf.size()) {
+            break;
+        }
+        if (std::memcmp(buf.data() + pos, "fmt ", 4) == 0 && chunk_sz >= 16) {
+            audio_fmt = rd16(body + 0);
+            num_channels = rd16(body + 2);
+            sample_rate = rd32(body + 4);
+            bits_per_sample = rd16(body + 14);
+        } else if (std::memcmp(buf.data() + pos, "data", 4) == 0) {
+            data_offset = body;
+            data_size = chunk_sz;
+        }
+        pos = body + chunk_sz + (chunk_sz & 1u);
+    }
+
+    if (data_offset == 0 || data_size == 0 || num_channels == 0 || sample_rate == 0) {
+        return NLE_ERR_PARSE;
+    }
+    const size_t bytes_per_sample = bits_per_sample / 8;
+    const size_t frame_bytes = static_cast<size_t>(num_channels) * bytes_per_sample;
+    if (frame_bytes == 0 || !((audio_fmt == 1 && (bits_per_sample == 16 || bits_per_sample == 24)) ||
+                              (audio_fmt == 3 && bits_per_sample == 32))) {
+        return NLE_ERR_UNSUPPORTED;
+    }
+
+    const size_t total_frames = std::min(max_frames, data_size / frame_bytes);
+    auto read_sample = [&](size_t off) -> float {
+        if (audio_fmt == 1 && bits_per_sample == 16) {
+            const int16_t v = static_cast<int16_t>(rd16(off));
+            return static_cast<float>(v) / 32768.0f;
+        }
+        if (audio_fmt == 1 && bits_per_sample == 24) {
+            int32_t v = static_cast<int32_t>(buf[off]) |
+                        (static_cast<int32_t>(buf[off + 1]) << 8) |
+                        (static_cast<int32_t>(buf[off + 2]) << 16);
+            if (v & 0x800000) v |= ~0xFFFFFF;
+            return static_cast<float>(v) / 8388608.0f;
+        }
+        float f = 0.0f;
+        std::memcpy(&f, buf.data() + off, sizeof(float));
+        return std::clamp(f, -1.0f, 1.0f);
+    };
+
+    for (size_t i = 0; i < total_frames; ++i) {
+        const size_t f_off = data_offset + i * frame_bytes;
+        const float left = read_sample(f_off);
+        const float right = (num_channels >= 2) ? read_sample(f_off + bytes_per_sample) : left;
+        out_interleaved_stereo[i * 2 + 0] = left;
+        out_interleaved_stereo[i * 2 + 1] = right;
+    }
+
+    out_frames_read = total_frames;
+    out_sample_rate = sample_rate;
     return NLE_OK;
 }
 
