@@ -189,4 +189,14 @@
   - *S05 Verified*: `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` **PASSED**; native CTest **1/1 passed** (`1.39s`, 0 warnings); `cargo check --workspace --tests` (0 warnings); `cargo test --workspace` **56/56 passed**; `--headless-smoke` **PASSED**.
 - [x] **S06** ([specs/S06_picture_selection_fill_and_cow_layer_ops.md](specs/S06_picture_selection_fill_and_cow_layer_ops.md)) — `antigravity-lead`: Implemented C++20 CoW sparse raster layer reorder (`nle_raster_move_layer`), `O(tile_ptrs)` layer duplication (`nle_raster_duplicate_layer`), and rectangular selection fill/clear (`nle_raster_fill_rect`, preserving sparsity on `a == 0`); bound safe Rust FFI and added Picture workspace `Select` marquee tool, `Fill Sel`/`Clear Sel`, `Import Image`, and per-layer `Dup`/`Up`/`Down` controls.
   - *S06 Verified*: `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` **PASSED**; native CTest **1/1 passed** (`1.37s`, 0 warnings); isolated fallback CTest (`ALL OFF`) **1/1 passed** (`1.21s`, 0 warnings); `cargo check --workspace --tests` (0 warnings); `cargo test --workspace` **57/57 passed**; `--headless-smoke` **PASSED**.
-- [ ] **S07** ([specs/S07_wave2_readme_verification_and_release_audit.md](specs/S07_wave2_readme_verification_and_release_audit.md)) — `antigravity-lead`: Concise `README.md` update, full C11/CTest/Rust verification gate, and `< 400 MB` Windows dual-package rebuild & audit.
+- [x] **S07** ([specs/S07_wave2_readme_verification_and_release_audit.md](specs/S07_wave2_readme_verification_and_release_audit.md)) — `antigravity-lead`: Updated user-facing `README.md` (`S` Magnetic Snap shortcut, Audio WAV I/O, Piano Roll CC automation, Picture Marquee selection & CoW layer ops), passed full verification matrix (`gcc -std=c11 -Wall -Wextra -Wpedantic -Werror`, native CTest `1/1`, isolated fallback CTest `1/1`, `cargo test --workspace` **57/57**, `nle-core` strictly 4 deps, `openssl-sys` absent, isolated-PATH Release `--headless-smoke` on both portable & `Setup.exe`), and verified `< 400 MB` Wave-2 footprint:
+
+| S07 Wave-2 Release Component | Artifact Path | Exact Size (Bytes) | Size (MiB) | Budget / Status |
+| :--- | :--- | ---: | ---: | :--- |
+| **Main Binary** (includes statically linked `libnle_engine.a`) | `dist/EditorHub/EditorHub.exe` | 14,098,432 | 13.45 MiB | `< 60 MB` (PASS) |
+| *— Static C++20 Engine Lib* | *`cpp/nle-engine/build/libnle_engine.a`* | *1,566,962* | *1.49 MiB* | *Linked into `EditorHub.exe`* |
+| **FFmpeg Runtime DLLs** (5 LGPL shared DLLs) | `dist/EditorHub/*.dll` | 92,338,176 | 88.06 MiB | `<= 110 MB` (PASS) |
+| **Built-in Assets** (`plugins/*.json`, `effects/*.json`) | `dist/EditorHub/plugins/` | 2,979 | 0.003 MiB | `< 50 MB` (PASS) |
+| **Total Unpacked Portable Footprint** | `dist/EditorHub/` | **106,439,587** | **101.51 MiB** | **`< 400 MB` (PASS; ~298.49 MiB headroom)** |
+| **Single-File Windows Setup EXE** (`SHA256: d2bf85b3...eeed22f`) | `dist/EditorHub-1.0.1-win64-Setup.exe` | 46,352,889 | 44.21 MiB | E2E Isolated Smoke PASS |
+| **Portable ZIP Archive** (`SHA256: 27523204...8d08f93`) | `dist/EditorHub-1.0.1-win64-portable.zip` | 45,209,753 | 43.12 MiB | Isolated Smoke PASS |
