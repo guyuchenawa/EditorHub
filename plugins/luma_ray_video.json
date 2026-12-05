@@ -1,0 +1,103 @@
+{
+  "schema_version": "1.0",
+  "id": "luma-ray-video",
+  "name": "Luma Ray Video",
+  "version": "1.0.0",
+  "description": "Declarative text-to-video, image-to-video, and first-last-frame manifest for an OpenAI-compatible Luma-style endpoint. Credentials stay in the OS keyring; this file stores no API key.",
+  "capabilities": ["text_to_video", "image_to_video", "first_last_frame"],
+  "default_base_url": "https://api.example.com/luma/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/generations",
+      "headers": {
+        "Content-Type": "application/json",
+        "Accept": "application/json"
+      },
+      "body_template": {
+        "model": "{{param.model}}",
+        "prompt": "{{param.prompt}}",
+        "aspect_ratio": "{{param.aspect_ratio}}",
+        "duration": "{{param.duration}}",
+        "loop": "{{param.loop}}",
+        "keyframes": {
+          "frame0": {
+            "type": "image",
+            "url": "{{input.first_frame_base64}}"
+          },
+          "frame1": {
+            "type": "image",
+            "url": "{{input.last_frame_base64}}"
+          }
+        }
+      },
+      "response_mapping": {
+        "job_id": "$.id",
+        "status": "$.state",
+        "video_url": "$.assets.video",
+        "error_message": "$.failure_reason"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/generations/{{job_id}}",
+      "interval_ms": 2000,
+      "timeout_secs": 360,
+      "response_mapping": {
+        "status": "$.state",
+        "progress": "$.progress",
+        "video_url": "$.assets.video",
+        "error_message": "$.failure_reason"
+      },
+      "status_values": {
+        "pending": ["queued", "dreaming", "processing"],
+        "succeeded": ["completed", "succeeded"],
+        "failed": ["failed", "error"]
+      }
+    }
+  },
+  "parameters": [
+    {
+      "key": "model",
+      "label": "Model",
+      "type": "select",
+      "default": "ray-2",
+      "options": ["ray-2", "ray-flash-2", "ray-1-6"],
+      "allow_custom": true,
+      "required": true
+    },
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "type": "multiline_text",
+      "placeholder": "Describe the shot and camera move...",
+      "required": true
+    },
+    {
+      "key": "aspect_ratio",
+      "label": "Aspect Ratio",
+      "type": "select",
+      "default": "16:9",
+      "options": ["16:9", "9:16", "1:1", "4:3", "21:9"]
+    },
+    {
+      "key": "duration",
+      "label": "Duration",
+      "type": "select",
+      "default": "5s",
+      "options": ["5s", "9s"]
+    },
+    {
+      "key": "loop",
+      "label": "Loop",
+      "type": "bool",
+      "default": false
+    }
+  ]
+}
