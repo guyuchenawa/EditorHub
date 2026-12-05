@@ -1,0 +1,104 @@
+{
+  "schema_version": "1.0",
+  "id": "kling-motion-video",
+  "name": "Kling Motion Video",
+  "version": "1.0.0",
+  "description": "Declarative text-to-video and image-to-video manifest for an OpenAI-compatible Kling-style motion endpoint. Credentials stay in the OS keyring; this file stores no API key.",
+  "capabilities": ["text_to_video", "image_to_video"],
+  "default_base_url": "https://api.example.com/kling/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/videos",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body_template": {
+        "model": "{{param.model}}",
+        "prompt": "{{param.prompt}}",
+        "negative_prompt": "{{param.negative_prompt}}",
+        "aspect_ratio": "{{param.aspect_ratio}}",
+        "duration": "{{param.duration}}",
+        "cfg_scale": "{{param.cfg_scale}}",
+        "image": "{{input.first_frame_base64}}"
+      },
+      "response_mapping": {
+        "job_id": "$.data.task_id",
+        "status": "$.data.task_status",
+        "video_url": "$.data.task_result.videos[0].url",
+        "error_message": "$.message"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/videos/{{job_id}}",
+      "interval_ms": 3000,
+      "timeout_secs": 420,
+      "response_mapping": {
+        "status": "$.data.task_status",
+        "progress": "$.data.progress",
+        "video_url": "$.data.task_result.videos[0].url",
+        "error_message": "$.data.task_status_msg"
+      },
+      "status_values": {
+        "pending": ["submitted", "processing", "queued"],
+        "succeeded": ["succeed", "succeeded", "completed"],
+        "failed": ["failed", "error"]
+      }
+    }
+  },
+  "parameters": [
+    {
+      "key": "model",
+      "label": "Model",
+      "type": "select",
+      "default": "kling-v1-6",
+      "options": ["kling-v1-6", "kling-v1-5", "kling-v2-master"],
+      "allow_custom": true,
+      "required": true
+    },
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "type": "multiline_text",
+      "placeholder": "Subject, motion, lens, and lighting...",
+      "required": true
+    },
+    {
+      "key": "negative_prompt",
+      "label": "Negative Prompt",
+      "type": "text",
+      "default": "blur, watermark, extra limbs",
+      "required": false
+    },
+    {
+      "key": "aspect_ratio",
+      "label": "Aspect Ratio",
+      "type": "select",
+      "default": "16:9",
+      "options": ["16:9", "9:16", "1:1"]
+    },
+    {
+      "key": "duration",
+      "label": "Duration (sec)",
+      "type": "slider_int",
+      "default": 5,
+      "min": 5,
+      "max": 10
+    },
+    {
+      "key": "cfg_scale",
+      "label": "Guidance",
+      "type": "slider_float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    }
+  ]
+}

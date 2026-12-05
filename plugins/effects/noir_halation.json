@@ -1,0 +1,13 @@
+{
+  "id": "noir-halation-fx",
+  "name": "Noir Halation",
+  "version": "1.0.0",
+  "description": "Sandboxed script effect: lifted contrast, a thin warm wash, soft halation vignette, and faint scanlines. No filesystem or network access.",
+  "ops": [
+    { "op": "contrast", "factor": 1.35 },
+    { "op": "sepia", "strength": 0.18 },
+    { "op": "brightness", "delta": 0.04 },
+    { "op": "vignette", "strength": 0.7 },
+    { "op": "scanlines", "intensity": 0.12, "pitch": 3 }
+  ]
+}

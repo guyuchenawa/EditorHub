@@ -1,0 +1,63 @@
+name: EditorHub CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows-mingw-x64:
+    name: Windows x64 MinGW-w64
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: gcc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 GCC, CMake, and Ninja
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+
+      - name: Install Rust with the gnu target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: C11 ABI syntax check
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only cpp/nle-engine/include/nle_engine_c_api.h
+
+      - name: CTest (MinGW-w64 Ninja)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          cmake -S cpp/nle-engine -B cpp/nle-engine/build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=gcc `
+            -DCMAKE_CXX_COMPILER=g++ `
+            -DNLE_BUILD_TESTS=ON
+          cmake --build cpp/nle-engine/build
+          ctest --test-dir cpp/nle-engine/build --output-on-failure
+
+      - name: cargo test --workspace
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          cargo test --workspace --target x86_64-pc-windows-gnu
+
+      - name: Headless smoke
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          cargo run -p nle-app --target x86_64-pc-windows-gnu -- --headless-smoke

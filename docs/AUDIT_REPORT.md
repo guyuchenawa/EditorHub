@@ -1,0 +1,92 @@
+# EditorHub S03 Audit Report
+
+Auditor: `cursor-partner`  
+Spec: `specs/S03_cursor_audit_ecosystem_ci.md`  
+Branch: `feat/cursor-collab`  
+Date: 2026-12-06  
+Verdict: **PASS**. No core redline defect in `cpp/nle-engine/src/` or the Rust crates. Three control-plane observations are recorded below for `antigravity-lead`; none of them violate the C11 ABI, the real-time audio redline, the bundle budget, OpenSSL, Liquid Glass, or API-key persistence rules.
+
+## EH-AUDIT-001
+
+### C11 ABI (`nle_engine_c_api.h`, `c_api.cpp`)
+
+`cpp/nle-engine/include/nle_engine_c_api.h` is a pure C11 header. The `extern "C"` block is guarded by `__cplusplus`. Public types are enums, POD structs, and opaque pointers. The header does not mention C++ STL types, exceptions, templates, or references. Every status-returning entry point uses `NleStatus` instead of throwing across the FFI.
+
+`cpp/nle-engine/src/c_api.cpp` wraps fallible work in `ffi_guard`, which is `noexcept` and maps `std::bad_alloc` to `NLE_ERR_OUT_OF_MEMORY` and every other exception to `NLE_ERR_INTERNAL`. Destroy functions accept null (`delete` of a null pointer). Create functions reject a null out-handle before writing. Media, audio, LUT, MIDI, raster, and VST3 entry points checked in this pass reject null handles and null required out-parameters with `NLE_ERR_INVALID_ARG`.
+
+Bounds checks confirmed in the implementation behind the ABI:
+
+- Audio create rejects `sample_rate == 0` and `channels == 0` or `channels > 8`.
+- Raster create rejects width or height below 16.
+- Proxy URI output rejects a capacity below 2 and copies with `min(size, cap - 1)` plus a trailing NUL.
+- Peak extraction writes `min(needed_bins, max_bins)` and refuses a null bin-count pointer before any write.
+- NV12 conversion rejects a null plane, a zero dimension, `y_stride < width`, and `out_stride < width * 4`.
+- LUT apply rejects a null pixel buffer. `.cube` parse rejects a missing size, a size outside `[2, 129]`, a 1D LUT, and a sample count that does not match `N³`.
+
+Standalone coverage lives in `crates/nle-engine-ffi/tests/abi_null_bounds.rs`. It calls the C ABI directly for the null and range cases and does not modify `crates/*/src/`.
+
+### miniaudio real-time callback
+
+`miniaudio_data_callback` in `cpp/nle-engine/src/audio/audio_device_miniaudio.cpp` only null-checks the device, the output buffer, and the user-data pointer, then calls `AudioEngine::render_mix_device`. That path is `render_mix_core`:
+
+- The SPSC ring is filled at construction (`std::vector` storage lives on the engine, not in the callback). `push_frames` / `pop_frames` use atomics only.
+- Underruns are `memset` to silence. No `new`, `malloc`, or container growth.
+- DSP coefficients are published with a double-buffered atomic bank from `set_dsp_chain` (control thread). The callback only reads the active bank and updates consumer-local biquad state stored in a fixed `std::array`.
+- `device_mutex_` is taken in `start_device` and `stop_device` only. The callback does not lock it. `render_mix_external` returns `NLE_ERR_INTERNAL` while the device is running so the ring keeps a single consumer.
+- The embedded MIDI render (`MidiEngine::render_realtime_add`) pops a fixed-capacity lock-free queue, renders a 64-voice `std::array` polysynth, and adds the metronome. Hardware MIDI (`winmm_midi_in_proc`) only pushes that queue. `hw_mutex_` is not taken on the audio thread.
+- TinySoundFont voices are capped with `tsf_set_max_voices(next, 64)` at soundfont load time, before playback.
+
+`std::pow` inside the compressor branch is a libm call on already-resident floats. It does not allocate and does not take a lock.
+
+### API key isolation
+
+- `AiGenerationMetadata` and `RecentProjectsList` have no secret field. `crates/nle-core/tests/api_key_isolation.rs` serializes a placeholder clip and a recent-project list and asserts the literal secret and an `"api_key"` field are absent.
+- Plugin manifests keep `{{api_key}}` as a request-time placeholder. `plugins/kling_motion_video.json`, `plugins/luma_ray_video.json`, `plugins/openai_compat_video.json`, `plugins/effects/*.json`, `assets/luts/*.cube`, and `.cursor/mcp.json` contain no literal key.
+- `SecretKey` debug and display format as `[REDACTED]`. `AiJobRunner` logs `redact_headers_for_log(...)`, which replaces `Authorization`, `X-Api-Key`, `Api-Key`, and any header whose name contains `token`.
+- `reqwest` is built with `rustls-tls` only. `openssl` / `openssl-sys` are not workspace dependencies.
+- UI theme comments and `theme.rs` keep opaque Pro Solid Dark surfaces. This pass did not add blur, translucency, or glow.
+
+### Non-redline observations (not DEFECT)
+
+These are outside the audio callback and outside the persisted-secret redline. They are left for `antigravity-lead` because `cpp/nle-engine/src/` and `crates/*/src/` are outside this agent's write scope.
+
+1. `MidiEngine::open_input_device` holds `hw_mutex_` and then calls `close_input_device`, which locks the same non-recursive `std::mutex`. Re-opening an already open device deadlocks on the control thread. The audio callback never calls this pair.
+2. `InMemoryCredentialStore` derives `Debug` over a `HashMap<String, String>`, so a debug print of the test double shows the raw key. `OsKeyringStore` does not keep the secret in the struct, and the HTTP log path redacts headers. A custom `Debug` impl on the in-memory store would match `SecretKey`.
+3. `nv12_to_rgba8_bt709` does not check `uv_stride` against the chroma width, and `width * 4` is a `uint32_t` multiply. Real frame sizes used by the editor are far below the wrap point. The null, zero-size, and `y_stride` checks do hold.
+
+## EH-ECO-001
+
+| Asset | Role |
+| --- | --- |
+| `plugins/kling_motion_video.json` | Declarative T2V + I2V manifest, schema 1.0, bearer placeholder only |
+| `plugins/luma_ray_video.json` | Declarative T2V + I2V + first/last frame manifest, schema 1.0 |
+| `plugins/effects/noir_halation.json` | Sandboxed script effect, 5 ops (limit 32), no I/O |
+| `assets/luts/editorhub_neutral.cube` | 17³ neutral contrast LUT |
+| `assets/luts/editorhub_tungsten.cube` | 17³ warm LUT |
+| `assets/luts/editorhub_moonlight.cube` | 17³ cool LUT |
+
+Unpacked LUT pack size: **398,220 bytes** (under 1 MB). Base URLs are `https://api.example.com/...`. No API key material is stored in these files.
+
+`crates/nle-plugin/tests/ecosystem_boundary.rs` loads every top-level manifest, executes Noir Halation, rejects a 33-op script, and scans the LUT directory. When `.cursor/mcp.json` is present in the worktree, the same test rejects API-key material there. The local file only lists the agent-hub URL.
+
+## EH-CI-001
+
+`.github/workflows/ci.yml` is a Windows x64 job that installs MinGW-w64 GCC, CMake, and Ninja, then runs:
+
+1. `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only` on `nle_engine_c_api.h`
+2. Ninja `CTest` for `cpp/nle-engine`
+3. `cargo test --workspace --target x86_64-pc-windows-gnu`
+4. `cargo run -p nle-app --target x86_64-pc-windows-gnu -- --headless-smoke`
+
+## Verification gate
+
+Local commands use PATH prefixed with `%USERPROFILE%\.cargo\bin`, `C:\ProgramData\mingw64\mingw64\bin`, and `%LOCALAPPDATA%\Microsoft\WinGet\Links`. Toolchain: MinGW-w64 GCC 15.2.0.
+
+| Check | Result |
+| --- | --- |
+| `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only cpp/nle-engine/include/nle_engine_c_api.h` | PASS (no diagnostics) |
+| `ctest --test-dir cpp/nle-engine/build --output-on-failure` | PASS, 1/1 `nle_engine_unit_tests` in 1.61 s |
+| `cargo test --workspace` | PASS, 67 tests, 0 failed |
+| `cargo run -p nle-app -- --headless-smoke` | PASS, `plugins=3`, preview 640×360, engine 1.0.1 |
+
+Headless smoke loaded the existing Veo manifest plus the two new manifests (`plugins=3`). The LUT pack on disk is 398,220 bytes.
