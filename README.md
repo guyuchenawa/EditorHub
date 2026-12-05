@@ -21,7 +21,7 @@ A lightweight (`< 400 MB`), Premiere-class Non-Linear Video Editor powered by a 
 
 ## Quick Start (Windows)
 
-Download the latest build from [GitHub Releases](https://github.com/guyuchenawa/editor/releases):
+Download the latest build from [GitHub Releases](https://github.com/guyuchenawa/editorhub/releases):
 
 - **Installer**: Run `AntigravityNLE-0.1.0-win64-Setup.exe` (installs to `%LOCALAPPDATA%\AntigravityNLE`, creates a Desktop shortcut, and launches the app).
 - **Portable**: Extract `AntigravityNLE-0.1.0-win64-portable.zip` and run `AntigravityNLE.exe`.
