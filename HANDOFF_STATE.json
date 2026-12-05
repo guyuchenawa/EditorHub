@@ -1,0 +1,12 @@
+{
+    "active_lead":  "antigravity-lead",
+    "status":  "RUNNING",
+    "current_spec":  "PROGRESS.md",
+    "current_step":  "C++20 pixel pipeline sink, Pro Solid Dark UI polish, and Failover protocol active",
+    "last_checkpoint_branch":  "main",
+    "last_checkpoint_commit":  "20cf5e72ca08f663a68d29eea39092525a615713",
+    "last_heartbeat_utc":  "2026-12-05T14:20:23Z",
+    "lease_timeout_minutes":  10,
+    "handoff_reason":  null,
+    "next_exact_action":  "Implement magnetic timeline snapping (S hotkey + snap guide line) in crates/nle-ui/src/workspace.rs with unit tests and poll cursor-partner on Agent Hub"
+}
