@@ -1,12 +1,12 @@
-# Antigravity NLE
+# EditorHub
 
 A lightweight (`< 400 MB`), Premiere-class Non-Linear Video Editor powered by a **C++20 core media/audio/processing engine** and a **Rust Windows 11 Fluent Dark UI** (`egui`/`eframe` + `wgpu`).
 
 ## Highlights
 
 - **Ultra-Lightweight Footprint**:
-  - Single-file Windows Setup Installer (`AntigravityNLE-0.1.0-win64-Setup.exe`): **~43.6 MiB**
-  - Portable Unpacked Package (`AntigravityNLE/`): **~100.3 MiB** (`AntigravityNLE.exe` 12.28 MiB + FFmpeg 7.1.5 LGPL shared DLLs 88.06 MiB), well under the 400 MB budget.
+  - Single-file Windows Setup Installer (`EditorHub-0.1.0-win64-Setup.exe`): **~43.6 MiB**
+  - Portable Unpacked Package (`EditorHub/`): **~100.3 MiB** (`EditorHub.exe` 12.28 MiB + FFmpeg 7.1.5 LGPL shared DLLs 88.06 MiB), well under the 400 MB budget.
 - **Hybrid C++20 + Rust Architecture** (see [ARCHITECTURE.md](ARCHITECTURE.md)):
   - **`cpp/nle-engine` (C++20 / CMake / Ninja / Pure C11 ABI)**:
     - Hardware-accelerated media decode (D3D11VA -> SW fallback), LRU frame cache, proxy transcoding, single-frame extraction via FFmpeg `n7.1.5`.
@@ -21,10 +21,10 @@ A lightweight (`< 400 MB`), Premiere-class Non-Linear Video Editor powered by a 
 
 ## Quick Start (Windows)
 
-Download the latest build from [GitHub Releases](https://github.com/guyuchenawa/editorhub/releases):
+Download the latest build from [GitHub Releases](https://github.com/guyuchenawa/EditorHub/releases):
 
-- **Installer**: Run `AntigravityNLE-0.1.0-win64-Setup.exe` (installs to `%LOCALAPPDATA%\AntigravityNLE`, creates a Desktop shortcut, and launches the app).
-- **Portable**: Extract `AntigravityNLE-0.1.0-win64-portable.zip` and run `AntigravityNLE.exe`.
+- **Installer**: Run `EditorHub-0.1.0-win64-Setup.exe` (installs to `%LOCALAPPDATA%\EditorHub`, creates a Desktop shortcut, and launches the app).
+- **Portable**: Extract `EditorHub-0.1.0-win64-portable.zip` and run `EditorHub.exe`.
 
 ## Building from Source (Windows x64)
 

@@ -752,7 +752,7 @@ mod tests {
 
         // Subtitles SRT round-trip & ASS export
         let cues = vec![
-            SubtitleCue::new(ticks_from_seconds(0.5), ticks_from_seconds(2.25), "Hello Antigravity NLE"),
+            SubtitleCue::new(ticks_from_seconds(0.5), ticks_from_seconds(2.25), "Hello EditorHub"),
             SubtitleCue::new(ticks_from_seconds(3.0), ticks_from_seconds(4.75), "Offline Whisper Captions"),
         ];
         history
@@ -760,7 +760,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             project.active_sequence().subtitles.cue_at(ticks_from_seconds(1.0)).map(|c| c.text.as_str()),
-            Some("Hello Antigravity NLE")
+            Some("Hello EditorHub")
         );
 
         let srt = project.active_sequence().subtitles.export_srt();

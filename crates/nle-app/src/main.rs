@@ -1612,7 +1612,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
-            .with_title("Antigravity NLE — C++20 Engine + AI Plugin Studio")
+            .with_title("EditorHub — C++20 Engine + AI Plugin Studio")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1024.0, 680.0]),
         ..Default::default()
@@ -1620,7 +1620,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 
     let project_dir = resolve_project_dir();
     eframe::run_native(
-        "Antigravity NLE",
+        "EditorHub",
         native_options,
         Box::new(move |_cc| Ok(Box::new(AppController::new(project_dir)?))),
     )?;

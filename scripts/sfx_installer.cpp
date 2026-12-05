@@ -1,4 +1,4 @@
-// Minimal native Windows C++20 Self-Extracting Installer Stub for Antigravity NLE.
+// Minimal native Windows C++20 Self-Extracting Installer Stub for EditorHub.
 // Layout of Setup EXE: [stub.exe bytes][payload.zip bytes][uint64_t payload_size][8-byte magic "NLESFX01"]
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -93,8 +93,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (install_dir.empty()) {
         const std::wstring local_app = get_env_w(L"LOCALAPPDATA");
         install_dir = local_app.empty()
-            ? (std::filesystem::temp_directory_path() / L"AntigravityNLE")
-            : (std::filesystem::path(local_app) / L"AntigravityNLE");
+            ? (std::filesystem::temp_directory_path() / L"EditorHub")
+            : (std::filesystem::path(local_app) / L"EditorHub");
     }
 
     const std::filesystem::path self_path = get_self_path();
@@ -117,7 +117,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         payload_size == 0 ||
         static_cast<uint64_t>(total_size - 16) < payload_size) {
         if (!no_launch) {
-            MessageBoxW(nullptr, L"Invalid or corrupted Antigravity NLE installer payload.", L"Antigravity NLE Setup", MB_ICONERROR);
+            MessageBoxW(nullptr, L"Invalid or corrupted EditorHub installer payload.", L"EditorHub Setup", MB_ICONERROR);
         }
         return 4;
     }
@@ -129,7 +129,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     const std::filesystem::path temp_zip =
-        std::filesystem::temp_directory_path() / L"AntigravityNLE_payload.zip";
+        std::filesystem::temp_directory_path() / L"EditorHub_payload.zip";
     {
         std::ofstream out(temp_zip, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
@@ -156,17 +156,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::filesystem::remove(temp_zip, ec);
     if (tar_rc != 0) {
         if (!no_launch) {
-            MessageBoxW(nullptr, L"Failed to extract Antigravity NLE files.", L"Antigravity NLE Setup", MB_ICONERROR);
+            MessageBoxW(nullptr, L"Failed to extract EditorHub files.", L"EditorHub Setup", MB_ICONERROR);
         }
         return 8;
     }
 
-    const std::filesystem::path app_exe = install_dir / L"AntigravityNLE.exe";
+    const std::filesystem::path app_exe = install_dir / L"EditorHub.exe";
     if (!no_shortcut) {
         const std::wstring ps_cmd =
             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \""
             L"$ws = New-Object -ComObject WScript.Shell; "
-            L"$lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Antigravity NLE.lnk'); "
+            L"$lnk = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\EditorHub.lnk'); "
             L"$lnk.TargetPath = '" + app_exe.wstring() + L"'; "
             L"$lnk.WorkingDirectory = '" + install_dir.wstring() + L"'; "
             L"$lnk.Save()\"";

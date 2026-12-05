@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
-  Packages Antigravity NLE for Windows (x86_64):
-    1. Standalone portable folder: dist/AntigravityNLE/AntigravityNLE.exe (+ 5 FFmpeg DLLs + plugins/)
-    2. Single-file Windows Setup EXE: dist/AntigravityNLE-0.1.0-win64-Setup.exe (via Windows IExpress)
+  Packages EditorHub for Windows (x86_64):
+    1. Standalone portable folder: dist/EditorHub/EditorHub.exe (+ 5 FFmpeg DLLs + plugins/)
+    2. Portable ZIP archive: dist/EditorHub-0.1.0-win64-portable.zip
+    3. Single-file Windows Setup EXE: dist/EditorHub-0.1.0-win64-Setup.exe (native C++20 SFX stub)
 #>
 param(
     [switch]$SkipBuild,
@@ -22,7 +23,7 @@ try {
     }
 
     $distRoot = Join-Path $repoRoot "dist"
-    $stageDir = Join-Path $distRoot "AntigravityNLE"
+    $stageDir = Join-Path $distRoot "EditorHub"
     $stagePlugins = Join-Path $stageDir "plugins"
     $stageEffects = Join-Path $stagePlugins "effects"
 
@@ -32,7 +33,7 @@ try {
 
     $srcExe = Join-Path $repoRoot "target\release\nle-app.exe"
     if (-not (Test-Path $srcExe)) { throw "Missing release binary: $srcExe" }
-    Copy-Item -Force $srcExe (Join-Path $stageDir "AntigravityNLE.exe")
+    Copy-Item -Force $srcExe (Join-Path $stageDir "EditorHub.exe")
 
     # Copy the 5 required FFmpeg runtime DLLs
     $dllSearchDir = Join-Path $repoRoot "target\release"
@@ -63,7 +64,7 @@ try {
     $savedPath = $env:PATH
     try {
         $env:PATH = "C:\Windows\System32;C:\Windows"
-        $p = Start-Process -FilePath (Join-Path $stageDir "AntigravityNLE.exe") `
+        $p = Start-Process -FilePath (Join-Path $stageDir "EditorHub.exe") `
             -ArgumentList "--headless-smoke" `
             -WorkingDirectory $env:TEMP `
             -Wait -PassThru -NoNewWindow
@@ -93,7 +94,7 @@ try {
         throw "Failed to compile C++20 SFX stub"
     }
 
-    $setupExe = Join-Path $distRoot "AntigravityNLE-$Version-win64-Setup.exe"
+    $setupExe = Join-Path $distRoot "EditorHub-$Version-win64-Setup.exe"
     if (Test-Path $setupExe) { Remove-Item -Force $setupExe }
 
     # Concatenate [sfx_stub.exe][payload.zip][uint64 payload_size]["NLESFX01"]
@@ -118,8 +119,14 @@ try {
 
     Remove-Item -Recurse -Force $sfxTmp
 
+    # Also create portable ZIP archive
+    $portableZip = Join-Path $distRoot "EditorHub-$Version-win64-portable.zip"
+    if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
+    tar.exe -a -cf $portableZip -C $distRoot "EditorHub"
+    if ($LASTEXITCODE -ne 0) { throw "tar.exe failed to create $portableZip" }
+
     # End-to-end test the single-file Setup EXE into a temp directory
-    $verifyDir = Join-Path $env:TEMP "AntigravityNLE_SetupVerify"
+    $verifyDir = Join-Path $env:TEMP "EditorHub_SetupVerify"
     if (Test-Path $verifyDir) { Remove-Item -Recurse -Force $verifyDir }
     $inst = Start-Process -FilePath $setupExe `
         -ArgumentList "--install-dir `"$verifyDir`" --no-shortcut --no-launch" `
@@ -130,7 +137,7 @@ try {
     $savedPath2 = $env:PATH
     try {
         $env:PATH = "C:\Windows\System32;C:\Windows"
-        $smoke2 = Start-Process -FilePath (Join-Path $verifyDir "AntigravityNLE.exe") `
+        $smoke2 = Start-Process -FilePath (Join-Path $verifyDir "EditorHub.exe") `
             -ArgumentList "--headless-smoke" `
             -WorkingDirectory $env:TEMP `
             -Wait -PassThru -NoNewWindow
@@ -145,12 +152,14 @@ try {
 
     # Size summary
     $unpackedBytes = (Get-ChildItem -Recurse -File $stageDir | Measure-Object -Property Length -Sum).Sum
-    $exeBytes = (Get-Item (Join-Path $stageDir "AntigravityNLE.exe")).Length
+    $exeBytes = (Get-Item (Join-Path $stageDir "EditorHub.exe")).Length
     $setupBytes = (Get-Item $setupExe).Length
+    $zipBytes = (Get-Item $portableZip).Length
     Write-Host ""
     Write-Host "=== WINDOWS PACKAGE READY ==="
-    Write-Host "Portable EXE  : $(Join-Path $stageDir 'AntigravityNLE.exe') ($([math]::Round($exeBytes / 1MB, 2)) MiB)"
+    Write-Host "Portable EXE  : $(Join-Path $stageDir 'EditorHub.exe') ($([math]::Round($exeBytes / 1MB, 2)) MiB)"
     Write-Host "Portable Dir  : $stageDir ($([math]::Round($unpackedBytes / 1MB, 2)) MiB total, budget < 400 MiB)"
+    Write-Host "Portable ZIP  : $portableZip ($([math]::Round($zipBytes / 1MB, 2)) MiB)"
     Write-Host "Single Setup  : $setupExe ($([math]::Round($setupBytes / 1MB, 2)) MiB single-file installer)"
 } finally {
     Pop-Location
