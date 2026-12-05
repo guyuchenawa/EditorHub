@@ -1764,7 +1764,7 @@ mod tests {
 
     #[test]
     fn ffi_engine_decode_cache_and_zero_copy_slice() {
-        assert_eq!(engine_version(), (1, 0, 0));
+        assert_eq!(engine_version(), (1, 0, 1));
         let engine = NleEngine::new(EngineConfig::default()).expect("engine create");
         let uri = "synthetic://bars?w=64&h=36&fps=30&dur=5";
         let info = engine.probe(uri).expect("probe");

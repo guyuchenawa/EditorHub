@@ -26,7 +26,7 @@ void check(bool cond, const char* expr, int line) {
 void test_engine_lifecycle_and_null_guards() {
     uint32_t maj = 99, min = 99, pat = 99;
     nle_engine_version(&maj, &min, &pat);
-    NLE_EXPECT(maj == 1 && min == 0 && pat == 0);
+    NLE_EXPECT(maj == 1 && min == 0 && pat == 1);
 
     NLE_EXPECT(nle_engine_create(nullptr, nullptr) == NLE_ERR_INVALID_ARG);
     NLE_EXPECT(nle_media_probe(nullptr, "synthetic://bars", nullptr) == NLE_ERR_INVALID_ARG);

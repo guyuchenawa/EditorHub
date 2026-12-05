@@ -1,20 +1,42 @@
 //! Non-blocking channel DTOs isolating `nle-ui` from engine crates.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use nle_core::{
     AiGenerationMode, AudioTrackMixerState, BezierMaskData, BlendMode, ClipId, ColorGradeParams,
-    HslSecondaryParams, MidiNote, MidiNoteId, MidiQuantizeGrid, Sequence, SmartMatteParams,
-    TimeTicks, TrackId, TrimEdge,
+    HslSecondaryParams, MidiNote, MidiNoteId, MidiQuantizeGrid, RecentProjectEntry, Sequence,
+    SmartMatteParams, TimeTicks, TrackId, TrimEdge, WorkspaceMode,
 };
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum WorkspaceMode {
-    Photo,
+pub enum AppScreen {
     #[default]
-    Video,
-    Audio,
+    Home,
+    Workspace(WorkspaceMode),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkspacePreset {
+    Video {
+        width: u32,
+        height: u32,
+        fps: u32,
+        label: String,
+    },
+    Audio {
+        sample_rate: u32,
+        bpm: f64,
+        focus_midi: bool,
+        focus_denoise: bool,
+        label: String,
+    },
+    Picture {
+        width: u32,
+        height: u32,
+        label: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -149,6 +171,8 @@ pub struct PreviewFrame {
 /// Immutable state snapshot pushed from `nle-app` into `nle-ui` each frame.
 #[derive(Debug, Clone)]
 pub struct UiSnapshot {
+    pub app_screen: AppScreen,
+    pub recent_projects: Vec<RecentProjectEntry>,
     pub project_name: String,
     pub sequence: Sequence,
     pub is_playing: bool,
@@ -426,4 +450,15 @@ pub enum UiCommand {
     PhotoExportPng,
     PhotoExportPsd,
     TogglePhotoOverlayOnVideo,
+    EnterWorkspace {
+        mode: WorkspaceMode,
+        preset: Option<WorkspacePreset>,
+    },
+    SwitchWorkspace(WorkspaceMode),
+    ReturnHome,
+    OpenProjectFile(PathBuf),
+    OpenRecentProject(PathBuf),
+    RemoveRecentProject(PathBuf),
+    OpenFileInWorkspace(PathBuf),
+    CreateDemoProject,
 }

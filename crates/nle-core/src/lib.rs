@@ -23,12 +23,13 @@ pub use midi::{
     MIDI_PPQ,
 };
 pub use model::{
-    AdjustmentClipData, AiGenerationMetadata, AiGenerationMode, AudioTrackMixerState,
-    BezierMaskData, BezierMaskVertex, BlendMode, Clip, ClipId, ClipKind, ColorGradeParams,
-    FailedPlaceholderData, HslSecondaryParams, InterpolationMode, Keyframe, KeyframeTrack,
-    MediaClipData, NestedSequenceData, PlaceholderClipData, Project, ProjectId, ProxyMediaState,
-    ProxyResolution, Sequence, SequenceId, SmartMatteParams, TitleClipData, Track, TrackId,
-    TrackKind, Transform2D, Vst3PluginSlot,
+    route_file_extension, AdjustmentClipData, AiGenerationMetadata, AiGenerationMode,
+    AudioTrackMixerState, BezierMaskData, BezierMaskVertex, BlendMode, Clip, ClipId, ClipKind,
+    ColorGradeParams, FailedPlaceholderData, FileDropRoute, HslSecondaryParams, InterpolationMode,
+    Keyframe, KeyframeTrack, MediaClipData, NestedSequenceData, PlaceholderClipData, Project,
+    ProjectId, ProxyMediaState, ProxyResolution, RecentProjectEntry, RecentProjectsList, Sequence,
+    SequenceId, SmartMatteParams, TitleClipData, Track, TrackId, TrackKind, Transform2D,
+    Vst3PluginSlot, WorkspaceMode,
 };
 pub use subtitles::{SubtitleCue, SubtitleTrack};
 pub use time::{
@@ -905,5 +906,46 @@ mod tests {
         let json = project.to_json_pretty().unwrap();
         let reparsed = Project::from_json(&json).unwrap();
         assert_eq!(reparsed.active_sequence().tempo_map.primary_bpm(), 128.0);
+    }
+
+    #[test]
+    fn home_hub_file_drop_routing_and_recent_projects_persistence() {
+        assert_eq!(route_file_extension("mp4"), Some(FileDropRoute::Workspace(WorkspaceMode::Video)));
+        assert_eq!(route_file_extension(".MKV"), Some(FileDropRoute::Workspace(WorkspaceMode::Video)));
+        assert_eq!(route_file_extension("wav"), Some(FileDropRoute::Workspace(WorkspaceMode::Audio)));
+        assert_eq!(route_file_extension("mid"), Some(FileDropRoute::Workspace(WorkspaceMode::Audio)));
+        assert_eq!(route_file_extension("psd"), Some(FileDropRoute::Workspace(WorkspaceMode::Picture)));
+        assert_eq!(route_file_extension("PNG"), Some(FileDropRoute::Workspace(WorkspaceMode::Picture)));
+        assert_eq!(route_file_extension("proj"), Some(FileDropRoute::Project));
+        assert_eq!(route_file_extension("txt"), None);
+
+        let mut list = RecentProjectsList::default();
+        list.upsert(RecentProjectEntry {
+            name: "First".into(),
+            path: "C:/proj/a.proj".into(),
+            workspace: WorkspaceMode::Video,
+            modified_label: "2026-12-05 20:00".into(),
+        });
+        list.upsert(RecentProjectEntry {
+            name: "Audio Mix".into(),
+            path: "C:/proj/b.proj".into(),
+            workspace: WorkspaceMode::Audio,
+            modified_label: "2026-12-05 20:10".into(),
+        });
+        list.upsert(RecentProjectEntry {
+            name: "First Updated".into(),
+            path: "C:/proj/a.proj".into(),
+            workspace: WorkspaceMode::Picture,
+            modified_label: "2026-12-05 20:15".into(),
+        });
+        assert_eq!(list.entries.len(), 2);
+        assert_eq!(list.entries[0].name, "First Updated");
+        assert_eq!(list.entries[0].workspace, WorkspaceMode::Picture);
+
+        let json = list.to_json_pretty().unwrap();
+        let mut loaded = RecentProjectsList::from_json(&json).unwrap();
+        assert_eq!(loaded, list);
+        loaded.remove_path("C:/proj/a.proj");
+        assert_eq!(loaded.entries.len(), 1);
     }
 }

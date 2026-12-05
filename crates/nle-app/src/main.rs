@@ -11,15 +11,17 @@ use std::time::Instant;
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui;
 use nle_core::{
-    ticks_from_seconds, AddClipCommand, AddMidiNoteCommand, AddTrackCommand, AddVst3SlotCommand,
-    AiGenerationMetadata, AiGenerationMode, BlendMode, Clip, ClipId, ClipKind, ColorGradeParams,
-    CoreError, DeleteClipCommand, DeleteMidiNoteCommand, EditCommand, ImportMidiFileCommand,
-    InterpolationMode, Keyframe, MarkPlaceholderFailedCommand, MidiClipData, MoveClipCommand,
-    MoveResizeMidiNoteCommand, Project, ProxyMediaState, ProxyResolution, QuantizeMidiClipCommand,
-    ReplaceSubtitlesCommand, RippleTrimCommand, RollEditCommand, SetBezierMaskCommand,
-    SetHslSecondaryCommand, SetProxyMediaCommand, SetSmartMatteCommand, SetTrackAudioMixerCommand,
-    SlideEditCommand, SlipEditCommand, SplitClipCommand, SwapPlaceholderToMediaCommand, TimeTicks,
-    TrackKind, UndoStack, Vst3PluginSlot, TICKS_PER_SECOND,
+    route_file_extension, ticks_from_seconds, AddClipCommand, AddMidiNoteCommand, AddTrackCommand,
+    AddVst3SlotCommand, AiGenerationMetadata, AiGenerationMode, BlendMode, Clip, ClipId, ClipKind,
+    ColorGradeParams, CoreError, DeleteClipCommand, DeleteMidiNoteCommand, EditCommand,
+    FileDropRoute, FrameRate, ImportMidiFileCommand, InterpolationMode, Keyframe,
+    MarkPlaceholderFailedCommand, MidiClipData, MoveClipCommand, MoveResizeMidiNoteCommand,
+    Project, ProxyMediaState, ProxyResolution, QuantizeMidiClipCommand, RecentProjectEntry,
+    RecentProjectsList, ReplaceSubtitlesCommand, RippleTrimCommand, RollEditCommand,
+    SetBezierMaskCommand, SetHslSecondaryCommand, SetProxyMediaCommand, SetSmartMatteCommand,
+    SetTrackAudioMixerCommand, SlideEditCommand, SlipEditCommand, SplitClipCommand,
+    SwapPlaceholderToMediaCommand, TimeTicks, TrackKind, UndoStack, Vst3PluginSlot, WorkspaceMode,
+    TICKS_PER_SECOND,
 };
 use nle_engine_ffi::{
     apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print, compute_peaks,
@@ -41,9 +43,10 @@ use nle_render::{
     TextureDescriptor, TextureFormat,
 };
 use nle_ui::{
-    AiFrameSlot, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
+    AiFrameSlot, AppScreen, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
     NleWorkspaceUi, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
     RasterLayerView, ScriptEffectView, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
+    WorkspacePreset,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -256,6 +259,9 @@ struct AppController {
     photo_overlay_on_video: bool,
     status_banner: String,
     project_dir: PathBuf,
+    app_screen: AppScreen,
+    recent_projects: RecentProjectsList,
+    recent_projects_path: PathBuf,
 
     // UI bridge
     ui: NleWorkspaceUi,
@@ -385,6 +391,12 @@ impl AppController {
             }
         }
 
+        let recent_projects_path = resolve_recent_projects_path(&project_dir);
+        let recent_projects = std::fs::read_to_string(&recent_projects_path)
+            .ok()
+            .and_then(|s| RecentProjectsList::from_json(&s).ok())
+            .unwrap_or_default();
+
         Ok(Self {
             project,
             history,
@@ -430,6 +442,9 @@ impl AppController {
             photo_overlay_on_video: false,
             status_banner: format!("Ready • EditorHub C++20 3-in-1 Suite + {audio_status}"),
             project_dir,
+            app_screen: AppScreen::Home,
+            recent_projects,
+            recent_projects_path,
             ui: NleWorkspaceUi::new(cmd_tx.clone()),
             cmd_tx,
             cmd_rx,
@@ -860,6 +875,7 @@ impl AppController {
                             if let Err(e) = std::fs::write(&path, json) {
                                 self.status_banner = format!("Save failed: {e}");
                             } else {
+                                self.record_recent_project(&path);
                                 self.status_banner = format!("Saved {}", path.display());
                             }
                         }
@@ -1369,7 +1385,285 @@ impl AppController {
                         "Photo live overlay disabled".to_string()
                     };
                 }
+                UiCommand::EnterWorkspace { mode, preset } => {
+                    self.enter_workspace(mode, preset);
+                }
+                UiCommand::SwitchWorkspace(mode) => {
+                    self.project.primary_workspace = mode;
+                    self.app_screen = AppScreen::Workspace(mode);
+                    self.cached_preview_key = None;
+                    self.status_banner = format!(
+                        "Switched to {} workspace • Project state preserved",
+                        mode.label()
+                    );
+                }
+                UiCommand::ReturnHome => {
+                    self.is_playing = false;
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.set_transport_playing(false);
+                        let _ = midi.all_notes_off();
+                    }
+                    self.app_screen = AppScreen::Home;
+                    self.status_banner =
+                        "Home Hub • Active project preserved in memory (idle)".to_string();
+                }
+                UiCommand::OpenProjectFile(path) | UiCommand::OpenRecentProject(path) => {
+                    self.open_project_from_path(&path);
+                }
+                UiCommand::RemoveRecentProject(path) => {
+                    let path_str = path.to_string_lossy().into_owned();
+                    self.recent_projects.remove_path(&path_str);
+                    self.save_recent_projects();
+                    self.status_banner = "Removed entry from Recent Projects".to_string();
+                }
+                UiCommand::OpenFileInWorkspace(path) => {
+                    self.open_file_in_workspace(path);
+                }
+                UiCommand::CreateDemoProject => {
+                    self.project.name = "EditorHub Demo Studio".to_string();
+                    self.project.primary_workspace = WorkspaceMode::Video;
+                    let demo_path = self.project_dir.join("EditorHub_Demo.proj");
+                    if let Ok(json) = self.project.to_json_pretty() {
+                        let _ = std::fs::write(&demo_path, json);
+                        self.record_recent_project(&demo_path);
+                    }
+                    self.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+                    self.cached_preview_key = None;
+                    self.status_banner =
+                        "Created Demo Project • Ready in Video workspace".to_string();
+                }
             }
+        }
+    }
+
+    fn enter_workspace(&mut self, mode: WorkspaceMode, preset: Option<WorkspacePreset>) {
+        let mut preset_summary = String::new();
+        if let Some(preset) = preset {
+            match preset {
+                WorkspacePreset::Video {
+                    width,
+                    height,
+                    fps,
+                    label,
+                } => {
+                    let seq = self.project.active_sequence_mut();
+                    seq.width = width;
+                    seq.height = height;
+                    seq.fps = FrameRate { num: fps, den: 1 };
+                    preset_summary = format!(" ({label})");
+                }
+                WorkspacePreset::Audio {
+                    sample_rate: _,
+                    bpm,
+                    focus_midi: _,
+                    focus_denoise,
+                    label,
+                } => {
+                    let tm = &mut self.project.active_sequence_mut().tempo_map;
+                    tm.set_primary_tempo(bpm, 4, 4);
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.set_metronome(tm.metronome_enabled, tm.primary_bpm(), 4, 0.35);
+                    }
+                    if focus_denoise && self.noise_print.is_none() {
+                        let sample_count = (48_000usize / 4).min(self.spectral_pcm.len() / 2);
+                        if let Ok(profile) =
+                            capture_noise_print(&self.spectral_pcm[..sample_count * 2], 2, 1024)
+                        {
+                            self.noise_print = Some(profile);
+                        }
+                    }
+                    preset_summary = format!(" ({label})");
+                }
+                WorkspacePreset::Picture {
+                    width,
+                    height,
+                    label,
+                } => {
+                    let clamped_w = width.clamp(64, 3840);
+                    let clamped_h = height.clamp(64, 2160);
+                    if self.raster_doc.width() != clamped_w || self.raster_doc.height() != clamped_h {
+                        if let Ok(doc) = RasterDocument::new(clamped_w, clamped_h) {
+                            self.raster_doc = doc;
+                            self.refresh_photo_canvas();
+                        }
+                    }
+                    preset_summary = format!(" ({label})");
+                }
+            }
+        }
+        self.project.primary_workspace = mode;
+        self.app_screen = AppScreen::Workspace(mode);
+        self.cached_preview_key = None;
+        self.status_banner = format!("Opened {} workspace{preset_summary}", mode.label());
+    }
+
+    fn open_project_from_path(&mut self, path: &Path) {
+        match std::fs::read_to_string(path) {
+            Ok(json) => match Project::from_json(&json) {
+                Ok(loaded) => {
+                    let mode = loaded.primary_workspace;
+                    self.project = loaded;
+                    self.history = UndoStack::default();
+                    self.is_playing = false;
+                    self.cached_preview_key = None;
+                    self.record_recent_project(path);
+                    self.app_screen = AppScreen::Workspace(mode);
+                    self.status_banner = format!(
+                        "Loaded project '{}' into {} workspace",
+                        self.project.name,
+                        mode.label()
+                    );
+                }
+                Err(e) => {
+                    self.status_banner = format!("Invalid .proj file: {e}");
+                }
+            },
+            Err(e) => {
+                self.status_banner = format!("Cannot open {}: {e}", path.display());
+            }
+        }
+    }
+
+    fn open_file_in_workspace(&mut self, path: PathBuf) {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Imported Media")
+            .to_string();
+        let path_str = path.to_string_lossy().into_owned();
+
+        match route_file_extension(ext) {
+            Some(FileDropRoute::Project) => {
+                self.open_project_from_path(&path);
+            }
+            Some(FileDropRoute::Workspace(WorkspaceMode::Video)) => {
+                let dur_ticks = self
+                    .engine
+                    .probe(&path_str)
+                    .ok()
+                    .filter(|p| p.duration_ticks > 0)
+                    .map(|p| p.duration_ticks)
+                    .unwrap_or(5 * TICKS_PER_SECOND);
+                if let Some(v1) = self
+                    .project
+                    .active_sequence()
+                    .tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Video)
+                    .map(|t| t.id)
+                {
+                    let start = self.project.active_sequence().playhead;
+                    let clip = Clip::new_media(file_name.clone(), path_str, start, dur_ticks);
+                    let _ = self
+                        .history
+                        .execute(&mut self.project, Box::new(AddClipCommand::new(v1, clip)));
+                }
+                self.project.primary_workspace = WorkspaceMode::Video;
+                self.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+                self.cached_preview_key = None;
+                self.status_banner = format!("Imported video '{file_name}' into Video workspace");
+            }
+            Some(FileDropRoute::Workspace(WorkspaceMode::Audio)) => {
+                let lower_ext = ext.to_ascii_lowercase();
+                if lower_ext == "mid" || lower_ext == "midi" {
+                    let midi_track_id = self
+                        .project
+                        .active_sequence()
+                        .tracks
+                        .iter()
+                        .find(|t| t.kind == TrackKind::Midi)
+                        .map(|t| t.id);
+                    if let (Some(track_id), Ok(imported)) =
+                        (midi_track_id, midi_import_smf_file(&path_str))
+                    {
+                        let dur = self
+                            .project
+                            .active_sequence()
+                            .tempo_map
+                            .midi_tick_to_timeline_ticks(imported.duration_ticks.max(960))
+                            .max(2 * TICKS_PER_SECOND);
+                        let start = self.project.active_sequence().playhead;
+                        let data = MidiClipData {
+                            notes: imported.notes,
+                            ..Default::default()
+                        };
+                        let _ = self.history.execute(
+                            &mut self.project,
+                            Box::new(ImportMidiFileCommand::new(
+                                track_id,
+                                file_name.clone(),
+                                start,
+                                dur,
+                                data,
+                                imported.tempos,
+                            )),
+                        );
+                    }
+                } else if let Some(a1) = self
+                    .project
+                    .active_sequence()
+                    .tracks
+                    .iter()
+                    .find(|t| t.kind == TrackKind::Audio)
+                    .map(|t| t.id)
+                {
+                    let dur_ticks = self
+                        .engine
+                        .probe(&path_str)
+                        .ok()
+                        .filter(|p| p.duration_ticks > 0)
+                        .map(|p| p.duration_ticks)
+                        .unwrap_or(5 * TICKS_PER_SECOND);
+                    let start = self.project.active_sequence().playhead;
+                    let clip = Clip::new_media(file_name.clone(), path_str, start, dur_ticks);
+                    let _ = self
+                        .history
+                        .execute(&mut self.project, Box::new(AddClipCommand::new(a1, clip)));
+                }
+                self.project.primary_workspace = WorkspaceMode::Audio;
+                self.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
+                self.status_banner = format!("Imported audio/MIDI '{file_name}' into Audio workspace");
+            }
+            Some(FileDropRoute::Workspace(WorkspaceMode::Picture)) => {
+                if ext.eq_ignore_ascii_case("psd") {
+                    if let Ok(doc) = RasterDocument::import_psd(&path_str) {
+                        self.raster_doc = doc;
+                        self.refresh_photo_canvas();
+                    }
+                } else {
+                    self.refresh_photo_canvas();
+                }
+                self.project.primary_workspace = WorkspaceMode::Picture;
+                self.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
+                self.status_banner = format!("Opened image '{file_name}' in Picture workspace");
+            }
+            None => {
+                self.status_banner = format!("Unsupported file type: {}", path.display());
+            }
+        }
+    }
+
+    fn record_recent_project(&mut self, path: &Path) {
+        let entry = RecentProjectEntry {
+            name: self.project.name.clone(),
+            path: path.to_string_lossy().into_owned(),
+            workspace: self.project.primary_workspace,
+            modified_label: format_utc_timestamp_now(),
+        };
+        self.recent_projects.upsert(entry);
+        self.save_recent_projects();
+    }
+
+    fn save_recent_projects(&self) {
+        if let Some(parent) = self.recent_projects_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = self.recent_projects.to_json_pretty() {
+            let _ = std::fs::write(&self.recent_projects_path, json);
         }
     }
 
@@ -1578,7 +1872,7 @@ impl AppController {
     }
 
     fn advance_playback_clock(&mut self) {
-        if !self.is_playing {
+        if self.app_screen == AppScreen::Home || !self.is_playing {
             return;
         }
         let now = Instant::now();
@@ -1789,6 +2083,9 @@ impl AppController {
     }
 
     fn evaluate_preview_frame(&mut self) -> Option<(f32, String, bool)> {
+        if self.app_screen == AppScreen::Home {
+            return None;
+        }
         let seq = self.project.active_sequence();
         let pts = seq.playhead;
         let Ok(plan) = build_render_plan_with_project(&self.project, seq.id, pts) else {
@@ -2049,6 +2346,8 @@ impl AppController {
             .collect();
 
         UiSnapshot {
+            app_screen: self.app_screen,
+            recent_projects: self.recent_projects.entries.clone(),
             project_name: self.project.name.clone(),
             sequence: self.project.active_sequence().clone(),
             is_playing: self.is_playing,
@@ -2326,7 +2625,8 @@ impl eframe::App for AppController {
         let snap = self.build_snapshot();
         self.ui.render(ctx, &snap);
 
-        // Request smooth repaint during active playback or live AI placeholder progress
+        // Request smooth repaint only inside an active workspace during playback or live AI jobs.
+        // While on AppScreen::Home, idle CPU/GPU usage stays near zero.
         let has_pending_ai = self
             .project
             .active_sequence()
@@ -2334,7 +2634,7 @@ impl eframe::App for AppController {
             .iter()
             .flat_map(|t| t.clips.iter())
             .any(|c| matches!(c.kind, ClipKind::PendingPlaceholder(_)));
-        if self.is_playing || has_pending_ai {
+        if self.app_screen != AppScreen::Home && (self.is_playing || has_pending_ai) {
             ctx.request_repaint();
         }
     }
@@ -2381,6 +2681,42 @@ fn param_to_view(f: &ParameterField) -> ParamFieldView {
     }
 }
 
+fn resolve_recent_projects_path(project_dir: &Path) -> PathBuf {
+    #[cfg(test)]
+    {
+        project_dir.join(".recent_projects.json")
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("EditorHub").join("recent_projects.json"))
+            .unwrap_or_else(|| project_dir.join(".recent_projects.json"))
+    }
+}
+
+fn format_utc_timestamp_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    // Howard Hinnant civil-from-days algorithm (UTC)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{minute:02} UTC")
+}
+
 fn resolve_project_dir() -> PathBuf {
     // Prefer the executable's directory when packaged with an adjacent `plugins/` folder
     // so double-clicking from Explorer or a Desktop shortcut always loads bundled manifests.
@@ -2398,16 +2734,55 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--headless-smoke") {
         let mut ctrl = AppController::new(resolve_project_dir())?;
-        let snap = ctrl.build_snapshot();
-        assert!(snap.preview_frame.is_some());
+        // 1. Default startup screen is Home Hub (idle, zero decode)
+        let home_snap = ctrl.build_snapshot();
+        assert_eq!(home_snap.app_screen, AppScreen::Home);
+        assert!(home_snap.preview_frame.is_none());
+
+        // 2. Exercise Home -> Video -> Audio -> Picture -> Home round-trip
+        ctrl.cmd_tx
+            .send(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Video,
+                preset: None,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let video_snap = ctrl.build_snapshot();
+        assert_eq!(video_snap.app_screen, AppScreen::Workspace(WorkspaceMode::Video));
+        let preview = video_snap
+            .preview_frame
+            .as_ref()
+            .expect("Video workspace should render preview frame");
+
+        ctrl.cmd_tx
+            .send(UiCommand::SwitchWorkspace(WorkspaceMode::Audio))
+            .unwrap();
+        ctrl.process_ui_commands();
+        let audio_snap = ctrl.build_snapshot();
+        assert_eq!(audio_snap.app_screen, AppScreen::Workspace(WorkspaceMode::Audio));
+        assert!(audio_snap.spectrogram_frame.is_some());
+
+        ctrl.cmd_tx
+            .send(UiCommand::SwitchWorkspace(WorkspaceMode::Picture))
+            .unwrap();
+        ctrl.process_ui_commands();
+        let pic_snap = ctrl.build_snapshot();
+        assert_eq!(pic_snap.app_screen, AppScreen::Workspace(WorkspaceMode::Picture));
+        assert!(pic_snap.photo_frame.is_some());
+
+        ctrl.cmd_tx.send(UiCommand::ReturnHome).unwrap();
+        ctrl.process_ui_commands();
+        let back_home = ctrl.build_snapshot();
+        assert_eq!(back_home.app_screen, AppScreen::Home);
+
         println!(
-            "[PASS] nle-app headless smoke OK (C++20 v{}.{}.{}, plugins={}, preview={}x{})",
-            snap.engine_version.0,
-            snap.engine_version.1,
-            snap.engine_version.2,
-            snap.plugins.len(),
-            snap.preview_frame.as_ref().unwrap().width,
-            snap.preview_frame.as_ref().unwrap().height
+            "[PASS] nle-app headless smoke OK (Home->Video->Audio->Picture->Home, C++20 v{}.{}.{}, plugins={}, preview={}x{})",
+            video_snap.engine_version.0,
+            video_snap.engine_version.1,
+            video_snap.engine_version.2,
+            video_snap.plugins.len(),
+            preview.width,
+            preview.height
         );
         return Ok(());
     }
@@ -2445,6 +2820,10 @@ mod tests {
     fn headless_smoke_and_playback_clock_work() {
         let dir = make_temp_project_dir("smoke");
         let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        assert_eq!(ctrl.app_screen, AppScreen::Home);
+        assert!(ctrl.build_snapshot().preview_frame.is_none());
+
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
         let snap = ctrl.build_snapshot();
         assert!(snap.preview_frame.is_some());
         assert!(!snap.i2v_first_frame_ready);
@@ -2464,6 +2843,7 @@ mod tests {
     fn phase2_trim_and_inspector_commands_dispatch_with_undo_redo() {
         let dir = make_temp_project_dir("phase2_cmds");
         let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
         let v1 = ctrl.project.active_sequence().tracks[0].id;
         let c1_id = ctrl.project.active_sequence().tracks[0].clips[0].id;
 
@@ -2754,6 +3134,7 @@ mod tests {
     fn evaluate_preview_frame_resolves_nested_sequences_and_adjustment_layers() {
         let dir = make_temp_project_dir("nested_adj");
         let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
 
         // Build child sequence with a synthetic media clip
         let mut child_seq = Sequence::new_default("Child Comp");
@@ -2799,6 +3180,7 @@ mod tests {
     fn phase3_hsl_mask_tracking_audio_dsp_and_subtitle_export_end_to_end() {
         let dir = make_temp_project_dir("phase3_e2e");
         let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
         let v1_clip_id = ctrl.project.active_sequence().tracks[0].clips[0].id;
         let a1_id = ctrl.project.active_sequence().tracks[2].id;
 
@@ -2863,6 +3245,7 @@ mod tests {
     fn phase4_proxy_vram_pool_smart_matte_vst3_and_script_fx_end_to_end() {
         let dir = make_temp_project_dir("phase4_e2e");
         let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
         let v1_clip_id = ctrl.project.active_sequence().tracks[0].clips[0].id;
         let a1_id = ctrl.project.active_sequence().tracks[2].id;
 
@@ -2967,6 +3350,7 @@ mod tests {
     fn phase6_au_spectral_lufs_and_ps_sparse_tile_live_video_link_end_to_end() {
         let dir = make_temp_project_dir("phase6_e2e");
         let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
 
         let lufs_before = ctrl.loudness.integrated_lufs;
         assert!(lufs_before > -35.0 && lufs_before < 0.0);
@@ -3013,6 +3397,128 @@ mod tests {
         let pf = snap.preview_frame.expect("video preview with live photo link");
         let off = ((80 * pf.width + 80) * 4) as usize;
         assert!(pf.rgba[off] > 180, "expected live photo red stroke on video preview");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn home_hub_lifecycle_state_preservation_drag_drop_and_recent_projects() {
+        let dir = make_temp_project_dir("home_hub");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+
+        // 1. Default screen is Home Hub and stays lazy/idle (no preview decode)
+        let snap0 = ctrl.build_snapshot();
+        assert_eq!(snap0.app_screen, AppScreen::Home);
+        assert!(snap0.preview_frame.is_none());
+
+        // 2. Enter Video with 4K 30fps preset -> sequence updates & preview activates
+        ctrl.cmd_tx
+            .send(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Video,
+                preset: Some(WorkspacePreset::Video {
+                    width: 3840,
+                    height: 2160,
+                    fps: 30,
+                    label: "4K 30fps".into(),
+                }),
+            })
+            .unwrap();
+        ctrl.cmd_tx.send(UiCommand::TogglePlayback).unwrap();
+        ctrl.process_ui_commands();
+        let snap_v = ctrl.build_snapshot();
+        assert_eq!(snap_v.app_screen, AppScreen::Workspace(WorkspaceMode::Video));
+        assert_eq!((snap_v.sequence.width, snap_v.sequence.height), (3840, 2160));
+        assert!(snap_v.preview_frame.is_some());
+        assert!(ctrl.is_playing);
+
+        // 3. Switch Video -> Audio -> Picture -> Home while preserving in-memory project state
+        ctrl.cmd_tx
+            .send(UiCommand::SwitchWorkspace(WorkspaceMode::Audio))
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::SetTempo {
+                bpm: 128.0,
+                numerator: 4,
+                denominator: 4,
+            })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::SwitchWorkspace(WorkspaceMode::Picture))
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoAddLayer {
+                name: "Retouch Layer".into(),
+            })
+            .unwrap();
+        ctrl.cmd_tx.send(UiCommand::ReturnHome).unwrap();
+        ctrl.process_ui_commands();
+
+        let snap_home = ctrl.build_snapshot();
+        assert_eq!(snap_home.app_screen, AppScreen::Home);
+        assert!(!ctrl.is_playing, "ReturnHome must pause active playback");
+        assert_eq!((snap_home.sequence.width, snap_home.sequence.height), (3840, 2160));
+        assert!((snap_home.sequence.tempo_map.primary_bpm() - 128.0).abs() < 1e-6);
+        assert!(
+            snap_home
+                .photo_layers
+                .iter()
+                .any(|l| l.name == "Retouch Layer"),
+            "Picture workspace layers must survive ReturnHome"
+        );
+
+        // 4. Smart drag-and-drop file routing (.mp4 -> Video, .wav -> Audio, .png -> Picture)
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(PathBuf::from("clip.mp4")))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Video));
+        assert!(
+            ctrl.project.active_sequence().tracks[0].clips.len() >= 2,
+            "dropping .mp4 should append clip to V1"
+        );
+
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(PathBuf::from("voice.wav")))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Audio));
+
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(PathBuf::from("poster.png")))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Picture));
+
+        // 5. Recent Projects JSON persistence + zero API keys + removal
+        ctrl.cmd_tx.send(UiCommand::SaveProjectJson).unwrap();
+        ctrl.process_ui_commands();
+        let saved_proj = dir.join("project.nle.proj");
+        assert!(saved_proj.exists());
+        let recent_json = std::fs::read_to_string(&ctrl.recent_projects_path)
+            .expect("recent_projects.json should be written");
+        assert!(recent_json.contains("project.nle.proj"));
+        assert!(!recent_json.contains("api_key"));
+
+        // Re-instantiate AppController to verify reload from disk
+        let mut ctrl2 = AppController::new(dir.clone()).expect("reload AppController");
+        assert_eq!(ctrl2.recent_projects.entries.len(), 1);
+        assert_eq!(ctrl2.recent_projects.entries[0].workspace, WorkspaceMode::Picture);
+
+        // Open recent project -> enters saved primary workspace (Picture)
+        ctrl2
+            .cmd_tx
+            .send(UiCommand::OpenRecentProject(saved_proj.clone()))
+            .unwrap();
+        ctrl2.process_ui_commands();
+        assert_eq!(ctrl2.app_screen, AppScreen::Workspace(WorkspaceMode::Picture));
+
+        // Remove recent project -> persists empty list
+        ctrl2
+            .cmd_tx
+            .send(UiCommand::RemoveRecentProject(saved_proj))
+            .unwrap();
+        ctrl2.process_ui_commands();
+        assert!(ctrl2.recent_projects.entries.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

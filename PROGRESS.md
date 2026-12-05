@@ -136,3 +136,20 @@
 | **Total Unpacked Portable Footprint** | `dist/EditorHub/` | **105,864,611** | **100.96 MiB** | **`< 400 MB` (PASS; ~299 MiB headroom)** |
 | **Single-File Windows Setup EXE** | `dist/EditorHub-0.1.0-win64-Setup.exe` | 46,048,104 | 43.91 MiB | Verified E2E |
 | **Portable ZIP Archive** | `dist/EditorHub-0.1.0-win64-portable.zip` | 44,943,880 | 42.86 MiB | Verified |
+
+## v1.0.1 Release — Home Hub Launch Screen & Standard Win32 GUI Setup Wizard
+
+- [x] **Home Hub Launch Screen (`AppScreen::Home` + `[ Video | Audio | Picture ]` Workspace Navigation)**:
+  - Added `WorkspaceMode::{Video, Audio, Picture}`, `FileDropRoute` / `route_file_extension`, `RecentProjectEntry`, `RecentProjectsList`, and `Project.primary_workspace` in `crates/nle-core/src/model.rs` (zero new dependencies; `nle-core` remains strictly 4 deps).
+  - Implemented `crates/nle-ui/src/home.rs` strictly adhering to Classic Apple HIG Solid Dark (opaque dark surfaces + 1px hairline borders, zero Liquid Glass/blur/glow): top bar (`EditorHub` + version badge, `Open Project (.proj)`, `AI Plugins & API Key` keyring modal), 3 equal-width launcher cards (**Video**, **Audio & MIDI**, **Picture**) with vector geometric icons, preset dropdowns, primary & import buttons, OS file drag-and-drop routing, and Recent Projects list with empty-state `"Create Demo Project"`.
+  - Updated `crates/nle-ui/src/workspace.rs` top-left bar with compact **`Home`** button + **`[ Video | Audio | Picture ]`** segmented switcher preserving all in-memory project state across transitions.
+  - Updated `crates/nle-app/src/main.rs` to launch into `AppScreen::Home` by default with **lazy idle activation** (zero timeline decode/playback polling while on Home Hub), `%LOCALAPPDATA%\EditorHub\recent_projects.json` persistence (zero API keys stored), smart file-extension drag-drop routing, and `Home -> Video -> Audio -> Picture -> Home` verification in `--headless-smoke`.
+- [x] **Standard Native Win32 Graphical Installation Wizard (`scripts/sfx_installer.cpp` + `scripts/package_windows.ps1`)**:
+  - Upgraded `scripts/sfx_installer.cpp` from a silent SFX stub into a 3-page native Win32 GUI Setup Wizard (`CreateWindowExW` + `PROGRESS_CLASSW` + `SHBrowseForFolderW` folder picker, compiled cleanly with MinGW-w64 GCC 15 `-Wall -Wextra` and zero external dependencies):
+    - **Page 1 (Options)**: Destination folder input (default `%LOCALAPPDATA%\EditorHub`) + `Browse...`, Desktop & Start Menu/Uninstall checkboxes, `Install` / `Cancel`.
+    - **Page 2 (Installing)**: Background `std::thread` extraction with live status text & native Win32 progress bar.
+    - **Page 3 (Complete)**: Installation summary + optional `[x] Launch EditorHub now` checkbox + `Finish`.
+  - Preserved silent/CI mode (`--silent` / `--install-dir <dir> --no-launch`) for automated packaging E2E verification.
+- [x] **Verification & Repackaged Footprint (`v1.0.1`)**:
+  - *Verified*: CTest **1/1 passed**; `cargo check --workspace --tests` (0 warnings); `cargo test --workspace` **52/52 passed** (`nle-core` 12/12, `nle-engine-ffi` 8/8, `nle-plugin` 8/8, `nle-render` 7/7, `nle-ui` 8/8, `nle-app` 9/9); Debug & isolated-PATH Release `--headless-smoke` (`Home->Video->Audio->Picture->Home`, `C++20 v1.0.1`) **PASSED**; `EditorHub-1.0.1-win64-Setup.exe` E2E extraction + smoke test **PASSED**.
+  - Unpacked portable footprint: **101.29 MiB** (`< 400 MB`, ~298.7 MiB headroom); `EditorHub-1.0.1-win64-Setup.exe`: **44.08 MiB** (`SHA256: cde75cf922c9f92e664e8ab24e473d61d479c2b1d7f7e89a5a13603294ef3b24`); `EditorHub-1.0.1-win64-portable.zip`: **42.99 MiB** (`SHA256: 8dbb4cd5cc56b26ad8c389abf1c660565633b59117070cd69457f09dcb8364f3`).

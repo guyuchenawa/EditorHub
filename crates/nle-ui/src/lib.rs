@@ -4,17 +4,19 @@
 //! Communicates with engine crates exclusively via non-blocking channels and immutable snapshots.
 
 pub mod commands;
+pub mod home;
 pub mod piano_roll;
 pub mod studio_views;
 pub mod theme;
 pub mod workspace;
 
 pub use commands::{
-    AiFrameSlot, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
+    AiFrameSlot, AppScreen, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
     ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView,
     ScriptEffectView, TimelineTool, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
-    WorkspaceMode,
+    WorkspacePreset,
 };
+pub use nle_core::WorkspaceMode;
 pub use theme::{
     apply_apple_hig_dark_theme, apply_windows_fluent_theme, AppleHigPalette, FluentPalette,
 };
@@ -34,6 +36,8 @@ mod tests {
 
     fn base_snapshot(project: &Project) -> UiSnapshot {
         UiSnapshot {
+            app_screen: AppScreen::Workspace(WorkspaceMode::Video),
+            recent_projects: vec![],
             project_name: project.name.clone(),
             sequence: project.active_sequence().clone(),
             is_playing: false,
@@ -477,21 +481,82 @@ mod tests {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
         let project = Project::new("Phase 6 Suite UI");
-        let snap = base_snapshot(&project);
+        let mut snap = base_snapshot(&project);
         let ctx = egui::Context::default();
 
         // Switch to Audio workspace and trigger Noise Print + Spectral Denoise
-        ui_state.set_workspace_mode(WorkspaceMode::Audio);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
         click_label(&ctx, &mut ui_state, &snap, "Capture Noise Print");
         assert!(matches!(rx.try_recv(), Ok(UiCommand::CaptureAudioNoisePrint)));
         click_label(&ctx, &mut ui_state, &snap, "Apply Spectral Denoise");
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ApplyAudioSpectralDenoise { .. })));
 
-        // Switch to Photo workspace and trigger Live Link + Export PSD
-        ui_state.set_workspace_mode(WorkspaceMode::Photo);
+        // Switch to Picture workspace and trigger Live Link + Export PSD
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
         click_label(&ctx, &mut ui_state, &snap, "Live Link -> Video Timeline");
         assert!(matches!(rx.try_recv(), Ok(UiCommand::TogglePhotoOverlayOnVideo)));
         click_label(&ctx, &mut ui_state, &snap, "Export .PSD (8BPS)");
         assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoExportPsd)));
+    }
+
+    #[test]
+    fn home_hub_renders_cards_emits_enter_workspace_and_routes_dropped_files() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("Home Hub UI");
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Home;
+        let ctx = egui::Context::default();
+
+        click_label(&ctx, &mut ui_state, &snap, "New Video Project");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Video,
+                preset: Some(_),
+            })
+        ));
+
+        click_label(&ctx, &mut ui_state, &snap, "New Audio Project");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Audio,
+                preset: Some(_),
+            })
+        ));
+
+        click_label(&ctx, &mut ui_state, &snap, "New Canvas");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Picture,
+                preset: Some(_),
+            })
+        ));
+
+        click_label(&ctx, &mut ui_state, &snap, "Create Demo Project");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::CreateDemoProject)));
+
+        // Verify Home button inside a workspace emits ReturnHome
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+        click_label(&ctx, &mut ui_state, &snap, "Home");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::ReturnHome)));
+
+        // Verify dropped file routing on Home screen
+        snap.app_screen = AppScreen::Home;
+        let drop_input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            dropped_files: vec![egui::DroppedFile {
+                path: Some(std::path::PathBuf::from("C:/media/clip.mp4")),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(drop_input, |ctx| ui_state.render(ctx, &snap));
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::OpenFileInWorkspace(_))));
     }
 }

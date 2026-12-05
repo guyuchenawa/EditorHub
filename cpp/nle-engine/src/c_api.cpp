@@ -70,7 +70,7 @@ extern "C" {
 void nle_engine_version(uint32_t* major, uint32_t* minor, uint32_t* patch) {
     if (major) *major = 1;
     if (minor) *minor = 0;
-    if (patch) *patch = 0;
+    if (patch) *patch = 1;
 }
 
 uint32_t nle_engine_has_ffmpeg(void) {

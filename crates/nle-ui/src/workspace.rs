@@ -10,14 +10,15 @@ use egui::{
 use nle_core::{
     format_timecode, seconds_from_ticks, ticks_from_seconds, AiGenerationMode, BlendMode, Clip,
     ClipId, ClipKind, ColorGradeParams, HslSecondaryParams, TimeTicks, TrackKind, TrimEdge,
-    TICKS_PER_SECOND,
+    WorkspaceMode, TICKS_PER_SECOND,
 };
 use serde_json::{Map, Value};
 
 use crate::commands::{
-    AiFrameSlot, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, TimelineTool,
-    UiCommand, UiSnapshot, WorkspaceMode,
+    AiFrameSlot, AppScreen, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
+    TimelineTool, UiCommand, UiSnapshot,
 };
+use crate::home::HomeHubState;
 use crate::piano_roll::PianoRollState;
 use crate::studio_views::{AudioWorkspaceState, PhotoWorkspaceState};
 use crate::theme::{apply_windows_fluent_theme, FluentPalette};
@@ -59,6 +60,7 @@ pub struct NleWorkspaceUi {
     piano_roll: PianoRollState,
     audio_ws: AudioWorkspaceState,
     photo_ws: PhotoWorkspaceState,
+    home_hub: HomeHubState,
 }
 
 impl NleWorkspaceUi {
@@ -88,6 +90,7 @@ impl NleWorkspaceUi {
             piano_roll: PianoRollState::default(),
             audio_ws: AudioWorkspaceState::default(),
             photo_ws: PhotoWorkspaceState::default(),
+            home_hub: HomeHubState::default(),
         }
     }
 
@@ -134,6 +137,16 @@ impl NleWorkspaceUi {
             self.theme_applied = true;
         }
 
+        match snap.app_screen {
+            AppScreen::Home => {
+                self.home_hub.render(ctx, snap, &self.cmd_tx);
+                return;
+            }
+            AppScreen::Workspace(mode) => {
+                self.workspace_mode = mode;
+            }
+        }
+
         self.handle_keyboard_shortcuts(ctx, snap);
         self.sync_preview_texture(ctx, snap.preview_frame.as_ref());
 
@@ -170,7 +183,7 @@ impl NleWorkspaceUi {
                     &self.cmd_tx,
                 );
             }
-            WorkspaceMode::Photo => {
+            WorkspaceMode::Picture => {
                 self.photo_ws.render(ctx, snap, &self.cmd_tx);
             }
         }
@@ -302,8 +315,37 @@ impl NleWorkspaceUi {
                     .inner_margin(egui::Margin::symmetric(10, 6)),
             )
             .show(ctx, |ui| {
-                // Row 1: Standard Desktop Menu Bar (WinUI / Platform Design HIG)
+                // Row 1: Home + Workspace Switcher + Standard Desktop Menu Bar
                 egui::menu::bar(ui, |ui| {
+                    let home_btn = egui::Button::new(
+                        RichText::new("Home")
+                            .strong()
+                            .color(FluentPalette::TEXT_PRIMARY),
+                    )
+                    .fill(FluentPalette::SURFACE_LAYER2)
+                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_STRONG))
+                    .corner_radius(CornerRadius::same(4));
+                    if ui
+                        .add(home_btn)
+                        .on_hover_text("Return to Home Hub (preserves current project)")
+                        .clicked()
+                    {
+                        self.emit(UiCommand::ReturnHome);
+                    }
+
+                    ui.separator();
+
+                    // Classic Apple HIG Segmented Suite Switcher: [ Video | Audio | Picture ]
+                    for mode in [WorkspaceMode::Video, WorkspaceMode::Audio, WorkspaceMode::Picture] {
+                        let selected = self.workspace_mode == mode;
+                        if ui.selectable_label(selected, mode.label()).clicked() && !selected {
+                            self.workspace_mode = mode;
+                            self.emit(UiCommand::SwitchWorkspace(mode));
+                        }
+                    }
+
+                    ui.separator();
+
                     ui.menu_button("File", |ui| {
                         if ui.button("Save Project (.proj JSON)   Ctrl+S").clicked() {
                             self.emit(UiCommand::SaveProjectJson);
@@ -385,11 +427,6 @@ impl NleWorkspaceUi {
                     });
 
                     ui.separator();
-                    // Classic Apple HIG Segmented Suite Workspace Switcher: [ Photo | Video | Audio ]
-                    ui.selectable_value(&mut self.workspace_mode, WorkspaceMode::Photo, "Photo");
-                    ui.selectable_value(&mut self.workspace_mode, WorkspaceMode::Video, "Video");
-                    ui.selectable_value(&mut self.workspace_mode, WorkspaceMode::Audio, "Audio");
-
                     ui.menu_button("Help", |ui| {
                         if ui.button("Keyboard Shortcuts...").clicked() {
                             self.show_shortcuts_modal = true;

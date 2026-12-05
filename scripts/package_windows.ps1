@@ -2,13 +2,13 @@
 .SYNOPSIS
   Packages EditorHub for Windows (x86_64):
     1. Standalone portable folder: dist/EditorHub/EditorHub.exe (+ 5 FFmpeg DLLs + plugins/)
-    2. Portable ZIP archive: dist/EditorHub-1.0.0-win64-portable.zip
-    3. Single-file Windows Setup EXE: dist/EditorHub-1.0.0-win64-Setup.exe (native C++20 SFX stub with Desktop/Start Menu shortcuts & Uninstall)
+    2. Portable ZIP archive: dist/EditorHub-1.0.1-win64-portable.zip
+    3. Single-file Windows Setup EXE: dist/EditorHub-1.0.1-win64-Setup.exe (native Win32 GUI setup wizard with Desktop/Start Menu shortcuts & Uninstall)
     4. Checksums manifest: dist/SHA256SUMS.txt
 #>
 param(
     [switch]$SkipBuild,
-    [string]$Version = "1.0.0"
+    [string]$Version = "1.0.1"
 )
 
 $ErrorActionPreference = "Stop"
@@ -97,8 +97,8 @@ try {
 
     $stubExe = Join-Path $sfxTmp "sfx_stub.exe"
     $sfxSrc = Join-Path $repoRoot "scripts\sfx_installer.cpp"
-    g++ -std=c++20 -O2 -s -mwindows -municode -static-libgcc -static-libstdc++ -static `
-        $sfxSrc -o $stubExe -lshell32 -luser32
+    g++ -std=c++20 -Wall -Wextra -O2 -s -mwindows -municode -static-libgcc -static-libstdc++ -static `
+        $sfxSrc -o $stubExe -lshell32 -luser32 -lgdi32 -lcomctl32 -lole32
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $stubExe)) {
         throw "Failed to compile C++20 SFX stub"
     }

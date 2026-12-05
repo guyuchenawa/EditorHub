@@ -14,6 +14,88 @@ pub type SequenceId = Uuid;
 pub type TrackId = Uuid;
 pub type ClipId = Uuid;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WorkspaceMode {
+    #[default]
+    Video,
+    Audio,
+    Picture,
+}
+
+impl WorkspaceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Video => "Video",
+            Self::Audio => "Audio",
+            Self::Picture => "Picture",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileDropRoute {
+    Workspace(WorkspaceMode),
+    Project,
+}
+
+/// Pure file-extension router for Home Hub smart drag-and-drop & file opening.
+pub fn route_file_extension(ext: &str) -> Option<FileDropRoute> {
+    match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "mp4" | "mov" | "mkv" | "webm" => Some(FileDropRoute::Workspace(WorkspaceMode::Video)),
+        "wav" | "mp3" | "flac" | "mid" | "midi" => {
+            Some(FileDropRoute::Workspace(WorkspaceMode::Audio))
+        }
+        "png" | "jpg" | "jpeg" | "webp" | "psd" => {
+            Some(FileDropRoute::Workspace(WorkspaceMode::Picture))
+        }
+        "proj" => Some(FileDropRoute::Project),
+        _ => None,
+    }
+}
+
+/// Persisted entry in the user's lightweight Recent Projects JSON file (strictly NO API keys).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProjectEntry {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub workspace: WorkspaceMode,
+    #[serde(default)]
+    pub modified_label: String,
+}
+
+/// Pure-Rust Recent Projects container with deduplicating MRU ordering and JSON serialization.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentProjectsList {
+    #[serde(default)]
+    pub entries: Vec<RecentProjectEntry>,
+}
+
+impl RecentProjectsList {
+    pub const MAX_ENTRIES: usize = 12;
+
+    pub fn upsert(&mut self, entry: RecentProjectEntry) {
+        self.entries
+            .retain(|e| !e.path.eq_ignore_ascii_case(&entry.path));
+        self.entries.insert(0, entry);
+        if self.entries.len() > Self::MAX_ENTRIES {
+            self.entries.truncate(Self::MAX_ENTRIES);
+        }
+    }
+
+    pub fn remove_path(&mut self, path: &str) {
+        self.entries.retain(|e| !e.path.eq_ignore_ascii_case(path));
+    }
+
+    pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackKind {
     Video,
@@ -780,6 +862,8 @@ pub struct Project {
     pub sequences: Vec<Sequence>,
     #[serde(default)]
     pub proxy_playback_enabled: bool,
+    #[serde(default)]
+    pub primary_workspace: WorkspaceMode,
 }
 
 impl Project {
@@ -791,6 +875,7 @@ impl Project {
             active_sequence_index: 0,
             sequences: vec![Sequence::new_default("Main Timeline")],
             proxy_playback_enabled: false,
+            primary_workspace: WorkspaceMode::Video,
         }
     }
 
