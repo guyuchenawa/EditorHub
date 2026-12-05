@@ -472,6 +472,24 @@ pub enum UiCommand {
         contrast: f32,
         saturation: f32,
     },
+    PhotoMoveLayer {
+        from_index: usize,
+        to_index: usize,
+    },
+    PhotoDuplicateLayer {
+        layer_index: usize,
+    },
+    PhotoFillRect {
+        layer_index: usize,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: [u8; 4],
+    },
+    PhotoImportImage {
+        path: Option<String>,
+    },
     TogglePhotoOverlayOnVideo,
     EnterWorkspace {
         mode: WorkspaceMode,

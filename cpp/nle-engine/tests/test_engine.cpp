@@ -905,6 +905,40 @@ void test_s01_raster_image_color_adjust_and_wav_decode() {
     NLE_EXPECT(rt_frames == 192 && rt_sr == 48000);
     NLE_EXPECT(std::fabs(rt_pcm[0] - 0.6f) < 0.01f && std::fabs(rt_pcm[1] + 0.35f) < 0.01f);
     std::filesystem::remove(exp_wav_path, ec);
+
+    // 4. S06: CoW sparse fill_rect, clear_rect (a==0), duplicate_layer, and move_layer + undo
+    NleRasterDocHandle* rdoc = nullptr;
+    NLE_EXPECT(nle_raster_create(512, 512, &rdoc) == NLE_OK && rdoc != nullptr);
+    const size_t base_tiles = nle_raster_allocated_tiles(rdoc);
+    // Clearing an untouched tile region must NOT allocate any new tile
+    NLE_EXPECT(nle_raster_fill_rect(rdoc, 1, 300, 300, 64, 64, 0, 0, 0, 0) == NLE_OK);
+    NLE_EXPECT(nle_raster_allocated_tiles(rdoc) == base_tiles);
+    // Filling a rect inside tile (0,0) allocates exactly 1 tile
+    NLE_EXPECT(nle_raster_fill_rect(rdoc, 1, 16, 16, 40, 40, 220, 40, 60, 255) == NLE_OK);
+    NLE_EXPECT(nle_raster_allocated_tiles(rdoc) == base_tiles + 1);
+    NLE_EXPECT(nle_raster_composite(rdoc) == NLE_OK);
+    const uint8_t* rc = nle_raster_composite_data(rdoc);
+    const size_t p_off = (24u * 512u + 24u) * 4u;
+    NLE_EXPECT(rc[p_off + 0] == 220 && rc[p_off + 1] == 40 && rc[p_off + 2] == 60);
+
+    // Duplicate layer 1 -> index 2, then clear rect on layer 2 while layer 1 keeps CoW pixels
+    uint32_t dup_idx = 0;
+    NLE_EXPECT(nle_raster_duplicate_layer(rdoc, 1, &dup_idx) == NLE_OK && dup_idx == 2);
+    NLE_EXPECT(nle_raster_layer_count(rdoc) == 3);
+    // Move layer 2 down to 1 and undo
+    NLE_EXPECT(nle_raster_move_layer(rdoc, 2, 1) == NLE_OK);
+    NleRasterLayerInfo info1{};
+    NLE_EXPECT(nle_raster_get_layer_info(rdoc, 1, &info1) == NLE_OK);
+    NLE_EXPECT(std::string(info1.name).find("Copy") != std::string::npos);
+    NLE_EXPECT(nle_raster_undo(rdoc) == 1);
+    NLE_EXPECT(nle_raster_get_layer_info(rdoc, 2, &info1) == NLE_OK);
+    NLE_EXPECT(std::string(info1.name).find("Copy") != std::string::npos);
+    // Clear selection on layer 1 restores background when layer 2 is hidden
+    NLE_EXPECT(nle_raster_set_layer_props(rdoc, 2, 0, 1.0f, NLE_RASTER_BLEND_NORMAL) == NLE_OK);
+    NLE_EXPECT(nle_raster_fill_rect(rdoc, 1, 16, 16, 40, 40, 0, 0, 0, 0) == NLE_OK);
+    NLE_EXPECT(nle_raster_composite(rdoc) == NLE_OK);
+    NLE_EXPECT(nle_raster_composite_data(rdoc)[p_off + 0] < 60);
+    nle_raster_destroy(rdoc);
 }
 
 } // namespace

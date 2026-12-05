@@ -341,6 +341,13 @@ fn draw_lufs_row(ui: &mut Ui, label: &str, value: f32, unit: &str, min_v: f32, m
     ui.add_space(6.0);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhotoTool {
+    Brush,
+    Eraser,
+    Select,
+}
+
 pub struct PhotoWorkspaceState {
     photo_tex: Option<TextureHandle>,
     last_photo_ptr: usize,
@@ -348,9 +355,11 @@ pub struct PhotoWorkspaceState {
     brush_radius: f32,
     brush_hardness: f32,
     brush_color: [u8; 4],
-    eraser: bool,
+    tool: PhotoTool,
     paint_mask: bool,
     last_canvas_pos: Option<Pos2>,
+    selection_rect: Option<(u32, u32, u32, u32)>,
+    selection_anchor: Option<Pos2>,
     new_layer_name: String,
     adj_brightness: f32,
     adj_contrast: f32,
@@ -366,9 +375,11 @@ impl Default for PhotoWorkspaceState {
             brush_radius: 14.0,
             brush_hardness: 0.75,
             brush_color: [10, 132, 255, 255],
-            eraser: false,
+            tool: PhotoTool::Brush,
             paint_mask: false,
             last_canvas_pos: None,
+            selection_rect: None,
+            selection_anchor: None,
             new_layer_name: String::new(),
             adj_brightness: 0.0,
             adj_contrast: 0.0,
@@ -423,25 +434,67 @@ impl PhotoWorkspaceState {
                         ui,
                         Icon::Brush,
                         "Brush",
-                        !self.eraser,
+                        self.tool == PhotoTool::Brush,
                         "Paint stroke onto active layer",
                     )
                     .clicked()
                     {
-                        self.eraser = false;
+                        self.tool = PhotoTool::Brush;
                     }
                     if ghost_icon_text_button(
                         ui,
                         Icon::Eraser,
                         "Eraser",
-                        self.eraser,
+                        self.tool == PhotoTool::Eraser,
                         "Erase pixels on active layer",
                     )
                     .clicked()
                     {
-                        self.eraser = true;
+                        self.tool = PhotoTool::Eraser;
+                    }
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Select,
+                        "Select",
+                        self.tool == PhotoTool::Select,
+                        "Drag rectangular marquee selection",
+                    )
+                    .clicked()
+                    {
+                        self.tool = PhotoTool::Select;
                     }
                 });
+                if let Some((sx, sy, sw, sh)) = self.selection_rect {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("Selection {sw}×{sh} @ ({sx},{sy})"))
+                            .monospace()
+                            .size(LayoutMetrics::CAPTION_SIZE)
+                            .color(FluentPalette::TEXT_SECONDARY),
+                    );
+                    ui.horizontal(|ui| {
+                        if secondary_button(ui, None, "Fill Sel", true).clicked() {
+                            let _ = cmd_tx.send(UiCommand::PhotoFillRect {
+                                layer_index: self.active_layer,
+                                x: sx,
+                                y: sy,
+                                width: sw,
+                                height: sh,
+                                rgba: self.brush_color,
+                            });
+                        }
+                        if secondary_button(ui, None, "Clear Sel", true).clicked() {
+                            let _ = cmd_tx.send(UiCommand::PhotoFillRect {
+                                layer_index: self.active_layer,
+                                x: sx,
+                                y: sy,
+                                width: sw,
+                                height: sh,
+                                rgba: [0, 0, 0, 0],
+                            });
+                        }
+                    });
+                }
                 ui.add_space(4.0);
 
                 inspector_slider(
@@ -484,7 +537,7 @@ impl PhotoWorkspaceState {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for (name, rgba) in swatches {
                         let col = Color32::from_rgb(rgba[0], rgba[1], rgba[2]);
-                        let sel = self.brush_color == rgba && !self.eraser;
+                        let sel = self.brush_color == rgba && self.tool == PhotoTool::Brush;
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
                         ui.painter().rect_filled(r.shrink(2.0), CornerRadius::same(4), col);
                         if sel {
@@ -497,7 +550,9 @@ impl PhotoWorkspaceState {
                         }
                         if resp.on_hover_text(name).clicked() {
                             self.brush_color = rgba;
-                            self.eraser = false;
+                            if self.tool == PhotoTool::Eraser {
+                                self.tool = PhotoTool::Brush;
+                            }
                         }
                     }
                 });
@@ -575,6 +630,10 @@ impl PhotoWorkspaceState {
 
                 hairline_divider(ui);
 
+                if secondary_button(ui, Some(Icon::Import), "Import Image", true).clicked() {
+                    let _ = cmd_tx.send(UiCommand::PhotoImportImage { path: None });
+                }
+                ui.add_space(4.0);
                 if secondary_button(ui, Some(Icon::Export), "Export .PNG", true).clicked() {
                     let _ = cmd_tx.send(UiCommand::PhotoExportPng);
                 }
@@ -723,6 +782,30 @@ impl PhotoWorkspaceState {
                                             blend_mode: layer.blend_mode,
                                         });
                                     }
+                                    ui.horizontal(|ui| {
+                                        if secondary_button(ui, None, "Dup", true).clicked() {
+                                            let _ = cmd_tx.send(UiCommand::PhotoDuplicateLayer {
+                                                layer_index: idx,
+                                            });
+                                        }
+                                        if idx + 1 < snap.photo_layers.len()
+                                            && secondary_button(ui, None, "Up", true).clicked()
+                                        {
+                                            let _ = cmd_tx.send(UiCommand::PhotoMoveLayer {
+                                                from_index: idx,
+                                                to_index: idx + 1,
+                                            });
+                                        }
+                                        if idx > 0
+                                            && secondary_button(ui, None, "Down", true).clicked()
+                                        {
+                                            let _ = cmd_tx.send(UiCommand::PhotoMoveLayer {
+                                                from_index: idx,
+                                                to_index: idx - 1,
+                                            });
+                                        }
+                                    });
+                                    ui.add_space(4.0);
                                     let modes = ["Normal", "Multiply", "Screen", "Overlay", "Add"];
                                     let mut bm = (layer.blend_mode as usize).min(4);
                                     ui.horizontal(|ui| {
@@ -798,7 +881,56 @@ impl PhotoWorkspaceState {
                         StrokeKind::Inside,
                     );
 
-                    if resp.drag_started() || resp.clicked() {
+                    if let Some((sx, sy, sw, sh)) = self.selection_rect {
+                        let s_min = Pos2::new(
+                            rect.left() + (sx as f32 / doc_w) * rect.width(),
+                            rect.top() + (sy as f32 / doc_h) * rect.height(),
+                        );
+                        let s_max = Pos2::new(
+                            rect.left() + ((sx + sw) as f32 / doc_w) * rect.width(),
+                            rect.top() + ((sy + sh) as f32 / doc_h) * rect.height(),
+                        );
+                        let srect = Rect::from_min_max(s_min, s_max);
+                        painter.rect_filled(
+                            srect,
+                            CornerRadius::ZERO,
+                            Color32::from_rgba_unmultiplied(10, 132, 255, 28),
+                        );
+                        painter.rect_stroke(
+                            srect,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.5_f32, FluentPalette::ACCENT_LIGHT),
+                            StrokeKind::Inside,
+                        );
+                    }
+
+                    if self.tool == PhotoTool::Select {
+                        if resp.drag_started() {
+                            if let Some(pos) = resp.interact_pointer_pos() {
+                                let cx = (((pos.x - rect.left()) / rect.width()) * doc_w)
+                                    .clamp(0.0, doc_w);
+                                let cy = (((pos.y - rect.top()) / rect.height()) * doc_h)
+                                    .clamp(0.0, doc_h);
+                                self.selection_anchor = Some(Pos2::new(cx, cy));
+                            }
+                        } else if resp.dragged() {
+                            if let (Some(anchor), Some(pos)) =
+                                (self.selection_anchor, resp.interact_pointer_pos())
+                            {
+                                let cx = (((pos.x - rect.left()) / rect.width()) * doc_w)
+                                    .clamp(0.0, doc_w);
+                                let cy = (((pos.y - rect.top()) / rect.height()) * doc_h)
+                                    .clamp(0.0, doc_h);
+                                let x0 = anchor.x.min(cx).round() as u32;
+                                let y0 = anchor.y.min(cy).round() as u32;
+                                let x1 = anchor.x.max(cx).round() as u32;
+                                let y1 = anchor.y.max(cy).round() as u32;
+                                if x1 > x0 && y1 > y0 {
+                                    self.selection_rect = Some((x0, y0, x1 - x0, y1 - y0));
+                                }
+                            }
+                        }
+                    } else if resp.drag_started() || resp.clicked() {
                         if let Some(pos) = resp.interact_pointer_pos() {
                             let cx = ((pos.x - rect.left()) / rect.width()) * doc_w;
                             let cy = ((pos.y - rect.top()) / rect.height()) * doc_h;
@@ -812,7 +944,7 @@ impl PhotoWorkspaceState {
                                 radius_px: self.brush_radius,
                                 hardness: self.brush_hardness,
                                 rgba: self.brush_color,
-                                eraser: self.eraser,
+                                eraser: self.tool == PhotoTool::Eraser,
                                 paint_mask: self.paint_mask,
                             });
                         }
@@ -831,7 +963,7 @@ impl PhotoWorkspaceState {
                                 radius_px: self.brush_radius,
                                 hardness: self.brush_hardness,
                                 rgba: self.brush_color,
-                                eraser: self.eraser,
+                                eraser: self.tool == PhotoTool::Eraser,
                                 paint_mask: self.paint_mask,
                             });
                         }

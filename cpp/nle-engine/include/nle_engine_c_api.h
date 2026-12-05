@@ -914,6 +914,28 @@ NleStatus nle_raster_adjust_layer_color(
     float contrast,
     float saturation
 );
+NleStatus nle_raster_move_layer(
+    NleRasterDocHandle* handle,
+    uint32_t from_index,
+    uint32_t to_index
+);
+NleStatus nle_raster_duplicate_layer(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t* out_new_index
+);
+NleStatus nle_raster_fill_rect(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t x,
+    uint32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+);
 
 /**
  * Decodes a RIFF WAVE (.wav) audio file (PCM16 / PCM24 / IEEE float32, mono or stereo)

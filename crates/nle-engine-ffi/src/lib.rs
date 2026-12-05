@@ -1798,6 +1798,45 @@ impl RasterDocument {
             )
         })
     }
+
+    pub fn move_layer(&self, from_index: u32, to_index: u32) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_raster_move_layer(self.raw.as_ptr(), from_index, to_index)
+        })
+    }
+
+    pub fn duplicate_layer(&self, layer_index: u32) -> Result<u32, EngineError> {
+        let mut new_idx: u32 = 0;
+        check_status(unsafe {
+            sys::nle_raster_duplicate_layer(self.raw.as_ptr(), layer_index, &mut new_idx)
+        })?;
+        Ok(new_idx)
+    }
+
+    pub fn fill_rect(
+        &self,
+        layer_index: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        rgba: [u8; 4],
+    ) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_raster_fill_rect(
+                self.raw.as_ptr(),
+                layer_index,
+                x,
+                y,
+                width,
+                height,
+                rgba[0],
+                rgba[1],
+                rgba[2],
+                rgba[3],
+            )
+        })
+    }
 }
 
 pub fn has_stb_image() -> bool {
@@ -2295,5 +2334,14 @@ LUT_3D_SIZE 2
         assert_eq!(dec_pcm.len(), 8);
         assert!((dec_pcm[0] - 0.5).abs() < 0.01 && (dec_pcm[1] + 0.5).abs() < 0.01);
         let _ = std::fs::remove_file(&wav_path);
+
+        // S06: CoW sparse fill_rect, duplicate_layer, and move_layer via FFI
+        let rdoc = RasterDocument::new(512, 512).expect("s06 raster");
+        rdoc.fill_rect(1, 10, 10, 32, 32, [200, 60, 80, 255]).expect("fill_rect");
+        let dup_idx = rdoc.duplicate_layer(1).expect("duplicate_layer");
+        assert_eq!(dup_idx, 2);
+        rdoc.move_layer(2, 1).expect("move_layer");
+        assert!(rdoc.layer_info(1).expect("info").name.contains("Copy"));
+        rdoc.fill_rect(1, 10, 10, 32, 32, [0, 0, 0, 0]).expect("clear_rect");
     }
 }

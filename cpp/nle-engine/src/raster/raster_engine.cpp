@@ -752,4 +752,99 @@ NleStatus RasterDocument::adjust_layer_color(
     return NLE_OK;
 }
 
+NleStatus RasterDocument::move_layer(uint32_t from_index, uint32_t to_index) {
+    if (from_index >= layers_.size() || to_index >= layers_.size()) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    if (from_index == to_index) {
+        return NLE_OK;
+    }
+    push_undo_snapshot();
+    SparseLayer moved = std::move(layers_[from_index]);
+    layers_.erase(layers_.begin() + static_cast<ptrdiff_t>(from_index));
+    layers_.insert(layers_.begin() + static_cast<ptrdiff_t>(to_index), std::move(moved));
+    return NLE_OK;
+}
+
+NleStatus RasterDocument::duplicate_layer(uint32_t layer_index, uint32_t& out_new_index) {
+    if (layer_index >= layers_.size()) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    push_undo_snapshot();
+    // O(tile_ptrs) shallow CoW copy: shared_ptr<RgbaTile> & shared_ptr<MaskTile> share memory until modified.
+    SparseLayer copy = layers_[layer_index];
+    copy.id = next_layer_id_++;
+    copy.name = layers_[layer_index].name + " Copy";
+    const uint32_t insert_at = layer_index + 1;
+    layers_.insert(layers_.begin() + static_cast<ptrdiff_t>(insert_at), std::move(copy));
+    out_new_index = insert_at;
+    return NLE_OK;
+}
+
+NleStatus RasterDocument::fill_rect(
+    uint32_t layer_index,
+    uint32_t x,
+    uint32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+) {
+    if (layer_index >= layers_.size() || width == 0 || height == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    if (x >= width_ || y >= height_) {
+        return NLE_OK;
+    }
+    const uint32_t x_end = static_cast<uint32_t>(std::min<uint64_t>(width_, static_cast<uint64_t>(x) + width));
+    const uint32_t y_end = static_cast<uint32_t>(std::min<uint64_t>(height_, static_cast<uint64_t>(y) + height));
+    if (x_end <= x || y_end <= y) {
+        return NLE_OK;
+    }
+
+    push_undo_snapshot();
+    auto& layer = layers_[layer_index];
+
+    const uint32_t tx0 = x / kTileSize;
+    const uint32_t ty0 = y / kTileSize;
+    const uint32_t tx1 = (x_end - 1) / kTileSize;
+    const uint32_t ty1 = (y_end - 1) / kTileSize;
+
+    for (uint32_t ty = ty0; ty <= ty1; ++ty) {
+        const uint32_t py0 = std::max(y, ty * kTileSize);
+        const uint32_t py1 = std::min(y_end, (ty + 1) * kTileSize);
+        for (uint32_t tx = tx0; tx <= tx1; ++tx) {
+            const TileCoord tc{static_cast<int32_t>(tx), static_cast<int32_t>(ty)};
+            // When clearing (a == 0), skip unallocated tiles to preserve sparsity.
+            if (a == 0 && layer.tiles.find(tc) == layer.tiles.end()) {
+                continue;
+            }
+            const uint32_t px0 = std::max(x, tx * kTileSize);
+            const uint32_t px1 = std::min(x_end, (tx + 1) * kTileSize);
+            auto& tile = layer.ensure_unique_tile(tc);
+            for (uint32_t py = py0; py < py1; ++py) {
+                const uint32_t ly = py - ty * kTileSize;
+                for (uint32_t px = px0; px < px1; ++px) {
+                    const uint32_t lx = px - tx * kTileSize;
+                    const size_t off = (static_cast<size_t>(ly) * kTileSize + lx) * 4;
+                    if (a == 0) {
+                        tile.pixels[off + 0] = 0;
+                        tile.pixels[off + 1] = 0;
+                        tile.pixels[off + 2] = 0;
+                        tile.pixels[off + 3] = 0;
+                    } else {
+                        tile.pixels[off + 0] = r;
+                        tile.pixels[off + 1] = g;
+                        tile.pixels[off + 2] = b;
+                        tile.pixels[off + 3] = a;
+                    }
+                }
+            }
+        }
+    }
+    return NLE_OK;
+}
+
 } // namespace nle::raster

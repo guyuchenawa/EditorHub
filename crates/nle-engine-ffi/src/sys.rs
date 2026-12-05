@@ -911,6 +911,28 @@ extern "C" {
         contrast: f32,
         saturation: f32,
     ) -> NleStatus;
+    pub fn nle_raster_move_layer(
+        handle: *mut NleRasterDocHandle,
+        from_index: u32,
+        to_index: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_duplicate_layer(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        out_new_index: *mut u32,
+    ) -> NleStatus;
+    pub fn nle_raster_fill_rect(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) -> NleStatus;
     pub fn nle_audio_decode_wav_file(
         input_wav_path_utf8: *const c_char,
         out_interleaved_stereo: *mut f32,

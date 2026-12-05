@@ -1438,6 +1438,52 @@ NleStatus nle_raster_adjust_layer_color(
     });
 }
 
+NleStatus nle_raster_move_layer(
+    NleRasterDocHandle* handle,
+    uint32_t from_index,
+    uint32_t to_index
+) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->move_layer(from_index, to_index);
+    });
+}
+
+NleStatus nle_raster_duplicate_layer(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t* out_new_index
+) {
+    if (!handle || !handle->doc || !out_new_index) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->duplicate_layer(layer_index, *out_new_index);
+    });
+}
+
+NleStatus nle_raster_fill_rect(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t x,
+    uint32_t y,
+    uint32_t width,
+    uint32_t height,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+) {
+    if (!handle || !handle->doc) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->fill_rect(layer_index, x, y, width, height, r, g, b, a);
+    });
+}
+
 NleStatus nle_audio_decode_wav_file(
     const char* input_wav_path_utf8,
     float* out_interleaved_stereo,

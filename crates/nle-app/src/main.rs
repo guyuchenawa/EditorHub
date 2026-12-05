@@ -1473,6 +1473,87 @@ impl AppController {
                         Err(e) => self.status_banner = format!("Layer color adjust failed: {e}"),
                     }
                 }
+                UiCommand::PhotoMoveLayer {
+                    from_index,
+                    to_index,
+                } => {
+                    match self.raster_doc.move_layer(from_index as u32, to_index as u32) {
+                        Ok(()) => {
+                            self.refresh_photo_canvas();
+                            self.status_banner = format!("Moved layer {from_index} -> {to_index}");
+                        }
+                        Err(e) => self.status_banner = format!("Move layer failed: {e}"),
+                    }
+                }
+                UiCommand::PhotoDuplicateLayer { layer_index } => {
+                    match self.raster_doc.duplicate_layer(layer_index as u32) {
+                        Ok(new_idx) => {
+                            self.refresh_photo_canvas();
+                            self.status_banner =
+                                format!("Duplicated layer {layer_index} -> #{new_idx} (CoW)");
+                        }
+                        Err(e) => self.status_banner = format!("Duplicate layer failed: {e}"),
+                    }
+                }
+                UiCommand::PhotoFillRect {
+                    layer_index,
+                    x,
+                    y,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    match self
+                        .raster_doc
+                        .fill_rect(layer_index as u32, x, y, width, height, rgba)
+                    {
+                        Ok(()) => {
+                            self.refresh_photo_canvas();
+                            self.status_banner = if rgba[3] == 0 {
+                                format!("Cleared selection {width}×{height} on layer {layer_index}")
+                            } else {
+                                format!("Filled selection {width}×{height} on layer {layer_index}")
+                            };
+                        }
+                        Err(e) => self.status_banner = format!("Selection fill failed: {e}"),
+                    }
+                }
+                UiCommand::PhotoImportImage { path } => {
+                    let target = path.map(PathBuf::from).or_else(|| {
+                        let dir = self.project_dir.join("generated_media");
+                        let preferred = dir.join("photo_canvas.png");
+                        if preferred.exists() {
+                            return Some(preferred);
+                        }
+                        std::fs::read_dir(&dir).ok().and_then(|rd| {
+                            rd.filter_map(|e| e.ok().map(|e| e.path())).find(|p| {
+                                p.extension()
+                                    .and_then(|s| s.to_str())
+                                    .map(|ext| {
+                                        matches!(
+                                            ext.to_ascii_lowercase().as_str(),
+                                            "png" | "jpg" | "jpeg" | "bmp" | "ppm"
+                                        )
+                                    })
+                                    .unwrap_or(false)
+                            })
+                        })
+                    });
+                    if let Some(img_path) = target {
+                        match RasterDocument::import_image(&img_path.to_string_lossy()) {
+                            Ok(doc) => {
+                                self.raster_doc = doc;
+                                self.refresh_photo_canvas();
+                                self.status_banner =
+                                    format!("Imported image {}", img_path.display());
+                            }
+                            Err(e) => self.status_banner = format!("Image import failed: {e}"),
+                        }
+                    } else {
+                        self.status_banner =
+                            "Drop a PNG/JPG/BMP onto the window or export one first".to_string();
+                    }
+                }
                 UiCommand::TogglePhotoOverlayOnVideo => {
                     self.photo_overlay_on_video = !self.photo_overlay_on_video;
                     self.cached_preview_key = None;
@@ -3806,6 +3887,61 @@ mod tests {
             panic!("expected midi");
         };
         assert!(!midi.cc_events.iter().any(|e| e.controller == 1 && e.tick == 480));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s06_picture_selection_fill_clear_duplicate_and_reorder() {
+        let dir = std::env::temp_dir().join(format!("nle_s06_{}", uuid::Uuid::new_v4()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut ctrl = AppController::new(dir.clone()).expect("init app");
+        ctrl.cmd_tx
+            .send(UiCommand::EnterWorkspace {
+                mode: WorkspaceMode::Picture,
+                preset: None,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoFillRect {
+                layer_index: 1,
+                x: 20,
+                y: 20,
+                width: 48,
+                height: 48,
+                rgba: [230, 50, 70, 255],
+            })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoDuplicateLayer { layer_index: 1 })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoMoveLayer {
+                from_index: 2,
+                to_index: 1,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+
+        assert_eq!(ctrl.raster_doc.layer_count(), 3);
+        let pf = ctrl.photo_frame.as_ref().expect("photo frame");
+        let off = (30usize * pf.width as usize + 30) * 4;
+        assert_eq!(pf.rgba[off], 230);
+
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoExportPng)
+            .unwrap();
+        ctrl.process_ui_commands();
+        let exported = dir.join("generated_media").join("photo_canvas.png");
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoImportImage {
+                path: Some(exported.to_string_lossy().to_string()),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.photo_frame.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
