@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "RUNNING",
-    "current_spec":  "PROGRESS.md",
-    "current_step":  "C++20 pixel pipeline sink, Pro Solid Dark UI polish, and Failover protocol active",
+    "current_spec":  "specs/S04_release_packaging_and_footprint_audit.md",
+    "current_step":  "Run S04 full verification gate and Windows dual-package build (\u003c 400 MB)",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "20cf5e72ca08f663a68d29eea39092525a615713",
-    "last_heartbeat_utc":  "2026-12-05T14:20:23Z",
+    "last_checkpoint_commit":  "4881c3c0800a6a9d122051eb5ccba4ac243ab856",
+    "last_heartbeat_utc":  "2026-12-05T14:32:13Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Implement magnetic timeline snapping (S hotkey + snap guide line) in crates/nle-ui/src/workspace.rs with unit tests and poll cursor-partner on Agent Hub"
+    "next_exact_action":  "Execute package_windows.ps1, verify isolated-PATH headless-smoke on portable and Setup.exe, and update PROGRESS.md"
 }
