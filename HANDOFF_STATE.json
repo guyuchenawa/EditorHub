@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "RUNNING",
-    "current_spec":  "specs/S06_picture_selection_fill_and_cow_layer_ops.md",
-    "current_step":  "Implement C++20 CoW layer reorder/duplicate/fill-rect and Picture Marquee Select tool",
+    "current_spec":  "specs/S07_wave2_readme_verification_and_release_audit.md",
+    "current_step":  "Run S07 full Release packaging (\u003c 400 MB) and isolated-PATH E2E smoke",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "7908067656c0e0e6b8af6e0610d19de69af519cd",
-    "last_heartbeat_utc":  "2026-12-05T19:00:52Z",
+    "last_checkpoint_commit":  "42edd47b79c5b718215dc6827656ce68c0a6d8de",
+    "last_heartbeat_utc":  "2026-12-05T19:05:54Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Add nle_raster_{move_layer,duplicate_layer,fill_rect}, bind FFI, wire Picture UI/App and verify"
+    "next_exact_action":  "Run package_windows.ps1, audit exact sizes/SHA256, and finalize PROGRESS.md + HANDOFF_STATE.json"
 }
