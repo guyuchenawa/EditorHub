@@ -90,3 +90,25 @@ Local commands use PATH prefixed with `%USERPROFILE%\.cargo\bin`, `C:\ProgramDat
 | `cargo run -p nle-app -- --headless-smoke` | PASS, `plugins=3`, preview 640×360, engine 1.0.1 |
 
 Headless smoke loaded the existing Veo manifest plus the two new manifests (`plugins=3`). The LUT pack on disk is 398,220 bytes.
+
+## S09 addendum — audit-fix regressions, S08 LUT integration, v1.0.2 gate
+
+`antigravity-lead` merged S03 at `51e8428`, remediated the three observations in `aea06aa`, and fast-forwarded this branch through `f62e479`. This addendum records the regression coverage for those fixes and the packaged LUT/plugin assets. The Windows package rebuild remains on the lead side; this pass does not publish a new unpacked size.
+
+| Observation | Fix covered by |
+| --- | --- |
+| `MidiEngine::open_input_device` re-locked `hw_mutex_` | `midi_input_reopen_returns_without_deadlock` calls open, open, close, close on a worker and requires a return within 3 seconds with the device left closed |
+| `InMemoryCredentialStore` derived `Debug` printed raw keys | `in_memory_credential_debug_redacts_stored_keys` stores a probe secret and asserts `Debug` prints `[REDACTED]` and omits the secret |
+| `nv12_to_rgba8_bt709` ignored `uv_stride` | `nv12_rejects_short_uv_stride_and_accepts_a_legal_plane` rejects UV strides 0 and 2 for a width-4 frame and accepts stride 4 |
+
+Asset coverage:
+
+- `crates/nle-engine-ffi/tests/lut_assets_validation.rs` loads every `assets/luts/*.cube` through `Lut3D::from_cube_str`, checks intensity 0 is a no-op, and checks a full-strength grade is deterministic, keeps alpha, and does not crush the frame.
+- `crates/nle-plugin/tests/ecosystem_assets_validation.rs` validates every `plugins/*.json` (schema 1.0, `{{api_key}}` interpolation, no literal secrets) and executes every `plugins/effects/*.json` inside the 32-op gas limit.
+
+S05–S08 behavior already in the workspace suite stayed green, including `s05_audio_wav_export_import_and_midi_cc_commands`, `s06_picture_selection_fill_clear_duplicate_and_reorder`, and `s08_cube_lut_discovery_selection_and_live_preview_apply`.
+
+| Check | Result |
+| --- | --- |
+| `cargo test --workspace` | PASS, 74 tests, 0 failed |
+| `cargo run -p nle-app -- --headless-smoke` | PASS, `plugins=3`, preview 640×360, engine 1.0.1 |
