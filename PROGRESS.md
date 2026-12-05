@@ -1,0 +1,96 @@
+# Development Progress (C++20 Core Engine + Rust App & AI Plugin Foundation)
+
+> Reference: [ARCHITECTURE.md](./ARCHITECTURE.md) | Guardrails: [.agent/rules/nle-guardrails.md](./.agent/rules/nle-guardrails.md)
+
+## Phase 1 Atomic Tasks
+
+- [x] **P1.0**: Architecture docs (`.agent/rules/nle-guardrails.md`, `RULES.md`, `ARCHITECTURE.md`), example plugin manifest (`plugins/openai_compat_video.json`), and initial Cargo Workspace structure.
+- [x] **P1.1 (`cpp/nle-engine`)**: Initialized C++20 CMake project (`CMakeLists.txt`), pure C11 ABI header (`include/nle_engine_c_api.h`), modular core engine (`src/media/`, `src/audio/`, `src/processing/`, `src/c_api.cpp`), and unit test suite (`tests/test_engine.cpp`).
+  - *Verified*: `ctest --test-dir cpp/nle-engine/build --output-on-failure` passed **1/1** (`nle_engine_unit_tests`, `0.36s`, `FFmpeg enabled: 1`).
+- [x] **P1.2 (`crates/nle-engine-ffi`)**: Updated Cargo Workspace (removed legacy `nle-media`/`nle-audio`, added `nle-engine-ffi`), implemented `build.rs` CMake + Ninja bridge, raw C ABI bindings (`src/sys.rs`), Safe RAII Rust wrappers (`NleEngine`, `VideoFrame`, `AudioEngine`, `Lut3D`), and Rust -> C++ FFI integration tests.
+  - *Verified*: `cargo test -p nle-engine-ffi` passed **4/4** unit tests (`ffi_engine_decode_cache_and_zero_copy_slice`, `ffi_audio_clock_dsp_and_peaks`, `ffi_lut3d_and_nv12_and_mask`, `ffi_audio_device_lifecycle_and_spsc_guard`).
+- [x] **P1.3 (`crates/nle-core`)**: Implemented core timeline data model (`Project`, `Sequence`, `Track`, `Clip`, `ClipKind::{Media, PendingPlaceholder, FailedPlaceholder, Title, Adjustment}`, `AiGenerationMetadata`, `Keyframe`, `TimeTicks`), JSON serialization, `EditCommand` trait, `UndoStack`, and core timeline operations (`AddClip`, `MoveClip`, `SplitClip`, `DeleteClip`, `InsertPlaceholderClip`, `UpdatePlaceholderProgress`, `SwapPlaceholderToMediaCommand`, `MarkPlaceholderFailedCommand`).
+  - *Verified*: `cargo test -p nle-core` passed **8/8** unit tests (Phase 1 + Phase 2); `cargo tree -p nle-core` confirms zero GPU/UI/FFI/network dependencies.
+- [x] **P1.4 (`crates/nle-plugin`)**: Implemented declarative `PluginManifest` JSON parser, parameter schema validation, template interpolation (`{{api_key}}`, `{{base_url}}`, `{{param.*}}`, `{{job_id}}`), JSONPath response extractor, `CredentialStore` (`OsKeyringStore` + `InMemoryCredentialStore`), `SecretKey` redacting HTTP header builder, and async `AiJobRunner` (`tokio` + `reqwest` with `rustls-tls`, zero OpenSSL).
+  - *Verified*: `cargo test -p nle-plugin` passed **7/7** unit tests (including end-to-end Mock provider + Phase 2 PNG/Base64 encoder).
+- [x] **P1.5 (`crates/nle-render` + `crates/nle-ui` + `crates/nle-app`)**: Built `eframe` / `egui` (`wgpu` backend) Windows 11 Fluent Dark workspace (`nle-ui`) with multi-track interactive timeline, GPU DAG render planner + WGSL shaders (`nle-render`), Program Monitor uploading C++20 decoded/processed frames to `wgpu` textures, AI Plugin panel (API Key config via `keyring`, dynamic form, live placeholder progress & hot-swap), and `AppController` (`nle-app`).
+  - *Verified*: `cargo test -p nle-render` (**5/5**), `cargo test -p nle-ui` (**4/4**), `cargo test -p nle-app` (**4/4**), and `nle-app.exe --headless-smoke` passed (`[PASS] nle-app headless smoke OK (C++20 v0.1.0, plugins=1, preview=640x360)`).
+- [x] **P1.6 (Verification & Size Audit)**: Verified full C++/Rust dual-language test suites (`ctest` **1/1**, `cargo check --workspace` exit `0`, `cargo test --workspace` **32/32** across all 6 crates, `cargo tree -i openssl-sys` absent) and audited the Release distributable footprint strictly within `< 400 MB` (`1 MB = 1,048,576 bytes`):
+
+| Component | Artifact Path | Exact Size (Bytes) | Size (MB) | Budget / Status |
+| :--- | :--- | ---: | ---: | :--- |
+| **Main Binary** (includes statically linked `libnle_engine.a`) | `target/release/nle-app.exe` | 12,421,632 | 11.85 MB | `< 60 MB` (PASS) |
+| *— Static C++20 Engine Lib (archived inside `nle-app.exe`)* | *`cpp/nle-engine/build/libnle_engine.a`* | *581,080* | *0.55 MB* | *Linked into `nle-app.exe`* |
+| **FFmpeg Runtime DLLs** (`avcodec-61.dll`) | `target/release/avcodec-61.dll` | 66,260,480 | 63.19 MB | — |
+| **FFmpeg Runtime DLLs** (`avformat-61.dll`) | `target/release/avformat-61.dll` | 21,862,912 | 20.85 MB | — |
+| **FFmpeg Runtime DLLs** (`avutil-59.dll`) | `target/release/avutil-59.dll` | 2,838,528 | 2.71 MB | — |
+| **FFmpeg Runtime DLLs** (`swscale-8.dll`) | `target/release/swscale-8.dll` | 705,024 | 0.67 MB | — |
+| **FFmpeg Runtime DLLs** (`swresample-5.dll`) | `target/release/swresample-5.dll` | 671,232 | 0.64 MB | — |
+| **FFmpeg Runtime Subtotal** (5 required DLLs) | `target/release/*.dll` (matches `.ffmpeg/bin/`) | 92,338,176 | 88.06 MB | `<= 110 MB` (PASS) |
+| **Built-in Assets** (`openai_compat_video.json`) | `plugins/*.json` | 2,637 | 0.0025 MB | `< 50 MB` (PASS) |
+| **Total Distributable Footprint** | `nle-app.exe` + 5 DLLs + `plugins/*.json` | **104,762,445** | **99.91 MB** | **`< 400 MB` (PASS; 300.09 MB headroom)** |
+
+---
+
+## Phase 2 & Native Media/Audio Integration
+
+- [x] **Native Media & Live Audio Dependencies (`scripts/setup_native_deps.ps1` + `cpp/nle-engine` + `nle-engine-ffi`)**:
+  - Reproducible provisioning script (`scripts/setup_native_deps.ps1`) installs optional gitignored FFmpeg `n7.1.5` (`n7.1.5-12-g1fdbca85aa-20260731`) `win64-lgpl-shared` into `.ffmpeg/` and single-header `miniaudio.h` (`v0.11.21`) into `cpp/nle-engine/third_party/miniaudio/`.
+  - **FFmpeg (`NLE_HAS_FFMPEG=1`)**: CMake and `crates/nle-engine-ffi/build.rs` auto-detect `.ffmpeg` (honoring `NLE_ENABLE_FFMPEG=OFF` fallback); `MediaEngine::decode_via_ffmpeg` supports D3D11VA hardware decode with clean fallback to software `AVCodecContext` decode and EOF flush draining. Unbundled `avdevice-61.dll` / `avfilter-10.dll` are excluded from `target/release/`.
+  - **Live Audio (`NLE_HAS_MINIAUDIO=1`)**: Isolated `miniaudio` TU (`src/audio/audio_device_miniaudio.cpp`) with zero compiler warnings on GCC 15.2.0, lock-free zero-alloc SPSC `data_callback` advancing the atomic Master Audio Clock (`nle_audio_has_miniaudio`, `nle_audio_device_start`, `nle_audio_device_stop`, `nle_audio_device_is_running`), SPSC single-consumer guard, RAII teardown before ring buffer destruction, and `NLE_ERR_UNSUPPORTED` / `NLE_ERR_IO` headless fallback.
+- [x] **`nle-core` Phase 2 (Precision Trim, Nested Sequences, Color/Blend & Cubic Bezier)**:
+  - Implemented `RippleTrimCommand` (`TrimEdge::{In, Out}`, single/all unlocked tracks), `RollEditCommand`, `SlipEditCommand`, and `SlideEditCommand` with placeholder clip guards, undo/redo, and error handling (`crates/nle-core/src/trim.rs`).
+  - Added `NestedSequenceData` / `ClipKind::NestedSequence`, `BlendMode`, `ColorGradeParams`, animated `Transform2D` keyframe tracks (`#[serde(default)]` backwards-compatible with v1 `.proj`), and cubic Bezier `X(u) = t` solver (Newton-Raphson + bisection fallback) in `KeyframeTrack::evaluate`.
+- [x] **`nle-render` Phase 2 (WGSL Shaders & Nested/Adjustment DAG)**:
+  - Added `BLEND_MODES_WGSL` (`Normal`, `Multiply`, `Screen`, `Overlay`, `Add`), `TRANSITIONS_WGSL` (`CrossDissolve`, `WipeLeft`, `WipeRight`, `SlideLeft`), and `COLOR_WHEELS_WGSL` (Lift/Gamma/Gain, saturation, temperature) in `crates/nle-render/src/shaders.rs`.
+  - Added `EvaluatedTransform`, `RenderLayerSource::AdjustmentLayer`, `RenderLayerSource::NestedFrame`, and `build_render_plan_with_project` with nested sequence cycle detection (`RenderError::CycleDetected`).
+- [x] **`nle-plugin` Phase 2 (Pure-Rust I2V Frame Capture Encoder)**:
+  - Implemented `crates/nle-plugin/src/frame_capture.rs` (`encode_rgba8_to_png_bytes`, `encode_base64`, `encode_rgba8_to_base64_png`, `FrameEncodeError`) with zero new external crates, checked dimension math, RFC 1951 multi-block stored-DEFLATE chunking (`<= 65,535` bytes/block), Adler32, and IEEE CRC32 chunks.
+- [x] **`nle-ui` & `nle-app` Phase 2 Wiring**:
+  - `nle-ui`: Added `TimelineTool::{RippleTrim, RollEdit, Slip, Slide}`, `AiFrameSlot::{First, Last}`, Clip Inspector (Blend Mode + Lift/Gamma/Gain/Saturation), and I2V First/Last frame capture controls + status badges (`UiSnapshot::{i2v_first_frame_ready, i2v_last_frame_ready}`).
+  - `nle-app`: Wired `miniaudio` live device startup with non-fatal headless fallback and `audio.clock_seconds()` sync, Phase 2 trim/inspector `UiCommand` undoable dispatch, `AdjustmentLayer`/`NestedFrame` preview evaluation, and I2V First/Last frame capture & auto-clear lifecycle.
+
+---
+
+## Phase 3: Advanced Grading, Bezier Masks/Tracking, Audio Mixer/DSP & Subtitles
+
+- [x] **P3.1 (`cpp/nle-engine` C++20 Processing, Lock-Free DSP & Subtitle Engine)**:
+  - **HSL Secondary & Bezier Masks + Tracker** (`src/processing/color_processing.{hpp,cpp}`): Implemented RGB<->HSL secondary qualification/grading + matte preview (`nle_proc_apply_hsl_secondary_rgba8`), adaptive cubic Bezier mask flattening + separable box-blur feathering + invert (`nle_proc_rasterize_bezier_mask`, `nle_proc_apply_mask_rgba8`), and SAD luminance block-matching planar tracker (`nle_proc_track_patch_rgba8`).
+  - **Lock-Free Audio DSP Chain, VU Meters & Multi-Track Mixer** (`src/audio/audio_engine.{hpp,cpp}`): Added lock-free double-buffered 3-band biquad EQ (120Hz Low Shelf, 1kHz Peak, 8kHz High Shelf), dynamic range compressor, noise-gate/expander denoiser, atomic stereo Peak/RMS VU meters (`nle_audio_get_meter_levels`), and constant-power stereo multi-track mixer with Mute/Solo (`nle_audio_mix_tracks`) — zero heap allocations or mutexes in `render_mix`.
+  - **Offline Speech-to-Subtitle (`src/processing/subtitle_engine.{hpp,cpp}`)**: Added native `whisper.cpp` C API integration hook (`NLE_HAS_WHISPER`) plus deterministic offline VAD energy speech-segmenter fallback (`nle_subtitle_transcribe_pcm`).
+  - *Verified*: C11 header check (`gcc -std=c11 -Wall -Wextra -Wpedantic -Werror`), CTest native build (`FFmpeg=1`, `miniaudio=1`) **1/1 passed**, and isolated fallback build (`FFmpeg=OFF`, `miniaudio=OFF`) **1/1 passed** with 0 warnings.
+- [x] **P3.2 (`crates/nle-core` Phase 3 Domain Model & Subtitles)**:
+  - Added `HslSecondaryParams`, `BezierMaskVertex`, `BezierMaskData` (with keyframed tracking offset evaluation), `AudioTrackMixerState`, `SubtitleCue`/`SubtitleTrack` (`crates/nle-core/src/subtitles.rs` with full pure-Rust `.srt` parse/export & `.ass` export), and undoable commands (`SetHslSecondaryCommand`, `SetBezierMaskCommand`, `SetTrackAudioMixerCommand`, `ReplaceSubtitlesCommand`).
+  - *Verified*: `cargo test -p nle-core` **9/9 passed** (pure Rust, zero new deps).
+- [x] **P3.3 (`crates/nle-engine-ffi` & `crates/nle-render` Phase 3 Bindings & Shaders)**:
+  - Bound all Phase 3 C ABI endpoints into safe Rust wrappers (`nle-engine-ffi`) and added `HSL_SECONDARY_WGSL`, `BEZIER_MASK_COMPOSITE_WGSL`, and `RenderGraphPlan::active_subtitle` (`nle-render`).
+  - *Verified*: `cargo test -p nle-engine-ffi` **5/5 passed**; `cargo test -p nle-render` **6/6 passed**.
+- [x] **P3.4 (`crates/nle-ui` & `crates/nle-app` Windows 11 Fluent Phase 3 Panels & Live Wiring)**:
+  - Added HSL Secondary & Bezier Mask + `"Track +1 Frame (SAD)"` controls in Clip Inspector, segmented right-panel tabs (`AI Plugins` | `Audio Mixer` with live L/R VU meters & per-track 3-Band EQ/Comp/Denoise | `Subtitles` with Auto Transcribe + `.SRT`/`.ASS` export), Program Monitor vector caption overlay, and timeline audio `.peak` waveform rendering.
+  - Wired end-to-end live C++20 HSL/mask preview, SAD tracking keyframes, lock-free DSP chain sync, and offline VAD transcription + `.srt`/`.ass` export in `nle-app`.
+  - *Verified*: `cargo test -p nle-ui` **5/5 passed**; `cargo test -p nle-app` **5/5 passed**.
+- [x] **P3.5 (Phase 3 Full Verification & `< 400 MB` Size Audit)**:
+  - `cargo check --workspace` (0 warnings, exit 0), `cargo test --workspace` (**37/37 passed** across all 6 crates), `target/release/nle-app.exe --headless-smoke` passed.
+  - **Updated Release Footprint**: `nle-app.exe` **11.95 MiB** (`12,533,760 B`, +112 KB vs Phase 2) + 5 FFmpeg DLLs **88.06 MiB** (`92,338,176 B`) + built-in assets `2,637 B` = **100.02 MiB (`104,874,573 B`)** — strictly under `< 400 MB` (**~300 MiB headroom**).
+
+---
+
+## Phase 4: Performance Scaling & Plugin Ecosystem (Complete)
+
+- [x] **P4.1 (`cpp/nle-engine` C++20 Proxy Workflow, ONNX Smart Matting & VST3 Audio Host)**:
+  - **Proxy Generation (`src/media/media_engine.{hpp,cpp}`)**: Implemented `nle_media_generate_proxy` supporting low-res 1/4-scale proxy generation for smooth 4K/8K timeline scrubbing.
+  - **ONNX Smart Matting (`src/processing/matting_engine.{hpp,cpp}`)**: Implemented `nle_matting_has_onnxruntime` + `nle_proc_smart_matte_rgba8` with `NLE_HAS_ONNXRUNTIME` C++ hook and fast perceptual YCbCr+RGB chroma/foreground smart matte fallback.
+  - **VST3 Audio Host (`src/audio/vst3_host.{hpp,cpp}`)**: Implemented cross-platform `.vst3` directory scanner (`nle_vst3_scan_directory`), native `LoadLibrary`/`dlopen` `GetPluginFactory` probe, lock-free parameter automation (`nle_vst3_set_param` / `nle_vst3_get_param`), real-time zero-alloc stereo processing (`nle_vst3_process_stereo`), and built-in reference host plugins (`builtin://stereo-widener`, `builtin://warm-tape`).
+  - *Verified*: Pure C11 header check (`-Werror`), CTest native (`FFmpeg=1`, `miniaudio=1`) **1/1 passed**, and isolated fallback (`FFmpeg=OFF`, `miniaudio=OFF`) **1/1 passed** with 0 warnings.
+- [x] **P4.2 (`crates/nle-core` & `crates/nle-render` 4K/8K VRAM Texture Pool)**:
+  - `nle-core`: Added `ProxyResolution`, `ProxyMediaState`, `SmartMatteParams`, `Vst3PluginSlot`, `Project::proxy_playback_enabled`, and undoable commands (`SetProxyMediaCommand`, `SetSmartMatteCommand`, `AddVst3SlotCommand`). Verified **10/10 tests passed** (still 4 pure-Rust deps).
+  - `nle-render`: Implemented `crates/nle-render/src/texture_pool.rs` (`GpuTexturePool`, bucketed free-list reuse, VRAM budget cap, LRU eviction under 4K/8K pressure). Verified **7/7 tests passed**.
+- [x] **P4.3 (`crates/nle-plugin` On-Demand Model Manager + Sandboxed Script Host & `crates/nle-engine-ffi`)**:
+  - `nle-plugin`: Implemented `ModelManager` (`crates/nle-plugin/src/model_manager.rs`, OS user cache dir `%LOCALAPPDATA%\nle-editor\models`, async `reqwest(rustls-tls)` streaming download into `.part` + atomic rename) and gas-metered `ScriptEffectManifest` sandboxed VM (`crates/nle-plugin/src/script_host.rs` + `plugins/effects/vintage_cinema.json`). Verified **8/8 tests passed**.
+  - `nle-engine-ffi`: Wrapped all Phase 4 C ABI endpoints (`generate_proxy`, `has_onnxruntime`, `smart_matte_rgba8`, `vst3_scan_directory`, RAII `Vst3Plugin`). Verified **6/6 tests passed**.
+- [x] **P4.4 (`crates/nle-ui` & `crates/nle-app` Windows 11 Fluent Phase 4 Controls & Integration)**:
+  - Added top toolbar `Proxy 1/4` toggle & live `VRAM Pool` reuse indicator, Clip Inspector `Smart Matte (ONNX/Key)` & `Generate 1/4 Proxy` controls, and 4th right-panel tab `Ecosystem` (On-Demand AI Models, VST3 Audio Host, Sandboxed Script Effects).
+  - Wired transparent Proxy resolution switching, per-frame `GpuTexturePool` reuse, C++20 Smart Matting + Script Effect preview evaluation, and async Model Manager polling in `nle-app`. Verified `nle-ui` **5/5** and `nle-app` **6/6**.
+- [x] **P4.5 (Final Verification, Guardrail Check & `< 400 MB` Release Size Audit)**:
+  - `cargo check --workspace` (0 warnings), `cargo test --workspace` (**42/42 passed** across all 6 crates), `target/release/nle-app.exe --headless-smoke` passed, `nle-core` pure (4 deps), `openssl-sys` absent.
+  - **Final Release Footprint**: `nle-app.exe` **12.28 MiB** (`12,873,728 B`, `< 60 MB`) + 5 FFmpeg DLLs **88.06 MiB** (`92,338,176 B`, `<= 110 MB`) + built-in assets `2,979 B` = **100.34 MiB (`105,214,883 B`)** — strictly under `< 400 MB` (**~300 MiB headroom**).

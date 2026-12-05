@@ -1,0 +1,581 @@
+#include "nle_engine_c_api.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* expr, int line) {
+    if (!cond) {
+        std::cerr << "[FAIL] Line " << line << ": " << expr << '\n';
+        ++g_failures;
+    }
+}
+
+#define NLE_EXPECT(expr) check((expr), #expr, __LINE__)
+
+void test_engine_lifecycle_and_null_guards() {
+    uint32_t maj = 99, min = 99, pat = 99;
+    nle_engine_version(&maj, &min, &pat);
+    NLE_EXPECT(maj == 0 && min == 1 && pat == 0);
+
+    NLE_EXPECT(nle_engine_create(nullptr, nullptr) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_media_probe(nullptr, "synthetic://bars", nullptr) == NLE_ERR_INVALID_ARG);
+
+    NleEngineConfig cfg{};
+    cfg.frame_cache_max_bytes = 256 * 1024;
+    cfg.decode_threads = 2;
+    cfg.prefer_hw_decode = 1;
+
+    NleEngineHandle* engine = nullptr;
+    NLE_EXPECT(nle_engine_create(&cfg, &engine) == NLE_OK);
+    NLE_EXPECT(engine != nullptr);
+
+    nle_engine_destroy(engine);
+    nle_engine_destroy(nullptr);
+}
+
+void test_media_synthetic_decode_lru_cache_and_ppm_export() {
+    // Allow at most 2 frames of 64x36x4 (= 9216 bytes each -> budget 20,000 bytes)
+    NleEngineConfig cfg{};
+    cfg.frame_cache_max_bytes = 20000;
+    cfg.decode_threads = 1;
+    cfg.prefer_hw_decode = 0;
+
+    NleEngineHandle* engine = nullptr;
+    NLE_EXPECT(nle_engine_create(&cfg, &engine) == NLE_OK);
+
+    const char* uri = "synthetic://bars?w=64&h=36&fps=30&dur=4";
+    NleMediaInfo info{};
+    NLE_EXPECT(nle_media_probe(engine, uri, &info) == NLE_OK);
+    NLE_EXPECT(info.width == 64);
+    NLE_EXPECT(info.height == 36);
+    NLE_EXPECT(info.fps_num == 30 && info.fps_den == 1);
+    NLE_EXPECT(info.duration_ticks == 4 * 600000);
+
+    NleFrameBuffer* f0 = nullptr;
+    NLE_EXPECT(nle_media_decode_frame_rgba8(engine, uri, 0, &f0) == NLE_OK);
+    NLE_EXPECT(f0 != nullptr);
+    NleFrameInfo fi{};
+    NLE_EXPECT(nle_frame_buffer_info(f0, &fi) == NLE_OK);
+    NLE_EXPECT(fi.width == 64 && fi.height == 36 && fi.byte_len == 64u * 36u * 4u);
+    const uint8_t* px = nle_frame_buffer_data(f0);
+    NLE_EXPECT(px != nullptr && px[0] == 235 && px[3] == 255); // White bar alpha=255
+    nle_frame_buffer_release(f0);
+
+    // Repeat same PTS -> LRU cache hit
+    NleFrameBuffer* f0_cached = nullptr;
+    NLE_EXPECT(nle_media_decode_frame_rgba8(engine, uri, 0, &f0_cached) == NLE_OK);
+    NLE_EXPECT(nle_media_cache_hits(engine) == 1);
+    NLE_EXPECT(nle_media_cache_entries(engine) == 1);
+    nle_frame_buffer_release(f0_cached);
+
+    // Insert 2 more distinct frames -> 3rd frame forces eviction down to 2 entries
+    NleFrameBuffer* f1 = nullptr;
+    NleFrameBuffer* f2 = nullptr;
+    NLE_EXPECT(nle_media_decode_frame_rgba8(engine, uri, 20000, &f1) == NLE_OK);
+    NLE_EXPECT(nle_media_decode_frame_rgba8(engine, uri, 40000, &f2) == NLE_OK);
+    NLE_EXPECT(nle_media_cache_entries(engine) == 2);
+    nle_frame_buffer_release(f1);
+    nle_frame_buffer_release(f2);
+
+    // Extract PPM frame to temp path
+    const auto ppm_path = std::filesystem::temp_directory_path() / "nle_test_frame.ppm";
+    NLE_EXPECT(nle_media_extract_frame_ppm(engine, uri, 20000, ppm_path.string().c_str()) == NLE_OK);
+    {
+        std::ifstream in(ppm_path, std::ios::binary);
+        std::string magic;
+        uint32_t w = 0, h = 0, maxv = 0;
+        in >> magic >> w >> h >> maxv;
+        NLE_EXPECT(magic == "P6" && w == 64 && h == 36 && maxv == 255);
+    }
+    std::error_code ec;
+    std::filesystem::remove(ppm_path, ec);
+
+    nle_media_cache_clear(engine);
+    NLE_EXPECT(nle_media_cache_entries(engine) == 0);
+    nle_engine_destroy(engine);
+}
+
+void test_audio_lock_free_ring_clock_dsp_and_peaks() {
+    NleAudioEngineHandle* audio = nullptr;
+    NLE_EXPECT(nle_audio_create(48000, 2, 128, &audio) == NLE_OK);
+    NLE_EXPECT(audio != nullptr);
+
+    // Push 100 stereo frames of 0.5f
+    std::vector<float> input(100 * 2, 0.5f);
+    size_t written = 0;
+    NLE_EXPECT(nle_audio_push_pcm(audio, input.data(), 100, &written) == NLE_OK);
+    NLE_EXPECT(written == 100);
+
+    // Apply +12 dB gain (~3.98x -> 1.99f) with limiter ceiling 0.8f
+    NleDspParams dsp{};
+    dsp.gain_db = 12.0f;
+    dsp.limiter_ceiling = 0.8f;
+    dsp.muted = 0;
+    NLE_EXPECT(nle_audio_set_dsp(audio, &dsp) == NLE_OK);
+
+    // Render 120 frames (100 valid + 20 underrun silence)
+    std::vector<float> output(120 * 2, -99.0f);
+    NLE_EXPECT(nle_audio_render_mix(audio, output.data(), 120) == NLE_OK);
+
+    // Check limiter clamped active samples strictly <= 0.8f and > 0.7f
+    NLE_EXPECT(output[0] <= 0.8f && output[0] > 0.7f);
+    // Check underrun tail is zeroed
+    NLE_EXPECT(output[119 * 2] == 0.0f && output[119 * 2 + 1] == 0.0f);
+
+    // Check Master Audio Clock advanced by 120 frames
+    NLE_EXPECT(nle_audio_clock_samples(audio) == 120);
+    NLE_EXPECT(std::fabs(nle_audio_clock_seconds(audio) - (120.0 / 48000.0)) < 1e-9);
+
+    // Test wrap-around by pushing another 100 frames
+    NLE_EXPECT(nle_audio_push_pcm(audio, input.data(), 100, &written) == NLE_OK);
+    NLE_EXPECT(written == 100);
+
+    // Mute test
+    dsp.muted = 1;
+    NLE_EXPECT(nle_audio_set_dsp(audio, &dsp) == NLE_OK);
+    NLE_EXPECT(nle_audio_render_mix(audio, output.data(), 100) == NLE_OK);
+    NLE_EXPECT(output[0] == 0.0f);
+    NLE_EXPECT(nle_audio_clock_samples(audio) == 220);
+
+    // Reset clock
+    nle_audio_clock_reset(audio, 48000);
+    NLE_EXPECT(std::fabs(nle_audio_clock_seconds(audio) - 1.0) < 1e-9);
+
+    // Peak computation test
+    const float pcm[8] = {-0.5f, 0.5f, -1.0f, 1.0f, 0.25f, -0.25f, 0.25f, -0.25f};
+    NlePeakBin bins[2]{};
+    size_t bin_count = 0;
+    NLE_EXPECT(nle_audio_compute_peaks(pcm, 4, 2, 2, bins, 2, &bin_count) == NLE_OK);
+    NLE_EXPECT(bin_count == 2);
+    NLE_EXPECT(std::fabs(bins[0].min_sample - (-1.0f)) < 1e-6f);
+    NLE_EXPECT(std::fabs(bins[0].max_sample - 1.0f) < 1e-6f);
+    NLE_EXPECT(std::fabs(bins[1].rms - 0.25f) < 1e-5f);
+
+    nle_audio_destroy(audio);
+}
+
+void test_lut_3d_cube_and_color_processing() {
+    // 2x2x2 channel-swap LUT: maps (R, G, B) -> (B, G, R)
+    const std::string swap_cube =
+        "# Test swap LUT\n"
+        "TITLE \"SwapRB\"\n"
+        "LUT_3D_SIZE 2\n"
+        "DOMAIN_MIN 0.0 0.0 0.0\n"
+        "DOMAIN_MAX 1.0 1.0 1.0\n"
+        "0.0 0.0 0.0\n" // r=0 g=0 b=0 -> (0,0,0)
+        "0.0 0.0 1.0\n" // r=1 g=0 b=0 -> (0,0,1)
+        "0.0 1.0 0.0\n" // r=0 g=1 b=0 -> (0,1,0)
+        "0.0 1.0 1.0\n" // r=1 g=1 b=0 -> (0,1,1)
+        "1.0 0.0 0.0\n" // r=0 g=0 b=1 -> (1,0,0)
+        "1.0 0.0 1.0\n" // r=1 g=0 b=1 -> (1,0,1)
+        "1.0 1.0 0.0\n" // r=0 g=1 b=1 -> (1,1,0)
+        "1.0 1.0 1.0\n"; // r=1 g=1 b=1 -> (1,1,1)
+
+    NleLutHandle* lut = nullptr;
+    NLE_EXPECT(nle_lut_load_cube_memory(swap_cube.data(), swap_cube.size(), &lut) == NLE_OK);
+    NLE_EXPECT(lut != nullptr && nle_lut_grid_size(lut) == 2);
+
+    uint8_t pixel[4] = {200, 100, 50, 255};
+    NLE_EXPECT(nle_lut_apply_rgba8_inplace(lut, pixel, 1, 1, 1.0f) == NLE_OK);
+    NLE_EXPECT(std::abs(int(pixel[0]) - 50) <= 1);
+    NLE_EXPECT(std::abs(int(pixel[1]) - 100) <= 1);
+    NLE_EXPECT(std::abs(int(pixel[2]) - 200) <= 1);
+    NLE_EXPECT(pixel[3] == 255);
+
+    // Malformed LUT must fail cleanly
+    const std::string bad_cube = "LUT_3D_SIZE 2\n0.0 0.0 0.0\n";
+    NleLutHandle* bad_lut = nullptr;
+    NLE_EXPECT(nle_lut_load_cube_memory(bad_cube.data(), bad_cube.size(), &bad_lut) == NLE_ERR_PARSE);
+    NLE_EXPECT(bad_lut == nullptr);
+
+    nle_lut_destroy(lut);
+
+    // BT.709 NV12 -> RGBA8: Y=16, U=128, V=128 => pure black; Y=235, U=128, V=128 => pure white
+    const uint8_t y_plane[4] = {16, 235, 16, 235};
+    const uint8_t uv_plane[2] = {128, 128};
+    uint8_t rgba[16]{};
+    NLE_EXPECT(nle_proc_nv12_to_rgba8(y_plane, 2, uv_plane, 2, 2, 2, rgba, 8) == NLE_OK);
+    NLE_EXPECT(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0 && rgba[3] == 255);
+    NLE_EXPECT(rgba[4] == 255 && rgba[5] == 255 && rgba[6] == 255 && rgba[7] == 255);
+
+    // Polygon mask rasterization: centered square [0.25, 0.75] on 16x16 grid
+    const NleVec2 quad[4] = {
+        {0.25f, 0.25f}, {0.75f, 0.25f}, {0.75f, 0.75f}, {0.25f, 0.75f}
+    };
+    uint8_t mask[16 * 16]{};
+    NLE_EXPECT(nle_proc_rasterize_polygon_mask(quad, 4, 16, 16, mask) == NLE_OK);
+    NLE_EXPECT(mask[0] == 0);                  // Corner outside
+    NLE_EXPECT(mask[8 * 16 + 8] == 255);       // Center inside
+    NLE_EXPECT(mask[15 * 16 + 15] == 0);       // Opposite corner outside
+}
+
+void test_miniaudio_device_lifecycle() {
+    // Null safety checks
+    NLE_EXPECT(nle_audio_device_is_running(nullptr) == 0);
+    nle_audio_device_stop(nullptr);
+    NLE_EXPECT(nle_audio_device_start(nullptr) == NLE_ERR_INVALID_ARG);
+
+    NleAudioEngineHandle* audio = nullptr;
+    NLE_EXPECT(nle_audio_create(48000, 2, 1024, &audio) == NLE_OK);
+    NLE_EXPECT(audio != nullptr);
+
+    // nle_audio_create MUST NOT auto-open hardware devices
+    NLE_EXPECT(nle_audio_device_is_running(audio) == 0);
+
+    const uint32_t has_ma = nle_audio_has_miniaudio();
+    const NleStatus start_st = nle_audio_device_start(audio);
+    if (has_ma == 0) {
+        NLE_EXPECT(start_st == NLE_ERR_UNSUPPORTED);
+        NLE_EXPECT(nle_audio_device_is_running(audio) == 0);
+    } else {
+        // Headless CI hosts may have no audio device -> NLE_ERR_IO is acceptable
+        NLE_EXPECT(start_st == NLE_OK || start_st == NLE_ERR_IO);
+        if (start_st == NLE_OK) {
+            NLE_EXPECT(nle_audio_device_is_running(audio) == 1);
+            // Idempotent start
+            NLE_EXPECT(nle_audio_device_start(audio) == NLE_OK);
+            // SPSC single-consumer guard: external render_mix rejected while device is active
+            float dummy[16]{};
+            NLE_EXPECT(nle_audio_render_mix(audio, dummy, 8) == NLE_ERR_INTERNAL);
+            nle_audio_device_stop(audio);
+            NLE_EXPECT(nle_audio_device_is_running(audio) == 0);
+            NLE_EXPECT(nle_audio_render_mix(audio, dummy, 8) == NLE_OK);
+        }
+    }
+
+    nle_audio_destroy(audio);
+}
+
+std::filesystem::path find_ffmpeg_cli() {
+    std::error_code ec;
+#ifdef NLE_FFMPEG_BIN_DIR
+    {
+#ifdef _WIN32
+        auto exe = std::filesystem::path(NLE_FFMPEG_BIN_DIR) / "ffmpeg.exe";
+#else
+        auto exe = std::filesystem::path(NLE_FFMPEG_BIN_DIR) / "ffmpeg";
+#endif
+        if (std::filesystem::exists(exe, ec)) {
+            return exe;
+        }
+    }
+#endif
+    if (const char* env_dir = std::getenv("FFMPEG_DIR")) {
+        std::filesystem::path p(env_dir);
+#ifdef _WIN32
+        auto exe = p / "bin" / "ffmpeg.exe";
+#else
+        auto exe = p / "bin" / "ffmpeg";
+#endif
+        if (std::filesystem::exists(exe, ec)) {
+            return exe;
+        }
+    }
+    const auto cwd = std::filesystem::current_path(ec);
+    const std::filesystem::path candidates[] = {
+        cwd / ".ffmpeg" / "bin" / "ffmpeg.exe",
+        cwd / ".." / ".." / ".ffmpeg" / "bin" / "ffmpeg.exe",
+        cwd / ".." / ".." / ".." / ".ffmpeg" / "bin" / "ffmpeg.exe",
+    };
+    for (const auto& c : candidates) {
+        if (std::filesystem::exists(c, ec)) {
+            return c;
+        }
+    }
+    return {};
+}
+
+void test_ffmpeg_real_media_probe_and_decode() {
+    if (nle_engine_has_ffmpeg() == 0) {
+        return;
+    }
+
+    const auto ffmpeg_exe = find_ffmpeg_cli();
+    if (ffmpeg_exe.empty()) {
+        std::cout << "[INFO] Skipping real FFmpeg file test (ffmpeg CLI not found).\n";
+        return;
+    }
+
+    const auto temp_dir = std::filesystem::temp_directory_path();
+    const auto video_path = temp_dir / "nle_engine_test_clip.mp4";
+    std::error_code ec;
+    std::filesystem::remove(video_path, ec);
+
+    // Generate a 1-second 64x36 testsrc clip via ffmpeg CLI (mpeg4 is universally available in LGPL builds)
+    const std::string inner_cmd = "\"" + ffmpeg_exe.string() +
+                                  "\" -y -v error -f lavfi -i testsrc=duration=1:size=64x36:rate=30 -c:v mpeg4 -pix_fmt yuv420p \"" +
+                                  video_path.string() + "\"";
+#ifdef _WIN32
+    // Wrap in outer quotes for cmd.exe /c when both executable and path are quoted
+    const std::string cmd = "\"" + inner_cmd + "\"";
+#else
+    const std::string& cmd = inner_cmd;
+#endif
+    const int rc = std::system(cmd.c_str());
+    if (rc != 0 || !std::filesystem::exists(video_path, ec)) {
+        std::cout << "[INFO] Skipping real FFmpeg file test (ffmpeg clip generation failed with rc=" << rc << ").\n";
+        std::filesystem::remove(video_path, ec);
+        return;
+    }
+
+    NleEngineConfig cfg{};
+    cfg.frame_cache_max_bytes = 4 * 1024 * 1024;
+    cfg.decode_threads = 2;
+    cfg.prefer_hw_decode = 1; // Also exercises D3D11VA->SW fallback on small/mpeg4 streams
+
+    NleEngineHandle* engine = nullptr;
+    NLE_EXPECT(nle_engine_create(&cfg, &engine) == NLE_OK);
+
+    NleMediaInfo info{};
+    NLE_EXPECT(nle_media_probe(engine, video_path.string().c_str(), &info) == NLE_OK);
+    NLE_EXPECT(info.has_video == 1);
+    NLE_EXPECT(info.width == 64);
+    NLE_EXPECT(info.height == 36);
+    NLE_EXPECT(info.duration_ticks > 0);
+
+    NleFrameBuffer* frame0 = nullptr;
+    NLE_EXPECT(nle_media_decode_frame_rgba8(engine, video_path.string().c_str(), 0, &frame0) == NLE_OK);
+    NLE_EXPECT(frame0 != nullptr);
+    NleFrameInfo fi{};
+    NLE_EXPECT(nle_frame_buffer_info(frame0, &fi) == NLE_OK);
+    NLE_EXPECT(fi.width == 64 && fi.height == 36 && fi.byte_len == 64u * 36u * 4u);
+    NLE_EXPECT(nle_frame_buffer_data(frame0) != nullptr);
+    nle_frame_buffer_release(frame0);
+
+    // Second decode at same PTS hits LRU cache
+    NleFrameBuffer* frame0_cached = nullptr;
+    NLE_EXPECT(nle_media_decode_frame_rgba8(engine, video_path.string().c_str(), 0, &frame0_cached) == NLE_OK);
+    NLE_EXPECT(nle_media_cache_hits(engine) == 1);
+    nle_frame_buffer_release(frame0_cached);
+
+    // Decode mid-clip PTS
+    NleFrameBuffer* frame_mid = nullptr;
+    NLE_EXPECT(nle_media_decode_frame_rgba8(engine, video_path.string().c_str(), 300000, &frame_mid) == NLE_OK);
+    NLE_EXPECT(frame_mid != nullptr);
+    nle_frame_buffer_release(frame_mid);
+
+    nle_engine_destroy(engine);
+    std::filesystem::remove(video_path, ec);
+}
+
+void test_phase3_hsl_bezier_tracker() {
+    // 1. HSL Secondary: shift red pixel (hue=0) to blue (+240 deg) while leaving green untouched
+    uint8_t pixels[8] = {
+        255, 0, 0, 255,   // pure red
+        0, 255, 0, 255,   // pure green
+    };
+    NleHslSecondaryParams hsl{};
+    hsl.hue_center_deg = 0.0f;
+    hsl.hue_width_deg = 30.0f;
+    hsl.sat_min = 0.3f;
+    hsl.sat_max = 1.0f;
+    hsl.lum_min = 0.1f;
+    hsl.lum_max = 0.9f;
+    hsl.softness = 0.1f;
+    hsl.hue_shift_deg = 240.0f;
+    hsl.sat_scale = 1.0f;
+    hsl.lum_offset = 0.0f;
+    hsl.show_mask = 0;
+
+    NLE_EXPECT(nle_proc_apply_hsl_secondary_rgba8(&hsl, pixels, 2, 1) == NLE_OK);
+    NLE_EXPECT(pixels[2] > 230 && pixels[0] < 20);      // red shifted to blue
+    NLE_EXPECT(pixels[5] > 240 && pixels[4] < 10);      // green untouched
+
+    // Matte preview check
+    uint8_t matte_px[8] = {255, 0, 0, 255, 0, 255, 0, 255};
+    hsl.show_mask = 1;
+    NLE_EXPECT(nle_proc_apply_hsl_secondary_rgba8(&hsl, matte_px, 2, 1) == NLE_OK);
+    NLE_EXPECT(matte_px[0] == 255 && matte_px[4] == 0);
+
+    // 2. Cubic Bezier mask with feather + invert
+    const NleBezierVertex bez[4] = {
+        {{0.25f, 0.25f}, {0.25f, 0.25f}, {0.50f, 0.25f}},
+        {{0.75f, 0.25f}, {0.50f, 0.25f}, {0.75f, 0.50f}},
+        {{0.75f, 0.75f}, {0.75f, 0.50f}, {0.50f, 0.75f}},
+        {{0.25f, 0.75f}, {0.50f, 0.75f}, {0.25f, 0.50f}},
+    };
+    uint8_t mask[32 * 32]{};
+    NLE_EXPECT(nle_proc_rasterize_bezier_mask(bez, 4, 32, 32, 2.0f, 0, mask) == NLE_OK);
+    NLE_EXPECT(mask[16 * 32 + 16] == 255);
+    NLE_EXPECT(mask[0] == 0);
+
+    uint8_t inv_mask[32 * 32]{};
+    NLE_EXPECT(nle_proc_rasterize_bezier_mask(bez, 4, 32, 32, 0.0f, 1, inv_mask) == NLE_OK);
+    NLE_EXPECT(inv_mask[16 * 32 + 16] == 0);
+    NLE_EXPECT(inv_mask[0] == 255);
+
+    // 3. SAD Patch Tracker: bright 5x5 square shifts by (+4, +3) pixels on 32x32 frame
+    std::vector<uint8_t> f0(32 * 32 * 4, 20);
+    std::vector<uint8_t> f1(32 * 32 * 4, 20);
+    auto draw_box = [](std::vector<uint8_t>& buf, int cx, int cy) {
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const size_t idx = (static_cast<size_t>(cy + dy) * 32 + static_cast<size_t>(cx + dx)) * 4;
+                buf[idx + 0] = 240;
+                buf[idx + 1] = 240;
+                buf[idx + 2] = 240;
+                buf[idx + 3] = 255;
+            }
+        }
+    };
+    draw_box(f0, 12, 12);
+    draw_box(f1, 16, 15);
+    NleVec2 next_pos{};
+    float conf = 0.0f;
+    NLE_EXPECT(nle_proc_track_patch_rgba8(
+        f0.data(), f1.data(), 32, 32, NleVec2{12.0f / 32.0f, 12.0f / 32.0f}, 3, 6, &next_pos, &conf
+    ) == NLE_OK);
+    NLE_EXPECT(std::abs(std::lround(next_pos.x * 32.0f) - 16) <= 1);
+    NLE_EXPECT(std::abs(std::lround(next_pos.y * 32.0f) - 15) <= 1);
+    NLE_EXPECT(conf > 0.95f);
+}
+
+void test_phase3_audio_dsp_chain_meters_and_mixer() {
+    NleAudioEngineHandle* audio = nullptr;
+    NLE_EXPECT(nle_audio_create(48000, 2, 1024, &audio) == NLE_OK);
+
+    NleDspChainParams chain{};
+    chain.gain_db = 0.0f;
+    chain.limiter_ceiling = 0.95f;
+    chain.muted = 0;
+    chain.eq_low_db = 3.0f;
+    chain.eq_mid_db = -2.0f;
+    chain.eq_high_db = 2.0f;
+    chain.comp_threshold_db = -12.0f;
+    chain.comp_ratio = 4.0f;
+    chain.denoise_floor_db = -40.0f;
+    chain.denoise_strength = 0.8f;
+    NLE_EXPECT(nle_audio_set_dsp_chain(audio, &chain) == NLE_OK);
+
+    // Push a 1kHz stereo sine wave at 0.5 amplitude
+    std::vector<float> sine(512 * 2, 0.0f);
+    for (size_t i = 0; i < 512; ++i) {
+        const float s = 0.5f * std::sin(2.0f * 3.14159265f * 1000.0f * static_cast<float>(i) / 48000.0f);
+        sine[i * 2 + 0] = s;
+        sine[i * 2 + 1] = s * 0.5f;
+    }
+    size_t written = 0;
+    NLE_EXPECT(nle_audio_push_pcm(audio, sine.data(), 512, &written) == NLE_OK);
+    NLE_EXPECT(written == 512);
+
+    std::vector<float> out(512 * 2, 0.0f);
+    NLE_EXPECT(nle_audio_render_mix(audio, out.data(), 512) == NLE_OK);
+
+    NleAudioMeterLevels meters{};
+    NLE_EXPECT(nle_audio_get_meter_levels(audio, &meters) == NLE_OK);
+    NLE_EXPECT(meters.peak_l > 0.1f && meters.peak_l <= 0.95f);
+    NLE_EXPECT(meters.peak_l > meters.peak_r);
+    NLE_EXPECT(meters.rms_l > 0.05f);
+
+    nle_audio_destroy(audio);
+
+    // Multi-track stereo mixer with Solo & Pan
+    const float stem1[4] = {0.5f, 0.5f, 0.5f, 0.5f};
+    const float stem2[4] = {0.8f, 0.8f, 0.8f, 0.8f};
+    NleAudioMixTrack tracks[2]{};
+    tracks[0] = {stem1, 2, 0.0f, -1.0f, 0, 1}; // soloed hard-left
+    tracks[1] = {stem2, 2, 0.0f, 1.0f, 0, 0};  // not soloed -> silenced
+    float mixed[4]{};
+    NLE_EXPECT(nle_audio_mix_tracks(tracks, 2, mixed, 2) == NLE_OK);
+    NLE_EXPECT(mixed[0] > 0.6f && std::fabs(mixed[1]) < 1e-4f);
+}
+
+void test_phase3_offline_vad_subtitles() {
+    // 2 seconds @ 16kHz mono: 0.2s silence -> 0.5s tone -> 0.5s silence -> 0.5s tone -> 0.3s silence
+    const uint32_t sr = 16000;
+    std::vector<float> pcm(sr * 2, 0.0f);
+    for (size_t i = sr / 5; i < (sr * 7) / 10; ++i) {
+        pcm[i] = 0.25f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / sr);
+    }
+    for (size_t i = (sr * 12) / 10; i < (sr * 17) / 10; ++i) {
+        pcm[i] = 0.30f * std::sin(2.0f * 3.14159265f * 520.0f * static_cast<float>(i) / sr);
+    }
+
+    NleSubtitleCue cues[8]{};
+    size_t count = 0;
+    NLE_EXPECT(nle_subtitle_transcribe_pcm(pcm.data(), pcm.size(), sr, 1, nullptr, cues, 8, &count) == NLE_OK);
+    NLE_EXPECT(count == 2);
+    NLE_EXPECT(cues[0].end_ticks > cues[0].start_ticks);
+    NLE_EXPECT(cues[1].start_ticks > cues[0].end_ticks);
+    NLE_EXPECT(std::strlen(cues[0].text) > 0);
+}
+
+void test_phase4_proxy_smart_matting_and_vst3_host() {
+    // 1. Proxy media generation for 4K source -> 1/4-res proxy
+    NleEngineConfig cfg{};
+    NleEngineHandle* engine = nullptr;
+    NLE_EXPECT(nle_engine_create(&cfg, &engine) == NLE_OK);
+    NleProxyConfig pcfg{320, 180, 1500};
+    char proxy_uri[256]{};
+    NLE_EXPECT(nle_media_generate_proxy(
+        engine, "synthetic://bars?w=1280&h=720&fps=30&dur=6", nullptr, &pcfg, proxy_uri, sizeof(proxy_uri)
+    ) == NLE_OK);
+    NleMediaInfo proxy_info{};
+    NLE_EXPECT(nle_media_probe(engine, proxy_uri, &proxy_info) == NLE_OK);
+    NLE_EXPECT(proxy_info.width == 320 && proxy_info.height == 180);
+    nle_engine_destroy(engine);
+
+    // 2. Smart Matting (green-screen removal -> background alpha=0, foreground red alpha=255)
+    uint8_t matte_src[8] = {
+        20, 220, 30, 255,   // green screen pixel
+        220, 40, 40, 255,   // foreground subject pixel
+    };
+    NleSmartMatteParams mparams{20, 220, 30, 0, 0.25f, 0.10f, 0};
+    uint8_t matte_out[2]{};
+    NLE_EXPECT(nle_proc_smart_matte_rgba8(matte_src, 2, 1, nullptr, &mparams, matte_out) == NLE_OK);
+    NLE_EXPECT(matte_out[0] == 0 && matte_out[1] == 255);
+
+    // 3. VST3 Host scan, load, param update, and stereo DSP processing
+    NleVst3PluginInfo plugins[8]{};
+    size_t count = 0;
+    NLE_EXPECT(nle_vst3_scan_directory(nullptr, plugins, 8, &count) == NLE_OK);
+    NLE_EXPECT(count >= 2);
+
+    NleVst3PluginHandle* vst = nullptr;
+    NLE_EXPECT(nle_vst3_load_plugin("builtin://stereo-widener", &vst) == NLE_OK);
+    NLE_EXPECT(vst != nullptr && nle_vst3_param_count(vst) == 2);
+    NLE_EXPECT(nle_vst3_set_param(vst, 0, 0.0f) == NLE_OK); // width=0 => pure mono collapse
+    float read_back = -1.0f;
+    NLE_EXPECT(nle_vst3_get_param(vst, 0, &read_back) == NLE_OK && std::fabs(read_back) < 1e-6f);
+
+    float stereo[4] = {0.8f, 0.2f, 0.6f, -0.2f};
+    NLE_EXPECT(nle_vst3_process_stereo(vst, stereo, 2) == NLE_OK);
+    NLE_EXPECT(std::fabs(stereo[0] - 0.5f) < 1e-4f && std::fabs(stereo[1] - 0.5f) < 1e-4f);
+    nle_vst3_unload_plugin(vst);
+}
+
+} // namespace
+
+int main() {
+    test_engine_lifecycle_and_null_guards();
+    test_media_synthetic_decode_lru_cache_and_ppm_export();
+    test_audio_lock_free_ring_clock_dsp_and_peaks();
+    test_lut_3d_cube_and_color_processing();
+    test_miniaudio_device_lifecycle();
+    test_ffmpeg_real_media_probe_and_decode();
+    test_phase3_hsl_bezier_tracker();
+    test_phase3_audio_dsp_chain_meters_and_mixer();
+    test_phase3_offline_vad_subtitles();
+    test_phase4_proxy_smart_matting_and_vst3_host();
+
+    if (g_failures == 0) {
+        std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "
+                  << nle_engine_has_ffmpeg() << ", Whisper enabled: "
+                  << nle_subtitle_has_whisper() << ", ONNX enabled: "
+                  << nle_matting_has_onnxruntime() << ").\n";
+        return 0;
+    }
+    std::cerr << "[FAIL] " << g_failures << " assertion(s) failed.\n";
+    return 1;
+}

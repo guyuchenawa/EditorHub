@@ -1,0 +1,95 @@
+{
+  "schema_version": "1.0",
+  "id": "veo-compat-provider",
+  "name": "Veo / OpenAI-Compatible Video",
+  "version": "1.0.0",
+  "description": "Declarative AI video generation plugin supporting T2V, I2V, and First-Last Frame transitions.",
+  "capabilities": ["text_to_video", "image_to_video", "first_last_frame"],
+  "default_base_url": "https://api.example.com/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/videos/generations",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body_template": {
+        "model": "{{param.model}}",
+        "prompt": "{{param.prompt}}",
+        "aspect_ratio": "{{param.aspect_ratio}}",
+        "duration": "{{param.duration}}",
+        "seed": "{{param.seed}}",
+        "image_base64": "{{input.first_frame_base64}}",
+        "last_frame_base64": "{{input.last_frame_base64}}"
+      },
+      "response_mapping": {
+        "job_id": "$.id",
+        "status": "$.status",
+        "video_url": "$.data[0].url",
+        "error_message": "$.error.message"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/videos/generations/{{job_id}}",
+      "interval_ms": 2500,
+      "timeout_secs": 300,
+      "response_mapping": {
+        "status": "$.status",
+        "progress": "$.progress",
+        "video_url": "$.output.video_url",
+        "error_message": "$.error.message"
+      },
+      "status_values": {
+        "pending": ["queued", "pending", "processing", "running"],
+        "succeeded": ["succeeded", "completed", "done"],
+        "failed": ["failed", "error", "cancelled"]
+      }
+    }
+  },
+  "parameters": [
+    {
+      "key": "model",
+      "label": "Model",
+      "type": "select",
+      "default": "veo-2.0",
+      "options": ["veo-2.0", "runway-gen3", "kling-v1.6", "luma-ray2"],
+      "allow_custom": true,
+      "required": true
+    },
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "type": "multiline_text",
+      "placeholder": "Describe the shot, camera motion, lighting...",
+      "required": true
+    },
+    {
+      "key": "aspect_ratio",
+      "label": "Aspect Ratio",
+      "type": "select",
+      "default": "16:9",
+      "options": ["16:9", "9:16", "1:1", "21:9"]
+    },
+    {
+      "key": "duration",
+      "label": "Duration (sec)",
+      "type": "slider_int",
+      "default": 5,
+      "min": 2,
+      "max": 10
+    },
+    {
+      "key": "seed",
+      "label": "Seed (optional)",
+      "type": "int_optional",
+      "default": null
+    }
+  ]
+}

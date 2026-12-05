@@ -1,0 +1,11 @@
+{
+  "id": "vintage-cinema-fx",
+  "name": "Vintage Cinema Film",
+  "version": "1.0.0",
+  "description": "Sandboxed third-party script effect: warm sepia film wash, punchy contrast, subtle vignette.",
+  "ops": [
+    { "op": "contrast", "factor": 1.12 },
+    { "op": "sepia", "strength": 0.45 },
+    { "op": "vignette", "strength": 0.55 }
+  ]
+}

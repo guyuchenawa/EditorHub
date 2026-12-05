@@ -1,0 +1,379 @@
+//! Windows 11 Fluent-styled `egui` NLE workspace: multi-track timeline, Program Monitor,
+//! media bin, and declarative AI video plugin panel.
+//!
+//! Communicates with engine crates exclusively via non-blocking channels and immutable snapshots.
+
+pub mod commands;
+pub mod theme;
+pub mod workspace;
+
+pub use commands::{
+    AiFrameSlot, AudioMeterView, ModelEntryView, ParamFieldView, ParamKindView, PluginSummaryView,
+    PreviewFrame, ScriptEffectView, TimelineTool, UiCommand, UiSnapshot, VramPoolView,
+    Vst3EntryView,
+};
+pub use theme::{apply_windows_fluent_theme, FluentPalette};
+pub use workspace::{NleWorkspaceUi, RightPanelTab};
+
+pub fn crate_name() -> &'static str {
+    "nle-ui"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossbeam_channel::unbounded;
+    use nle_core::{
+        AiGenerationMode, BlendMode, Clip, ColorGradeParams, Project, TICKS_PER_SECOND, TrimEdge,
+    };
+
+    fn base_snapshot(project: &Project) -> UiSnapshot {
+        UiSnapshot {
+            project_name: project.name.clone(),
+            sequence: project.active_sequence().clone(),
+            is_playing: false,
+            can_undo: false,
+            can_redo: false,
+            undo_label: None,
+            redo_label: None,
+            engine_version: (0, 1, 0),
+            ffmpeg_enabled: false,
+            cache_hits: 0,
+            lut_enabled: false,
+            lut_intensity: 0.75,
+            status_banner: "Ready".into(),
+            plugins: vec![],
+            preview_frame: None,
+            active_placeholder_overlay: None,
+            i2v_first_frame_ready: false,
+            i2v_last_frame_ready: false,
+            audio_meters: AudioMeterView::default(),
+            whisper_enabled: false,
+            active_subtitle: None,
+            audio_waveform_peaks: vec![0.2, 0.6, 0.9, 0.4],
+            proxy_playback_enabled: false,
+            vram_pool: VramPoolView {
+                allocated_mb: 32.0,
+                budget_mb: 512.0,
+                reuse_pct: 95.0,
+            },
+            onnx_enabled: false,
+            models: vec![ModelEntryView {
+                id: "modnet-matting-fp16".into(),
+                name: "MODNet Portrait Matting".into(),
+                approx_size_mb: 13,
+                installed: false,
+                download_progress: None,
+            }],
+            vst3_plugins: vec![Vst3EntryView {
+                name: "Stereo Widener".into(),
+                path: "builtin://stereo-widener".into(),
+                is_builtin: true,
+            }],
+            script_effects: vec![ScriptEffectView {
+                id: "vintage-cinema-fx".into(),
+                name: "Vintage Cinema Film".into(),
+                description: "Film look".into(),
+            }],
+            active_script_effect: None,
+            script_effect_mix: 0.75,
+        }
+    }
+
+    fn find_text_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
+        fn visit(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(t) => {
+                    if t.galley.text().contains(needle) {
+                        return Some(t.pos + t.galley.rect.center().to_vec2());
+                    }
+                    None
+                }
+                egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| visit(s, needle)),
+                _ => None,
+            }
+        }
+        shapes.iter().find_map(|cs| visit(&cs.shape, needle))
+    }
+
+    fn click_label(
+        ctx: &egui::Context,
+        ui_state: &mut NleWorkspaceUi,
+        snap: &UiSnapshot,
+        label: &str,
+    ) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        // Warmup layout pass so panels settle their auto-computed sizes.
+        let _ = ctx.run(input.clone(), |ctx| ui_state.render(ctx, snap));
+        let out = ctx.run(input.clone(), |ctx| ui_state.render(ctx, snap));
+        let pos = find_text_center(&out.shapes, label)
+            .unwrap_or_else(|| panic!("label '{label}' not found in rendered egui shapes"));
+
+        input.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(input.clone(), |ctx| ui_state.render(ctx, snap));
+
+        input.events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(input, |ctx| ui_state.render(ctx, snap));
+    }
+
+    #[test]
+    fn ui_workspace_initializes_and_runs_headless_egui_pass() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("UI Smoke");
+        let snap = base_snapshot(&project);
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ui_state.render(ctx, &snap);
+        });
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn toolbar_trim_tools_and_nudge_emit_phase2_trim_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let mut project = Project::new("Trim UI");
+        let v1_idx = 0;
+
+        let c1 = Clip::new_media("Shot 1", "a.mp4", 0, 3 * TICKS_PER_SECOND);
+        let mut c2 = Clip::new_media("Shot 2", "b.mp4", 3 * TICKS_PER_SECOND, 3 * TICKS_PER_SECOND);
+        if let nle_core::ClipKind::Media(ref mut m) = c2.kind {
+            m.source_in = 2 * TICKS_PER_SECOND;
+        }
+        let c3 = Clip::new_media("Shot 3", "c.mp4", 6 * TICKS_PER_SECOND, 3 * TICKS_PER_SECOND);
+        let (c1_id, c2_id, c3_id) = (c1.id, c2.id, c3.id);
+        project.active_sequence_mut().tracks[v1_idx]
+            .clips
+            .extend([c1, c2, c3]);
+
+        let snap = base_snapshot(&project);
+        let ctx = egui::Context::default();
+
+        // Select middle clip c2
+        ui_state.select_clip(Some(c2_id));
+
+        // 1. Switch to Ripple tool via toolbar button and nudge +1s
+        click_label(&ctx, &mut ui_state, &snap, "Ripple (B)");
+        assert_eq!(ui_state.tool(), TimelineTool::RippleTrim);
+        click_label(&ctx, &mut ui_state, &snap, "+1s");
+        match rx.try_recv().expect("expected RippleTrim command") {
+            UiCommand::RippleTrim {
+                clip_id,
+                edge,
+                delta,
+                ripple_all_unlocked_tracks,
+            } => {
+                assert_eq!(clip_id, c2_id);
+                assert_eq!(edge, TrimEdge::Out);
+                assert_eq!(delta, TICKS_PER_SECOND);
+                assert!(!ripple_all_unlocked_tracks);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // 2. Switch to Roll tool via toolbar button and nudge -1f
+        click_label(&ctx, &mut ui_state, &snap, "Roll (N)");
+        assert_eq!(ui_state.tool(), TimelineTool::RollEdit);
+        click_label(&ctx, &mut ui_state, &snap, "-1f");
+        match rx.try_recv().expect("expected RollEdit command") {
+            UiCommand::RollEdit {
+                left_clip_id,
+                right_clip_id,
+                delta,
+            } => {
+                assert_eq!(left_clip_id, c2_id);
+                assert_eq!(right_clip_id, c3_id);
+                assert_eq!(delta, -snap.sequence.fps.frame_duration_ticks());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // 3. Switch to Slip tool via toolbar button and nudge +1f
+        click_label(&ctx, &mut ui_state, &snap, "Slip (Y)");
+        assert_eq!(ui_state.tool(), TimelineTool::Slip);
+        click_label(&ctx, &mut ui_state, &snap, "+1f");
+        match rx.try_recv().expect("expected SlipClip command") {
+            UiCommand::SlipClip { clip_id, delta } => {
+                assert_eq!(clip_id, c2_id);
+                assert_eq!(delta, snap.sequence.fps.frame_duration_ticks());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // 4. Switch to Slide tool via toolbar button and nudge -1s
+        click_label(&ctx, &mut ui_state, &snap, "Slide (U)");
+        assert_eq!(ui_state.tool(), TimelineTool::Slide);
+        click_label(&ctx, &mut ui_state, &snap, "-1s");
+        match rx.try_recv().expect("expected SlideClip command") {
+            UiCommand::SlideClip { clip_id, delta } => {
+                assert_eq!(clip_id, c2_id);
+                assert_eq!(delta, -TICKS_PER_SECOND);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let _ = c1_id;
+    }
+
+    #[test]
+    fn clip_inspector_emits_blend_mode_and_color_grade_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let mut project = Project::new("Inspector UI");
+        let mut clip = Clip::new_media("Hero Shot", "a.mp4", 0, 3 * TICKS_PER_SECOND);
+        clip.transform.color_grade.saturation = 1.4;
+        let clip_id = clip.id;
+        project.active_sequence_mut().tracks[0].clips.push(clip);
+
+        let snap = base_snapshot(&project);
+        let ctx = egui::Context::default();
+        ui_state.select_clip(Some(clip_id));
+
+        // Click "Screen" blend mode pill in Clip Inspector
+        click_label(&ctx, &mut ui_state, &snap, "Screen");
+        match rx.try_recv().expect("expected SetClipBlendMode") {
+            UiCommand::SetClipBlendMode {
+                clip_id: cid,
+                blend_mode,
+            } => {
+                assert_eq!(cid, clip_id);
+                assert_eq!(blend_mode, BlendMode::Screen);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // Click "Reset Grade" in Clip Inspector to emit default ColorGradeParams
+        click_label(&ctx, &mut ui_state, &snap, "Reset Grade");
+        match rx.try_recv().expect("expected SetClipColorGrade") {
+            UiCommand::SetClipColorGrade {
+                clip_id: cid,
+                color_grade,
+            } => {
+                assert_eq!(cid, clip_id);
+                assert_eq!(color_grade, ColorGradeParams::default());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ai_panel_i2v_and_first_last_frame_capture_and_ready_badges() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("AI Frame Capture");
+        let mut snap = base_snapshot(&project);
+        snap.i2v_first_frame_ready = true;
+        snap.i2v_last_frame_ready = false;
+
+        let ctx = egui::Context::default();
+        ui_state.set_ai_mode(AiGenerationMode::FirstLastFrame);
+
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1440.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| ui_state.render(ctx, &snap),
+        );
+        assert!(find_text_center(&out.shapes, "First: Ready").is_some());
+        assert!(find_text_center(&out.shapes, "Last: Empty").is_some());
+
+        // Capture First Frame
+        click_label(&ctx, &mut ui_state, &snap, "Capture First Frame");
+        match rx.try_recv().expect("expected CaptureAiReferenceFrame First") {
+            UiCommand::CaptureAiReferenceFrame { slot } => {
+                assert_eq!(slot, AiFrameSlot::First);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // Capture Last Frame
+        click_label(&ctx, &mut ui_state, &snap, "Capture Last Frame");
+        match rx.try_recv().expect("expected CaptureAiReferenceFrame Last") {
+            UiCommand::CaptureAiReferenceFrame { slot } => {
+                assert_eq!(slot, AiFrameSlot::Last);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // Switch to ImageToVideo -> First Frame button still present, Last Frame hidden
+        ui_state.set_ai_mode(AiGenerationMode::ImageToVideo);
+        let out_i2v = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1440.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| ui_state.render(ctx, &snap),
+        );
+        assert!(find_text_center(&out_i2v.shapes, "Capture First Frame").is_some());
+        assert!(find_text_center(&out_i2v.shapes, "Capture Last Frame").is_none());
+    }
+
+    #[test]
+    fn phase3_subtitles_and_audio_mixer_tabs_emit_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("Phase 3 UI");
+        let mut snap = base_snapshot(&project);
+        snap.active_subtitle = Some("Vector Caption Preview".to_string());
+        snap.audio_meters = AudioMeterView {
+            peak_l: 0.65,
+            peak_r: 0.50,
+            rms_l: 0.42,
+            rms_r: 0.35,
+        };
+
+        let ctx = egui::Context::default();
+        ui_state.set_right_tab(RightPanelTab::Subtitles);
+        click_label(&ctx, &mut ui_state, &snap, "Auto Transcribe (Offline Whisper/VAD)");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::AutoTranscribeSubtitles)));
+
+        click_label(&ctx, &mut ui_state, &snap, "Export .SRT");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::ExportSubtitlesSrt)));
+
+        ui_state.set_right_tab(RightPanelTab::AudioMixer);
+        click_label(&ctx, &mut ui_state, &snap, "Solo");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::SetTrackAudioMixer { .. })));
+
+        ui_state.set_right_tab(RightPanelTab::Ecosystem);
+        click_label(&ctx, &mut ui_state, &snap, "Scan VST3");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::ScanVst3Plugins)));
+        click_label(&ctx, &mut ui_state, &snap, "Vintage Cinema Film");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::SetActiveScriptEffect {
+                effect_id: Some(_),
+                ..
+            })
+        ));
+    }
+}

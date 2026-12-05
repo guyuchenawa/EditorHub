@@ -1,0 +1,474 @@
+#ifndef NLE_ENGINE_C_API_H
+#define NLE_ENGINE_C_API_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * Pure C ABI error codes returned by all nle-engine entry points.
+ * C++ exceptions are strictly caught inside the library and never cross FFI.
+ */
+typedef enum NleStatus {
+    NLE_OK = 0,
+    NLE_ERR_INVALID_ARG = 1,
+    NLE_ERR_OUT_OF_MEMORY = 2,
+    NLE_ERR_IO = 3,
+    NLE_ERR_UNSUPPORTED = 4,
+    NLE_ERR_DECODE = 5,
+    NLE_ERR_PARSE = 6,
+    NLE_ERR_INTERNAL = 7
+} NleStatus;
+
+/** Opaque handles owned by C++20 nle-engine and released via matching destroy functions. */
+typedef struct NleEngineHandle NleEngineHandle;
+typedef struct NleFrameBuffer NleFrameBuffer;
+typedef struct NleAudioEngineHandle NleAudioEngineHandle;
+typedef struct NleLutHandle NleLutHandle;
+typedef struct NleVst3PluginHandle NleVst3PluginHandle;
+
+/** Configuration for creating the core media/processing engine instance. */
+typedef struct NleEngineConfig {
+    /** Maximum LRU decoded video frame cache size in bytes (0 = default 256 MB). */
+    size_t frame_cache_max_bytes;
+    /** Number of decode worker threads (0 = hardware_concurrency capped at 4). */
+    uint32_t decode_threads;
+    /** Prefer hardware video decode (D3D11VA/NVDEC/VideoToolbox/VAAPI) when available (1 = yes). */
+    uint32_t prefer_hw_decode;
+} NleEngineConfig;
+
+/** Media container/stream metadata probed from a file or synthetic URI. */
+typedef struct NleMediaInfo {
+    uint32_t width;
+    uint32_t height;
+    /** Duration in rational ticks (600,000 ticks = 1 second). */
+    int64_t duration_ticks;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    uint32_t audio_sample_rate;
+    uint32_t audio_channels;
+    uint32_t has_video;
+    uint32_t has_audio;
+} NleMediaInfo;
+
+/** Metadata describing a contiguous RGBA8 video frame buffer. */
+typedef struct NleFrameInfo {
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride_bytes;
+    int64_t pts_ticks;
+    size_t byte_len;
+} NleFrameInfo;
+
+/** Single waveform peak bin (min, max, rms in [-1.0, 1.0]). */
+typedef struct NlePeakBin {
+    float min_sample;
+    float max_sample;
+    float rms;
+} NlePeakBin;
+
+/** Lock-free real-time audio DSP parameters. */
+typedef struct NleDspParams {
+    float gain_db;
+    float limiter_ceiling;
+    uint32_t muted;
+} NleDspParams;
+
+/** 2D point in normalized [0.0, 1.0] coordinates for Bezier mask curves. */
+typedef struct NleVec2 {
+    float x;
+    float y;
+} NleVec2;
+
+/** Cubic Bezier control vertex (normalized [0.0, 1.0] coordinates). */
+typedef struct NleBezierVertex {
+    NleVec2 anchor;
+    NleVec2 handle_in;
+    NleVec2 handle_out;
+} NleBezierVertex;
+
+/** HSL Secondary color qualification & selective grading parameters. */
+typedef struct NleHslSecondaryParams {
+    float hue_center_deg;   /** Target hue in [0, 360) degrees */
+    float hue_width_deg;    /** Half-width of hue selection in [1, 180] degrees */
+    float sat_min;          /** Minimum saturation in [0, 1] */
+    float sat_max;          /** Maximum saturation in [0, 1] */
+    float lum_min;          /** Minimum luminance in [0, 1] */
+    float lum_max;          /** Maximum luminance in [0, 1] */
+    float softness;         /** Feather transition width in [0.01, 1.0] */
+    float hue_shift_deg;    /** Hue rotation applied to qualified pixels [-180, 180] */
+    float sat_scale;        /** Saturation multiplier [0, 3] */
+    float lum_offset;       /** Luminance offset [-1, 1] */
+    uint32_t show_mask;     /** 1 = visualize qualification matte as grayscale, 0 = normal */
+} NleHslSecondaryParams;
+
+/** Extended lock-free real-time audio DSP chain parameters (EQ + Compressor + Denoise + Limiter). */
+typedef struct NleDspChainParams {
+    float gain_db;
+    float limiter_ceiling;
+    uint32_t muted;
+    float eq_low_db;          /** 120 Hz low-shelf gain in [-12, +12] dB */
+    float eq_mid_db;          /** 1000 Hz peaking gain in [-12, +12] dB */
+    float eq_high_db;         /** 8000 Hz high-shelf gain in [-12, +12] dB */
+    float comp_threshold_db;  /** Compressor threshold in [-48, 0] dB */
+    float comp_ratio;         /** Compressor ratio in [1.0, 20.0] (1.0 = bypass) */
+    float denoise_floor_db;   /** Noise gate / expander floor in [-80, -10] dB */
+    float denoise_strength;   /** Denoise attenuation strength in [0.0, 1.0] (0.0 = bypass) */
+} NleDspChainParams;
+
+/** Real-time stereo peak and RMS VU meter snapshot (linear [0.0, 1.0+]). */
+typedef struct NleAudioMeterLevels {
+    float peak_l;
+    float peak_r;
+    float rms_l;
+    float rms_r;
+} NleAudioMeterLevels;
+
+/** Single audio stem descriptor for multi-track stereo mixing. */
+typedef struct NleAudioMixTrack {
+    const float* interleaved_pcm;
+    size_t frame_count;
+    float gain_db;
+    float pan;         /** Constant-power pan in [-1.0 (L), +1.0 (R)] */
+    uint32_t muted;
+    uint32_t solo;
+} NleAudioMixTrack;
+
+/** Timestamped subtitle cue generated by offline Whisper / VAD speech engine. */
+typedef struct NleSubtitleCue {
+    int64_t start_ticks;
+    int64_t end_ticks;
+    char text[256];
+} NleSubtitleCue;
+
+/** Proxy transcoding parameters for 4K/8K low-latency editing workflows. */
+typedef struct NleProxyConfig {
+    uint32_t target_width;
+    uint32_t target_height;
+    uint32_t bitrate_kbps;
+} NleProxyConfig;
+
+/** Smart Matting / ONNX background-removal parameters. */
+typedef struct NleSmartMatteParams {
+    uint8_t key_r;
+    uint8_t key_g;
+    uint8_t key_b;
+    uint8_t _pad;
+    float threshold;
+    float softness;
+    uint32_t invert;
+} NleSmartMatteParams;
+
+/** Discovered VST3 audio plugin descriptor. */
+typedef struct NleVst3PluginInfo {
+    char name[128];
+    char path[512];
+    uint32_t is_builtin;
+} NleVst3PluginInfo;
+
+/* ==================== Lifecycle & Capabilities ==================== */
+
+void nle_engine_version(uint32_t* major, uint32_t* minor, uint32_t* patch);
+
+/** Returns 1 if FFmpeg native C API backend was compiled in, 0 otherwise. */
+uint32_t nle_engine_has_ffmpeg(void);
+
+NleStatus nle_engine_create(const NleEngineConfig* config, NleEngineHandle** out_handle);
+void nle_engine_destroy(NleEngineHandle* handle);
+
+/* ==================== Media Decode, Cache & Frame Extraction ==================== */
+
+NleStatus nle_media_probe(
+    NleEngineHandle* handle,
+    const char* path_utf8,
+    NleMediaInfo* out_info
+);
+
+/**
+ * Decodes (or retrieves from LRU cache) a frame at `pts_ticks` as contiguous RGBA8.
+ * Caller owns `*out_frame` and MUST release it with `nle_frame_buffer_release`.
+ */
+NleStatus nle_media_decode_frame_rgba8(
+    NleEngineHandle* handle,
+    const char* path_utf8,
+    int64_t pts_ticks,
+    NleFrameBuffer** out_frame
+);
+
+const uint8_t* nle_frame_buffer_data(const NleFrameBuffer* frame);
+NleStatus nle_frame_buffer_info(const NleFrameBuffer* frame, NleFrameInfo* out_info);
+void nle_frame_buffer_release(NleFrameBuffer* frame);
+
+/** Returns current LRU frame cache hit count (for diagnostics/tests). */
+uint64_t nle_media_cache_hits(const NleEngineHandle* handle);
+
+/** Returns current LRU frame cache entry count. */
+size_t nle_media_cache_entries(const NleEngineHandle* handle);
+
+/** Clears all cached decoded video frames. */
+void nle_media_cache_clear(NleEngineHandle* handle);
+
+/**
+ * Extracts a single decoded frame at `pts_ticks` to a binary PPM (P6) file on disk
+ * (zero external image-encoder dependencies; used for frame inspection / AI I2V pipelines).
+ */
+NleStatus nle_media_extract_frame_ppm(
+    NleEngineHandle* handle,
+    const char* media_path_utf8,
+    int64_t pts_ticks,
+    const char* output_ppm_path_utf8
+);
+
+/**
+ * Generates a lower-resolution proxy media descriptor/file for smooth 4K/8K timeline scrubbing.
+ * Writes the resolved proxy URI/path into `out_proxy_uri` (null-terminated).
+ */
+NleStatus nle_media_generate_proxy(
+    NleEngineHandle* handle,
+    const char* source_path_utf8,
+    const char* output_dir_utf8,
+    const NleProxyConfig* config,
+    char* out_proxy_uri,
+    size_t out_proxy_uri_cap
+);
+
+/* ==================== Real-Time 48kHz Audio Engine ==================== */
+
+NleStatus nle_audio_create(
+    uint32_t sample_rate,
+    uint32_t channels,
+    size_t ring_capacity_frames,
+    NleAudioEngineHandle** out_handle
+);
+void nle_audio_destroy(NleAudioEngineHandle* handle);
+
+/** Master Audio Clock read (lock-free atomic acquire). */
+uint64_t nle_audio_clock_samples(const NleAudioEngineHandle* handle);
+double nle_audio_clock_seconds(const NleAudioEngineHandle* handle);
+void nle_audio_clock_reset(NleAudioEngineHandle* handle, uint64_t sample_pos);
+
+/** Lock-free update of real-time DSP parameters (gain dB, limiter ceiling, mute). */
+NleStatus nle_audio_set_dsp(NleAudioEngineHandle* handle, const NleDspParams* params);
+
+/** Lock-free update of full DSP chain (3-band EQ, compressor, denoiser, gain, limiter). */
+NleStatus nle_audio_set_dsp_chain(NleAudioEngineHandle* handle, const NleDspChainParams* params);
+
+/** Lock-free atomic read of latest rendered stereo peak/RMS VU meter levels. */
+NleStatus nle_audio_get_meter_levels(
+    const NleAudioEngineHandle* handle,
+    NleAudioMeterLevels* out_levels
+);
+
+/**
+ * Multi-track stereo mixer: mixes `track_count` interleaved stereo stems with per-track
+ * gain dB, constant-power pan, mute, and solo rules into `out_interleaved_stereo`.
+ */
+NleStatus nle_audio_mix_tracks(
+    const NleAudioMixTrack* tracks,
+    size_t track_count,
+    float* out_interleaved_stereo,
+    size_t frame_count
+);
+
+/**
+ * Producer side: pushes interleaved f32 PCM frames into the lock-free SPSC ring buffer.
+ * Writes actual pushed frame count into `*out_written`.
+ */
+NleStatus nle_audio_push_pcm(
+    NleAudioEngineHandle* handle,
+    const float* interleaved_pcm,
+    size_t frame_count,
+    size_t* out_written
+);
+
+/**
+ * Real-time consumer path (safe inside miniaudio callback):
+ * Zero heap allocations, zero locks. Drains PCM from ring buffer, applies DSP chain
+ * (gain + soft limiter), fills underruns with silence, and advances Master Audio Clock.
+ */
+NleStatus nle_audio_render_mix(
+    NleAudioEngineHandle* handle,
+    float* out_interleaved_pcm,
+    size_t frame_count
+);
+
+/** Returns 1 if miniaudio live playback backend was compiled in, 0 otherwise. */
+uint32_t nle_audio_has_miniaudio(void);
+
+/**
+ * Starts the real-time miniaudio playback device pulling from `handle` via lock-free `render_mix`.
+ * Returns NLE_ERR_UNSUPPORTED if compiled without miniaudio, or NLE_ERR_IO if no playback device opens.
+ * Idempotent: returns NLE_OK if already running.
+ */
+NleStatus nle_audio_device_start(NleAudioEngineHandle* handle);
+
+/** Stops and uninitializes the miniaudio playback device (safe to call if stopped or NULL). */
+void nle_audio_device_stop(NleAudioEngineHandle* handle);
+
+/** Returns 1 if the miniaudio playback device is currently active, 0 otherwise. */
+uint32_t nle_audio_device_is_running(const NleAudioEngineHandle* handle);
+
+/** Computes downsampled `.peak` waveform bins from interleaved f32 PCM. */
+NleStatus nle_audio_compute_peaks(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    size_t frames_per_bin,
+    NlePeakBin* out_bins,
+    size_t max_bins,
+    size_t* out_bin_count
+);
+
+/* ==================== Image Processing, 3D LUT & Masks ==================== */
+
+NleStatus nle_lut_load_cube_memory(
+    const char* cube_text,
+    size_t text_len,
+    NleLutHandle** out_lut
+);
+void nle_lut_destroy(NleLutHandle* lut);
+uint32_t nle_lut_grid_size(const NleLutHandle* lut);
+
+/** Applies a 3D `.cube` LUT via trilinear interpolation in-place on an RGBA8 image. */
+NleStatus nle_lut_apply_rgba8_inplace(
+    const NleLutHandle* lut,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    float intensity
+);
+
+/** Converts BT.709 limited-range NV12 (Y + interleaved UV) to RGBA8. */
+NleStatus nle_proc_nv12_to_rgba8(
+    const uint8_t* y_plane,
+    uint32_t y_stride,
+    const uint8_t* uv_plane,
+    uint32_t uv_stride,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* out_rgba,
+    uint32_t out_stride
+);
+
+/**
+ * Rasterizes a closed polygon / flattened Bezier mask (normalized [0, 1] vertices)
+ * into an 8-bit alpha mask buffer (width * height bytes; 255 inside, 0 outside).
+ */
+NleStatus nle_proc_rasterize_polygon_mask(
+    const NleVec2* vertices,
+    size_t vertex_count,
+    uint32_t width,
+    uint32_t height,
+    uint8_t* out_alpha_mask
+);
+
+/** Applies HSL secondary color qualification & selective grading in-place on RGBA8. */
+NleStatus nle_proc_apply_hsl_secondary_rgba8(
+    const NleHslSecondaryParams* params,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height
+);
+
+/**
+ * Flattens a closed cubic Bezier path, rasterizes to an 8-bit alpha mask, applies separable
+ * box-blur feathering (`feather_px`), and optionally inverts (`invert != 0`).
+ */
+NleStatus nle_proc_rasterize_bezier_mask(
+    const NleBezierVertex* vertices,
+    size_t vertex_count,
+    uint32_t width,
+    uint32_t height,
+    float feather_px,
+    uint32_t invert,
+    uint8_t* out_alpha_mask
+);
+
+/** Multiplies an RGBA8 frame's alpha/RGB visibility by an 8-bit mask buffer in-place. */
+NleStatus nle_proc_apply_mask_rgba8(
+    uint8_t* rgba,
+    const uint8_t* alpha_mask,
+    uint32_t width,
+    uint32_t height
+);
+
+/**
+ * Tracks a normalized 2D point from `prev_rgba` to `curr_rgba` via SAD luminance block matching.
+ * Outputs updated normalized position and match confidence in [0.0, 1.0].
+ */
+NleStatus nle_proc_track_patch_rgba8(
+    const uint8_t* prev_rgba,
+    const uint8_t* curr_rgba,
+    uint32_t width,
+    uint32_t height,
+    NleVec2 prev_center,
+    uint32_t patch_radius_px,
+    uint32_t search_radius_px,
+    NleVec2* out_next_center,
+    float* out_confidence
+);
+
+/* ==================== Offline Speech-to-Subtitle (Whisper / VAD) ==================== */
+
+/** Returns 1 if whisper.cpp C library was compiled in, 0 otherwise (VAD segmenter fallback active). */
+uint32_t nle_subtitle_has_whisper(void);
+
+/**
+ * Transcribes mono/interleaved f32 PCM into timestamped subtitle cues.
+ * Uses native `whisper.cpp` when compiled in and `model_path_utf8` is provided; otherwise runs
+ * deterministic offline VAD speech-activity segmentation.
+ */
+NleStatus nle_subtitle_transcribe_pcm(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint32_t channels,
+    const char* model_path_utf8,
+    NleSubtitleCue* out_cues,
+    size_t max_cues,
+    size_t* out_cue_count
+);
+
+/* ==================== ONNX Smart Matting & VST3 Audio Host ==================== */
+
+/** Returns 1 if ONNX Runtime C++ SDK was compiled in, 0 otherwise (fast chroma/edge matte active). */
+uint32_t nle_matting_has_onnxruntime(void);
+
+NleStatus nle_proc_smart_matte_rgba8(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    const char* model_path_utf8,
+    const NleSmartMatteParams* params,
+    uint8_t* out_alpha_mask
+);
+
+NleStatus nle_vst3_scan_directory(
+    const char* dir_utf8,
+    NleVst3PluginInfo* out_plugins,
+    size_t max_plugins,
+    size_t* out_count
+);
+
+NleStatus nle_vst3_load_plugin(
+    const char* plugin_path_utf8,
+    NleVst3PluginHandle** out_handle
+);
+void nle_vst3_unload_plugin(NleVst3PluginHandle* handle);
+uint32_t nle_vst3_param_count(const NleVst3PluginHandle* handle);
+NleStatus nle_vst3_set_param(NleVst3PluginHandle* handle, uint32_t index, float normalized_value);
+NleStatus nle_vst3_get_param(const NleVst3PluginHandle* handle, uint32_t index, float* out_value);
+NleStatus nle_vst3_process_stereo(
+    NleVst3PluginHandle* handle,
+    float* interleaved_stereo,
+    size_t frame_count
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NLE_ENGINE_C_API_H */

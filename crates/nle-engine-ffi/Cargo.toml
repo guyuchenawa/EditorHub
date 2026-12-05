@@ -1,0 +1,12 @@
+[package]
+name = "nle-engine-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nle-core = { workspace = true }
+thiserror = { workspace = true }
+
+[build-dependencies]
+cmake = { version = "0.1", default-features = false }

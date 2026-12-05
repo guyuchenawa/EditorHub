@@ -1,0 +1,31 @@
+/target
+/target/
+/dist/
+/cpp/nle-engine/build/
+/cpp/nle-engine/build_*/
+/cpp/nle-engine/third_party/
+/.ffmpeg/
+/*.dll
+/cpp/nle-engine/build/*.dll
+*.dll
+**/*.rs.bk
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+
+# Generated media, caches, and on-demand local AI models (never commit)
+/generated_media/
+/models/
+*.gguf
+*.onnx
+*.bin
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.peak
+
+# External reference skills cloned locally (nested git repo / large PDF)
+/.agent/skills/platform-design/
+

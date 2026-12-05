@@ -1,0 +1,12 @@
+[package]
+name = "nle-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nle-core = { workspace = true }
+egui = { workspace = true }
+crossbeam-channel = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }

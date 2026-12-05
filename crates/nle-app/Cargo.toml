@@ -1,0 +1,19 @@
+[package]
+name = "nle-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+nle-core = { workspace = true }
+nle-engine-ffi = { workspace = true }
+nle-render = { workspace = true }
+nle-plugin = { workspace = true }
+nle-ui = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+crossbeam-channel = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
