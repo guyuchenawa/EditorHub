@@ -21,6 +21,7 @@ use crate::commands::{
 use crate::encoder_view::EncoderWorkspaceState;
 use crate::home::HomeHubState;
 use crate::icons::Icon;
+use crate::new_project_modal::NewProjectDialogState;
 use crate::piano_roll::PianoRollState;
 use crate::picture_workspace::PictureWorkspaceState;
 use crate::settings_view::SettingsDialogState;
@@ -75,6 +76,7 @@ pub struct NleWorkspaceUi {
     picture_ws: PictureWorkspaceState,
     encoder_ws: EncoderWorkspaceState,
     home_hub: HomeHubState,
+    new_project_dialog: NewProjectDialogState,
     settings_dialog: SettingsDialogState,
     locale: Locale,
     last_zoom_pct: u32,
@@ -114,6 +116,7 @@ impl NleWorkspaceUi {
             picture_ws: PictureWorkspaceState::default(),
             encoder_ws: EncoderWorkspaceState::default(),
             home_hub: HomeHubState::default(),
+            new_project_dialog: NewProjectDialogState::default(),
             settings_dialog: SettingsDialogState::default(),
             locale: i18n::load_persisted_locale(),
             last_zoom_pct: 100,
@@ -222,9 +225,14 @@ impl NleWorkspaceUi {
                     &mut self.locale,
                     &mut open_settings_req,
                 );
+                if let Some((mode, idx)) = self.home_hub.new_project_request.take() {
+                    self.new_project_dialog
+                        .open_for(mode, idx, &snap.default_projects_dir);
+                }
                 if open_settings_req {
                     self.settings_dialog.open_with(&snap.settings);
                 }
+                self.new_project_dialog.render(ctx, snap, &self.cmd_tx);
                 self.settings_dialog
                     .render(ctx, snap, &self.cmd_tx, &mut self.locale);
                 self.render_interop_report_card(ctx, snap);
@@ -285,6 +293,7 @@ impl NleWorkspaceUi {
             }
         }
 
+        self.new_project_dialog.render(ctx, snap, &self.cmd_tx);
         self.settings_dialog
             .render(ctx, snap, &self.cmd_tx, &mut self.locale);
         self.render_interop_report_card(ctx, snap);
@@ -466,6 +475,16 @@ impl NleWorkspaceUi {
                     self.selected_clip = None;
                 }
             }
+            if i.consume_key(Modifiers::CTRL, Key::N) {
+                self.new_project_dialog
+                    .open_for(self.workspace_mode, 0, &snap.default_projects_dir);
+            }
+            if i.consume_key(Modifiers::CTRL, Key::O) {
+                self.emit(UiCommand::BrowseOpenProject);
+            }
+            if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::S) {
+                self.emit(UiCommand::SaveProjectAs { path: None });
+            }
             if i.consume_key(Modifiers::CTRL, Key::S) {
                 self.emit(UiCommand::SaveProjectJson);
             }
@@ -596,10 +615,28 @@ impl NleWorkspaceUi {
 
                     egui::menu::bar(ui, |ui| {
                         ui.menu_button(t(I18nKey::File), |ui| {
+                            if ui.button(t(I18nKey::NewProjectMenu)).clicked() {
+                                self.new_project_dialog.open_for(
+                                    self.workspace_mode,
+                                    0,
+                                    &snap.default_projects_dir,
+                                );
+                                ui.close_menu();
+                            }
+                            if ui.button(t(I18nKey::OpenProjectMenu)).clicked() {
+                                self.emit(UiCommand::BrowseOpenProject);
+                                ui.close_menu();
+                            }
+                            ui.separator();
                             if ui.button(t(I18nKey::SaveProject)).clicked() {
                                 self.emit(UiCommand::SaveProjectJson);
                                 ui.close_menu();
                             }
+                            if ui.button(t(I18nKey::SaveAsProject)).clicked() {
+                                self.emit(UiCommand::SaveProjectAs { path: None });
+                                ui.close_menu();
+                            }
+                            ui.separator();
                             if ui.button(t(I18nKey::ExtractFrame)).clicked() {
                                 self.emit(UiCommand::ExportCurrentFramePpm);
                                 ui.close_menu();

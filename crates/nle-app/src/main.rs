@@ -3,6 +3,7 @@
 
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
+mod file_dialog;
 mod settings_store;
 
 use std::collections::{BTreeMap, HashMap};
@@ -310,6 +311,12 @@ struct AppController {
     last_interop_report: Option<nle_core::InteropReport>,
     status_banner: String,
     project_dir: PathBuf,
+    interactive_dialogs: bool,
+    current_project_path: Option<PathBuf>,
+    default_save_format: String,
+    default_projects_dir: PathBuf,
+    browsed_folder_path: Option<PathBuf>,
+    browsed_folder_seq: u64,
     app_screen: AppScreen,
     recent_projects: RecentProjectsList,
     recent_projects_path: PathBuf,
@@ -560,7 +567,15 @@ impl AppController {
             plugin_test_results: BTreeMap::new(),
             last_interop_report: None,
             status_banner: initial_status,
-            project_dir,
+            project_dir: project_dir.clone(),
+            interactive_dialogs: false,
+            current_project_path: None,
+            default_save_format: "nle.proj".to_string(),
+            default_projects_dir: std::env::var_os("USERPROFILE")
+                .map(|u| PathBuf::from(u).join("Documents").join("EditorHub Projects"))
+                .unwrap_or_else(|| project_dir.join("projects")),
+            browsed_folder_path: None,
+            browsed_folder_seq: 0,
             app_screen: AppScreen::Home,
             recent_projects,
             recent_projects_path,
@@ -991,18 +1006,136 @@ impl AppController {
                     self.select_lut_preset(&name);
                 }
                 UiCommand::SaveProjectJson => {
-                    let path = self.project_dir.join("project.nle.proj");
-                    match self.project.to_json_pretty() {
-                        Ok(json) => {
-                            if let Err(e) = std::fs::write(&path, json) {
-                                self.status_banner = format!("Save failed: {e}");
+                    if let Some(path) = self.current_project_path.clone() {
+                        self.save_to_path(&path);
+                    } else if self.interactive_dialogs {
+                        let base_name = file_dialog::sanitize_filename(&self.project.name);
+                        let filters: &[(&str, &str)] = match self.project.primary_workspace {
+                            WorkspaceMode::Picture => &[
+                                ("PNG Image (*.png)", "*.png"),
+                                ("Photoshop PSD (*.psd)", "*.psd"),
+                                ("JPEG Image (*.jpg)", "*.jpg"),
+                                ("EditorHub Project (*.nle.proj)", "*.nle.proj"),
+                            ],
+                            _ => &[
+                                ("EditorHub Project (*.nle.proj)", "*.nle.proj"),
+                                ("Matroska Video (*.mkv)", "*.mkv"),
+                                ("WAV Audio (*.wav)", "*.wav"),
+                            ],
+                        };
+                        if let Some(chosen) = file_dialog::pick_save_file(
+                            "Save Project / File",
+                            Some(&self.default_projects_dir),
+                            &base_name,
+                            filters,
+                        ) {
+                            self.save_to_path(&chosen);
+                        } else {
+                            self.status_banner = "Save cancelled".to_string();
+                        }
+                    } else {
+                        let path = self.project_dir.join("project.nle.proj");
+                        self.save_to_path(&path);
+                    }
+                }
+                UiCommand::SaveProjectAs { path } => {
+                    if let Some(p) = path {
+                        self.save_to_path(&p);
+                    } else if self.interactive_dialogs {
+                        let base_name = file_dialog::sanitize_filename(&self.project.name);
+                        let init_dir = self
+                            .current_project_path
+                            .as_ref()
+                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                            .unwrap_or_else(|| self.default_projects_dir.clone());
+                        let filters: &[(&str, &str)] = if self.project.primary_workspace == WorkspaceMode::Picture {
+                            &[
+                                ("Photoshop PSD (*.psd)", "*.psd"),
+                                ("PNG Image (*.png)", "*.png"),
+                                ("JPEG Image (*.jpg)", "*.jpg"),
+                                ("EditorHub Project (*.nle.proj)", "*.nle.proj"),
+                            ]
+                        } else {
+                            &[
+                                ("EditorHub Project (*.nle.proj)", "*.nle.proj"),
+                                ("PNG Image (*.png)", "*.png"),
+                                ("JPEG Image (*.jpg)", "*.jpg"),
+                                ("Photoshop PSD (*.psd)", "*.psd"),
+                                ("Matroska Video (*.mkv)", "*.mkv"),
+                                ("WAV Audio (*.wav)", "*.wav"),
+                            ]
+                        };
+                        if let Some(chosen) = file_dialog::pick_save_file(
+                            "Save As",
+                            Some(&init_dir),
+                            &base_name,
+                            filters,
+                        ) {
+                            self.save_to_path(&chosen);
+                        } else {
+                            self.status_banner = "Save As cancelled".to_string();
+                        }
+                    } else {
+                        let path = self.project_dir.join("project_copy.nle.proj");
+                        self.save_to_path(&path);
+                    }
+                }
+                UiCommand::BrowseNewProjectDir => {
+                    if self.interactive_dialogs {
+                        if let Some(dir) = file_dialog::pick_folder(
+                            "Select Project Save Folder",
+                            Some(&self.default_projects_dir),
+                        ) {
+                            self.browsed_folder_path = Some(dir);
+                            self.browsed_folder_seq += 1;
+                        }
+                    }
+                }
+                UiCommand::BrowseOpenProject => {
+                    if self.interactive_dialogs {
+                        if let Some(chosen) = file_dialog::pick_open_file(
+                            "Open Project or Media",
+                            Some(&self.default_projects_dir),
+                            &[
+                                ("All Supported", "*.nle.proj;*.proj;*.mp4;*.mkv;*.mov;*.wav;*.mp3;*.png;*.jpg;*.psd;*.xml;*.prproj;*.edl;*.sesx"),
+                                ("EditorHub Project (*.nle.proj;*.proj)", "*.nle.proj;*.proj"),
+                                ("Images (*.png;*.jpg;*.psd)", "*.png;*.jpg;*.psd"),
+                            ],
+                        ) {
+                            let lower = chosen.to_string_lossy().to_ascii_lowercase();
+                            if lower.ends_with(".nle.proj") || lower.ends_with(".proj") {
+                                self.open_project_from_path(&chosen);
                             } else {
-                                self.record_recent_project(&path);
-                                self.status_banner = format!("Saved {}", path.display());
+                                self.open_file_in_workspace(chosen);
                             }
                         }
-                        Err(e) => self.status_banner = format!("Serialize failed: {e}"),
                     }
+                }
+                UiCommand::CreateNewProject {
+                    name,
+                    directory,
+                    format,
+                    mode,
+                    preset,
+                } => {
+                    let safe_name = file_dialog::sanitize_filename(&name);
+                    let clean_fmt = format.trim().trim_start_matches('.').to_string();
+                    let ext = if clean_fmt.is_empty() {
+                        "nle.proj".to_string()
+                    } else {
+                        clean_fmt
+                    };
+                    let _ = std::fs::create_dir_all(&directory);
+                    let full_path = directory.join(format!("{safe_name}.{ext}"));
+
+                    self.project = Project::new(&name);
+                    self.project.primary_workspace = mode;
+                    self.history = UndoStack::default();
+                    self.is_playing = false;
+                    self.cached_preview_key = None;
+                    self.default_save_format = ext;
+                    self.enter_workspace(mode, preset);
+                    self.save_to_path(&full_path);
                 }
                 UiCommand::ExportCurrentFramePpm => {
                     let seq = self.project.active_sequence();
@@ -1974,24 +2107,49 @@ impl AppController {
                     }
                 }
                 UiCommand::PhotoExportImage { format, quality } => {
-                    let ext = match format {
-                        1 => "jpg",
-                        2 => "bmp",
-                        3 => "tga",
-                        4 => "psd",
-                        _ => "png",
-                    };
-                    let out_path = self.project_dir.join(format!("picture_export.{ext}"));
-                    let out_str = out_path.to_string_lossy().to_string();
-                    let res = if format == 4 {
-                        self.raster_doc.export_psd(&out_str)
+                    if self.interactive_dialogs {
+                        let base_name = file_dialog::sanitize_filename(&self.project.name);
+                        let init_dir = self
+                            .current_project_path
+                            .as_ref()
+                            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                            .unwrap_or_else(|| self.default_projects_dir.clone());
+                        if let Some(chosen) = file_dialog::pick_save_file(
+                            "Export Image",
+                            Some(&init_dir),
+                            &base_name,
+                            &[
+                                ("PNG Image (*.png)", "*.png"),
+                                ("JPEG Image (*.jpg)", "*.jpg"),
+                                ("Photoshop PSD (*.psd)", "*.psd"),
+                                ("BMP Image (*.bmp)", "*.bmp"),
+                                ("TGA Image (*.tga)", "*.tga"),
+                            ],
+                        ) {
+                            self.save_to_path(&chosen);
+                        } else {
+                            self.status_banner = "Export cancelled".to_string();
+                        }
                     } else {
-                        self.raster_doc.export_image_format(&out_str, format, quality)
-                    };
-                    self.status_banner = match res {
-                        Ok(()) => format!("Exported Picture canvas -> {out_str}"),
-                        Err(e) => format!("Picture export failed: {e}"),
-                    };
+                        let ext = match format {
+                            1 => "jpg",
+                            2 => "bmp",
+                            3 => "tga",
+                            4 => "psd",
+                            _ => "png",
+                        };
+                        let out_path = self.project_dir.join(format!("picture_export.{ext}"));
+                        let out_str = out_path.to_string_lossy().to_string();
+                        let res = if format == 4 {
+                            self.raster_doc.export_psd(&out_str)
+                        } else {
+                            self.raster_doc.export_image_format(&out_str, format, quality)
+                        };
+                        self.status_banner = match res {
+                            Ok(()) => format!("Exported Picture canvas -> {out_str}"),
+                            Err(e) => format!("Picture export failed: {e}"),
+                        };
+                    }
                 }
                 UiCommand::PhotoInsertIntoVideoTimeline => {
                     let seq = self.project.active_sequence_mut();
@@ -2522,12 +2680,113 @@ impl AppController {
         self.status_banner = format!("Opened {} workspace{preset_summary}", mode.label());
     }
 
+    fn save_to_path(&mut self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        let path_str = path.to_string_lossy().to_string();
+
+        if lower.ends_with(".psd") {
+            match self.raster_doc.export_psd(&path_str) {
+                Ok(()) => {
+                    self.current_project_path = Some(path.to_path_buf());
+                    self.status_banner = format!("Saved PSD -> {}", path.display());
+                }
+                Err(e) => self.status_banner = format!("Save PSD failed: {e}"),
+            }
+        } else if lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".bmp")
+            || lower.ends_with(".tga")
+        {
+            let fmt = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                1
+            } else if lower.ends_with(".bmp") {
+                2
+            } else if lower.ends_with(".tga") {
+                3
+            } else {
+                0
+            };
+            match self.raster_doc.export_image_format(&path_str, fmt, 95) {
+                Ok(()) => {
+                    self.current_project_path = Some(path.to_path_buf());
+                    self.status_banner = format!("Saved image -> {}", path.display());
+                }
+                Err(e) => self.status_banner = format!("Save image failed: {e}"),
+            }
+        } else if lower.ends_with(".xml") {
+            let tl = nle_core::InteropTimeline::from_sequence(self.project.active_sequence());
+            match nle_engine_ffi::interop::export_fcp7_xml(&tl, &path_str) {
+                Ok(rep) => {
+                    self.current_project_path = Some(path.to_path_buf());
+                    self.last_interop_report = Some(rep);
+                    self.status_banner = format!("Saved FCP7 XML -> {}", path.display());
+                }
+                Err(e) => self.status_banner = format!("Save XML failed: {e}"),
+            }
+        } else if lower.ends_with(".sesx") {
+            let sr = self.settings.audio_midi.sample_rate_hz;
+            let sess = nle_core::InteropAudioSession::from_sequence(
+                self.project.active_sequence(),
+                sr,
+            );
+            match nle_engine_ffi::interop::export_sesx(&sess, &path_str) {
+                Ok(rep) => {
+                    self.current_project_path = Some(path.to_path_buf());
+                    self.last_interop_report = Some(rep);
+                    self.status_banner = format!("Saved SESX -> {}", path.display());
+                }
+                Err(e) => self.status_banner = format!("Save SESX failed: {e}"),
+            }
+        } else if lower.ends_with(".wav") {
+            let sr = self.settings.audio_midi.sample_rate_hz;
+            let time_ref = ((self.project.active_sequence().playhead.max(0) as f64 * sr as f64)
+                / TICKS_PER_SECOND as f64)
+                .round() as u64;
+            let pcm = if self.spectral_pcm.len() >= 2 {
+                self.spectral_pcm.clone()
+            } else {
+                vec![0.0_f32; sr as usize * 2]
+            };
+            match nle_engine_ffi::interop::export_bwf_wav(
+                &path_str,
+                &pcm,
+                sr,
+                time_ref,
+                &self.project.name,
+            ) {
+                Ok(()) => {
+                    self.current_project_path = Some(path.to_path_buf());
+                    self.status_banner = format!("Saved WAV -> {}", path.display());
+                }
+                Err(e) => self.status_banner = format!("Save WAV failed: {e}"),
+            }
+        } else {
+            match self.project.to_json_pretty() {
+                Ok(json) => {
+                    if let Err(e) = std::fs::write(path, json) {
+                        self.status_banner = format!("Save failed: {e}");
+                    } else {
+                        self.current_project_path = Some(path.to_path_buf());
+                        self.record_recent_project(path);
+                        self.status_banner = format!("Saved {}", path.display());
+                    }
+                }
+                Err(e) => self.status_banner = format!("Serialize failed: {e}"),
+            }
+        }
+    }
+
     fn open_project_from_path(&mut self, path: &Path) {
         match std::fs::read_to_string(path) {
             Ok(json) => match Project::from_json(&json) {
                 Ok(loaded) => {
                     let mode = loaded.primary_workspace;
                     self.project = loaded;
+                    self.current_project_path = Some(path.to_path_buf());
                     self.history = UndoStack::default();
                     self.is_playing = false;
                     self.cached_preview_key = None;
@@ -3699,6 +3958,16 @@ impl AppController {
             photo_histogram: self.photo_histogram,
             photo_history: self.photo_history.clone(),
             photo_sampled_rgba: self.photo_sampled_rgba,
+            current_project_path: self
+                .current_project_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            default_projects_dir: self.default_projects_dir.to_string_lossy().into_owned(),
+            browsed_folder_path: self
+                .browsed_folder_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            browsed_folder_seq: self.browsed_folder_seq,
             encoder_presets: self.encoder_presets.clone(),
             encoder_jobs,
             encoder_summary,
@@ -4982,6 +5251,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         native_options,
         Box::new(move |_cc| {
             let mut app = AppController::new(project_dir)?;
+            app.interactive_dialogs = true;
             if let Some(screen) = initial_screen {
                 app.app_screen = screen;
                 if let AppScreen::Workspace(mode) = screen {
@@ -6271,6 +6541,75 @@ DOMAIN_MAX 1.0 1.0 1.0
             .unwrap();
         ctrl.process_ui_commands();
         assert_eq!(ctrl.raster_doc.layer_count(), before_layers + 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_project_save_and_save_as_respect_name_location_and_format() {
+        let dir = make_temp_project_dir("new_save_as");
+        let custom_dir = dir.join("custom_projects");
+        let save_as_dir = dir.join("save_as_dir");
+        let mut ctrl = AppController::new(dir.clone()).expect("AppController::new");
+
+        // 1. CreateNewProject with custom name, location, and .nle.proj format
+        ctrl.cmd_tx
+            .send(UiCommand::CreateNewProject {
+                name: "MyFilm".to_string(),
+                directory: custom_dir.clone(),
+                format: "nle.proj".to_string(),
+                mode: WorkspaceMode::Video,
+                preset: None,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let expected_proj = custom_dir.join("MyFilm.nle.proj");
+        assert!(expected_proj.exists(), "CreateNewProject should write MyFilm.nle.proj");
+        assert_eq!(ctrl.current_project_path.as_deref(), Some(expected_proj.as_path()));
+
+        // 2. Subsequent SaveProjectJson updates MyFilm.nle.proj (not project_dir/project.nle.proj)
+        ctrl.project.name = "MyFilm_Edited".to_string();
+        ctrl.cmd_tx.send(UiCommand::SaveProjectJson).unwrap();
+        ctrl.process_ui_commands();
+        let content = std::fs::read_to_string(&expected_proj).unwrap();
+        assert!(content.contains("MyFilm_Edited"));
+        assert!(!dir.join("project.nle.proj").exists());
+
+        // 3. SaveProjectAs updates path and writes to new location
+        let renamed = save_as_dir.join("Renamed.nle.proj");
+        ctrl.cmd_tx
+            .send(UiCommand::SaveProjectAs {
+                path: Some(renamed.clone()),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(renamed.exists());
+        assert_eq!(ctrl.current_project_path.as_deref(), Some(renamed.as_path()));
+
+        // 4. CreateNewProject for Picture with PNG and PSD formats
+        ctrl.cmd_tx
+            .send(UiCommand::CreateNewProject {
+                name: "Poster".to_string(),
+                directory: custom_dir.clone(),
+                format: "png".to_string(),
+                mode: WorkspaceMode::Picture,
+                preset: None,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(custom_dir.join("Poster.png").exists());
+
+        ctrl.cmd_tx
+            .send(UiCommand::CreateNewProject {
+                name: "Poster".to_string(),
+                directory: custom_dir.clone(),
+                format: "psd".to_string(),
+                mode: WorkspaceMode::Picture,
+                preset: None,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(custom_dir.join("Poster.psd").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

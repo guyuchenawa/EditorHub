@@ -349,6 +349,12 @@ impl PictureWorkspaceState {
                 if ui.button(i18n::t(Key::PsAddToVideoTimeline)).clicked() {
                     cmds.push(UiCommand::PhotoInsertIntoVideoTimeline);
                 }
+                if ui.button(i18n::t(Key::SaveAsShort)).clicked() {
+                    cmds.push(UiCommand::SaveProjectAs { path: None });
+                }
+                if ui.button(i18n::t(Key::SaveShort)).clicked() {
+                    cmds.push(UiCommand::SaveProjectJson);
+                }
                 if ui.button(i18n::t(Key::Export)).clicked() {
                     cmds.push(UiCommand::PhotoExportImage {
                         format: self.export_format_idx as u32,

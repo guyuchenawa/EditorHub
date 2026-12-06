@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod home;
 pub mod i18n;
 pub mod icons;
+pub mod new_project_modal;
 pub mod piano_roll;
 pub mod picture_workspace;
 pub mod settings_view;
@@ -167,6 +168,10 @@ mod tests {
             photo_histogram: None,
             photo_history: vec![],
             photo_sampled_rgba: None,
+            current_project_path: None,
+            default_projects_dir: "C:\\Users\\Test\\Documents\\EditorHub Projects".into(),
+            browsed_folder_path: None,
+            browsed_folder_seq: 0,
             encoder_presets: vec![],
             encoder_jobs: vec![],
             encoder_summary: EncoderQueueSummaryView::default(),
@@ -625,29 +630,35 @@ mod tests {
         let ctx = egui::Context::default();
 
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::NewVideoProject));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CreateProjectBtn));
         assert!(matches!(
             rx.try_recv(),
-            Ok(UiCommand::EnterWorkspace {
+            Ok(UiCommand::CreateNewProject {
                 mode: WorkspaceMode::Video,
                 preset: Some(_),
+                ..
             })
         ));
 
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::NewAudioProject));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CreateProjectBtn));
         assert!(matches!(
             rx.try_recv(),
-            Ok(UiCommand::EnterWorkspace {
+            Ok(UiCommand::CreateNewProject {
                 mode: WorkspaceMode::Audio,
                 preset: Some(_),
+                ..
             })
         ));
 
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::NewCanvas));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CreateProjectBtn));
         assert!(matches!(
             rx.try_recv(),
-            Ok(UiCommand::EnterWorkspace {
+            Ok(UiCommand::CreateNewProject {
                 mode: WorkspaceMode::Picture,
                 preset: Some(_),
+                ..
             })
         ));
 
@@ -1143,6 +1154,61 @@ mod tests {
         assert!(matches!(
             rx.try_recv().expect("expected PhotoInsertIntoVideoTimeline"),
             UiCommand::PhotoInsertIntoVideoTimeline
+        ));
+    }
+
+    #[test]
+    fn new_project_dialog_name_location_format_and_save_as_shortcuts() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let project = Project::new("New Project Shortcut Test");
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        let ctx = egui::Context::default();
+        let mut send_key = |key: egui::Key, modifiers: egui::Modifiers| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1440.0, 900.0),
+                )),
+                modifiers,
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| ui_state.render(ctx, &snap));
+        };
+
+        // Ctrl+Shift+S -> SaveProjectAs
+        send_key(egui::Key::S, egui::Modifiers::CTRL | egui::Modifiers::SHIFT);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::SaveProjectAs { path: None })
+        ));
+
+        // Ctrl+O -> BrowseOpenProject
+        send_key(egui::Key::O, egui::Modifiers::CTRL);
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::BrowseOpenProject)));
+
+        // Ctrl+N -> opens New Project modal; Browse... emits BrowseNewProjectDir; Create emits CreateNewProject
+        send_key(egui::Key::N, egui::Modifiers::CTRL);
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::BrowseFolder));
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::BrowseNewProjectDir)));
+
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CreateProjectBtn));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::CreateNewProject {
+                mode: WorkspaceMode::Video,
+                ..
+            })
         ));
     }
 }

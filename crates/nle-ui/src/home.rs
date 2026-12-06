@@ -34,6 +34,7 @@ pub struct HomeHubState {
 
     show_open_path_modal: Option<OpenPathKind>,
     path_input_draft: String,
+    pub new_project_request: Option<(WorkspaceMode, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ impl Default for HomeHubState {
             api_key_draft: String::new(),
             show_open_path_modal: None,
             path_input_draft: String::new(),
+            new_project_request: None,
         }
     }
 }
@@ -133,21 +135,6 @@ impl HomeHubState {
                 label: "1080 × 1080 (Square)".into(),
             },
         ]
-    }
-
-    fn selected_video_preset(&self) -> WorkspacePreset {
-        let all = Self::video_presets();
-        all[self.video_preset_idx.min(all.len() - 1)].clone()
-    }
-
-    fn selected_audio_preset(&self) -> WorkspacePreset {
-        let all = Self::audio_presets();
-        all[self.audio_preset_idx.min(all.len() - 1)].clone()
-    }
-
-    fn selected_picture_preset(&self) -> WorkspacePreset {
-        let all = Self::picture_presets();
-        all[self.picture_preset_idx.min(all.len() - 1)].clone()
     }
 
     /// Renders the full Home Hub screen (`< 8ms/frame`, zero I/O).
@@ -419,11 +406,12 @@ impl HomeHubState {
         }
     }
 
-    fn render_video_card(&mut self, ui: &mut Ui, width: f32, cmd_tx: &Sender<UiCommand>) {
+    fn render_video_card(&mut self, ui: &mut Ui, width: f32, _cmd_tx: &Sender<UiCommand>) {
         let presets = Self::video_presets();
         let mut idx = self.video_preset_idx.min(presets.len() - 1);
-        let preset_now = self.selected_video_preset();
         let mut open_import = false;
+        let mut req_btn = false;
+        let mut req_card = false;
 
         Self::render_mode_card(
             ui,
@@ -455,10 +443,7 @@ impl HomeHubState {
                 ui.horizontal(|ui| {
                     // Single primary accent CTA on Home Hub
                     if primary_cta_button(ui, None, t(I18nKey::NewVideoProject), true, false).clicked() {
-                        let _ = cmd_tx.send(UiCommand::EnterWorkspace {
-                            mode: WorkspaceMode::Video,
-                            preset: Some(presets[idx].clone()),
-                        });
+                        req_btn = true;
                     }
                     if secondary_button(ui, Some(Icon::Import), t(I18nKey::Import), true).clicked() {
                         open_import = true;
@@ -466,12 +451,12 @@ impl HomeHubState {
                 });
             },
             || {
-                let _ = cmd_tx.send(UiCommand::EnterWorkspace {
-                    mode: WorkspaceMode::Video,
-                    preset: Some(preset_now),
-                });
+                req_card = true;
             },
         );
+        if req_btn || req_card {
+            self.new_project_request = Some((WorkspaceMode::Video, idx));
+        }
         self.video_preset_idx = idx;
         if open_import {
             self.show_open_path_modal = Some(OpenPathKind::Video);
@@ -479,11 +464,12 @@ impl HomeHubState {
         }
     }
 
-    fn render_audio_card(&mut self, ui: &mut Ui, width: f32, cmd_tx: &Sender<UiCommand>) {
+    fn render_audio_card(&mut self, ui: &mut Ui, width: f32, _cmd_tx: &Sender<UiCommand>) {
         let presets = Self::audio_presets();
         let mut idx = self.audio_preset_idx.min(presets.len() - 1);
-        let preset_now = self.selected_audio_preset();
         let mut open_import = false;
+        let mut req_btn = false;
+        let mut req_card = false;
 
         Self::render_mode_card(
             ui,
@@ -514,10 +500,7 @@ impl HomeHubState {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if secondary_button(ui, None, t(I18nKey::NewAudioProject), true).clicked() {
-                        let _ = cmd_tx.send(UiCommand::EnterWorkspace {
-                            mode: WorkspaceMode::Audio,
-                            preset: Some(presets[idx].clone()),
-                        });
+                        req_btn = true;
                     }
                     if secondary_button(ui, Some(Icon::Import), t(I18nKey::Import), true).clicked() {
                         open_import = true;
@@ -525,12 +508,12 @@ impl HomeHubState {
                 });
             },
             || {
-                let _ = cmd_tx.send(UiCommand::EnterWorkspace {
-                    mode: WorkspaceMode::Audio,
-                    preset: Some(preset_now),
-                });
+                req_card = true;
             },
         );
+        if req_btn || req_card {
+            self.new_project_request = Some((WorkspaceMode::Audio, idx));
+        }
         self.audio_preset_idx = idx;
         if open_import {
             self.show_open_path_modal = Some(OpenPathKind::Audio);
@@ -538,11 +521,12 @@ impl HomeHubState {
         }
     }
 
-    fn render_picture_card(&mut self, ui: &mut Ui, width: f32, cmd_tx: &Sender<UiCommand>) {
+    fn render_picture_card(&mut self, ui: &mut Ui, width: f32, _cmd_tx: &Sender<UiCommand>) {
         let presets = Self::picture_presets();
         let mut idx = self.picture_preset_idx.min(presets.len() - 1);
-        let preset_now = self.selected_picture_preset();
         let mut open_import = false;
+        let mut req_btn = false;
+        let mut req_card = false;
 
         Self::render_mode_card(
             ui,
@@ -573,10 +557,7 @@ impl HomeHubState {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     if secondary_button(ui, None, t(I18nKey::NewCanvas), true).clicked() {
-                        let _ = cmd_tx.send(UiCommand::EnterWorkspace {
-                            mode: WorkspaceMode::Picture,
-                            preset: Some(presets[idx].clone()),
-                        });
+                        req_btn = true;
                     }
                     if secondary_button(ui, Some(Icon::Import), t(I18nKey::Open), true).clicked() {
                         open_import = true;
@@ -584,12 +565,12 @@ impl HomeHubState {
                 });
             },
             || {
-                let _ = cmd_tx.send(UiCommand::EnterWorkspace {
-                    mode: WorkspaceMode::Picture,
-                    preset: Some(preset_now),
-                });
+                req_card = true;
             },
         );
+        if req_btn || req_card {
+            self.new_project_request = Some((WorkspaceMode::Picture, idx));
+        }
         self.picture_preset_idx = idx;
         if open_import {
             self.show_open_path_modal = Some(OpenPathKind::Picture);
@@ -896,7 +877,7 @@ impl HomeHubState {
     }
 }
 
-fn preset_label(p: &WorkspacePreset) -> String {
+pub(crate) fn preset_label(p: &WorkspacePreset) -> String {
     let raw = match p {
         WorkspacePreset::Video { label, .. }
         | WorkspacePreset::Audio { label, .. }

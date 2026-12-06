@@ -294,6 +294,10 @@ pub struct UiSnapshot {
     pub photo_selection_contours: Vec<[f32; 4]>,
     pub photo_has_selection: bool,
     pub photo_sampled_rgba: Option<[u8; 4]>,
+    pub current_project_path: Option<String>,
+    pub default_projects_dir: String,
+    pub browsed_folder_path: Option<String>,
+    pub browsed_folder_seq: u64,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -788,5 +792,17 @@ pub enum UiCommand {
         mode: nle_core::PhotoAiEditMode,
         prompt: String,
         use_mock: bool,
+    },
+    SaveProjectAs {
+        path: Option<PathBuf>,
+    },
+    BrowseOpenProject,
+    BrowseNewProjectDir,
+    CreateNewProject {
+        name: String,
+        directory: PathBuf,
+        format: String,
+        mode: WorkspaceMode,
+        preset: Option<WorkspacePreset>,
     },
 }
