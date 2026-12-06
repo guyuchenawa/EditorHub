@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0",
+  "id": "suno_music_audio",
+  "name": "Suno Compatible Music Generator",
+  "version": "1.0.0",
+  "description": "Background score and stem generation for Audio / MIDI beds.",
+  "capabilities": [],
+  "default_base_url": "https://api.sunoapi.org/api/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/generate",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body_template": {
+        "prompt": "{{param.prompt}}",
+        "style": "{{param.style}}",
+        "duration": "{{param.duration}}",
+        "instrumental": "{{param.instrumental}}"
+      },
+      "response_mapping": {
+        "job_id": "$.data.task_id",
+        "status": "$.data.status",
+        "video_url": "$.data.audio_url",
+        "error_message": "$.msg"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/generate/record-info?taskId={{job_id}}",
+      "interval_ms": 4000,
+      "timeout_secs": 600,
+      "response_mapping": {
+        "status": "$.data.status",
+        "progress": "$.data.progress",
+        "video_url": "$.data.audio_url",
+        "error_message": "$.msg"
+      },
+      "status_values": {
+        "pending": [
+          "PENDING",
+          "TEXT",
+          "FIRST_SUCCESS"
+        ],
+        "succeeded": [
+          "SUCCESS"
+        ],
+        "failed": [
+          "CREATE_TASK_FAILED",
+          "GENERATE_AUDIO_FAILED",
+          "SENSITIVE_WORD_ERROR"
+        ]
+      }
+    }
+  },
+  "parameters": [
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "type": "multiline_text",
+      "required": true
+    },
+    {
+      "key": "style",
+      "label": "Style",
+      "type": "text",
+      "default": "cinematic ambient"
+    },
+    {
+      "key": "duration",
+      "label": "Duration (s)",
+      "type": "slider_int",
+      "default": 30,
+      "min": 10,
+      "max": 240
+    },
+    {
+      "key": "instrumental",
+      "label": "Instrumental",
+      "type": "bool",
+      "default": true
+    }
+  ]
+}

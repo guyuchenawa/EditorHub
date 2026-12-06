@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.0",
+  "id": "flux_pro_image",
+  "name": "FLUX.1 Pro Studio Image",
+  "version": "1.0.0",
+  "description": "Studio still-image generation for Picture workspace references and assets.",
+  "capabilities": [],
+  "default_base_url": "https://api.bfl.ai/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/flux-pro",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body_template": {
+        "prompt": "{{param.prompt}}",
+        "width": "{{param.width}}",
+        "height": "{{param.height}}",
+        "steps": "{{param.steps}}",
+        "seed": "{{param.seed}}"
+      },
+      "response_mapping": {
+        "job_id": "$.id",
+        "status": "$.status",
+        "video_url": "$.result.sample",
+        "error_message": "$.error"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/get_result?id={{job_id}}",
+      "interval_ms": 2000,
+      "timeout_secs": 180,
+      "response_mapping": {
+        "status": "$.status",
+        "progress": "$.progress",
+        "video_url": "$.result.sample",
+        "error_message": "$.error"
+      },
+      "status_values": {
+        "pending": [
+          "Pending",
+          "Ready",
+          "Task not found"
+        ],
+        "succeeded": [
+          "Ready"
+        ],
+        "failed": [
+          "Error",
+          "Request Moderated"
+        ]
+      }
+    }
+  },
+  "parameters": [
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "type": "multiline_text",
+      "required": true
+    },
+    {
+      "key": "width",
+      "label": "Width",
+      "type": "slider_int",
+      "default": 1024,
+      "min": 256,
+      "max": 1440
+    },
+    {
+      "key": "height",
+      "label": "Height",
+      "type": "slider_int",
+      "default": 1024,
+      "min": 256,
+      "max": 1440
+    },
+    {
+      "key": "steps",
+      "label": "Steps",
+      "type": "slider_int",
+      "default": 28,
+      "min": 1,
+      "max": 50
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "slider_int",
+      "default": 0
+    }
+  ]
+}
