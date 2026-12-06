@@ -1,6 +1,7 @@
 ﻿//! Memory-safe RAII Rust wrapper over the C++20 `nle-engine` C ABI (`nle_engine_c_api.h`).
 
 pub mod interop;
+pub mod raster_ext;
 pub mod sys;
 
 use std::ffi::{c_char, CStr, CString};
@@ -1647,6 +1648,10 @@ impl RasterDocument {
     }
 
     pub(crate) fn as_raw_ptr(&mut self) -> *mut sys::NleRasterDocHandle {
+        self.raw.as_ptr()
+    }
+
+    pub(crate) fn raw_const(&self) -> *const sys::NleRasterDocHandle {
         self.raw.as_ptr()
     }
 

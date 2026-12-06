@@ -22,8 +22,9 @@ use crate::encoder_view::EncoderWorkspaceState;
 use crate::home::HomeHubState;
 use crate::icons::Icon;
 use crate::piano_roll::PianoRollState;
+use crate::picture_workspace::PictureWorkspaceState;
 use crate::settings_view::SettingsDialogState;
-use crate::studio_views::{AudioWorkspaceState, PhotoWorkspaceState};
+use crate::studio_views::AudioWorkspaceState;
 use crate::i18n::{self, t, Key as I18nKey, Locale};
 use crate::theme::{apply_windows_fluent_theme, FluentPalette, LayoutMetrics};
 use crate::widgets::{
@@ -71,7 +72,7 @@ pub struct NleWorkspaceUi {
     show_piano_roll: bool,
     piano_roll: PianoRollState,
     audio_ws: AudioWorkspaceState,
-    photo_ws: PhotoWorkspaceState,
+    picture_ws: PictureWorkspaceState,
     encoder_ws: EncoderWorkspaceState,
     home_hub: HomeHubState,
     settings_dialog: SettingsDialogState,
@@ -110,7 +111,7 @@ impl NleWorkspaceUi {
             show_piano_roll: false,
             piano_roll: PianoRollState::default(),
             audio_ws: AudioWorkspaceState::default(),
-            photo_ws: PhotoWorkspaceState::default(),
+            picture_ws: PictureWorkspaceState::default(),
             encoder_ws: EncoderWorkspaceState::default(),
             home_hub: HomeHubState::default(),
             settings_dialog: SettingsDialogState::default(),
@@ -146,8 +147,7 @@ impl NleWorkspaceUi {
         self.show_left_panel = left;
         self.show_right_panel = right;
         self.audio_ws.show_right_panel = right;
-        self.photo_ws.show_left_panel = left;
-        self.photo_ws.show_right_panel = right;
+        self.picture_ws.show_right_dock = right;
         self.encoder_ws.show_left_panel = left;
     }
 
@@ -274,7 +274,11 @@ impl NleWorkspaceUi {
                 );
             }
             WorkspaceMode::Picture => {
-                self.photo_ws.render(ctx, snap, &self.cmd_tx);
+                let mut p_cmds = Vec::new();
+                self.picture_ws.ui(ctx, snap, &mut p_cmds);
+                for c in p_cmds {
+                    self.emit(c);
+                }
             }
             WorkspaceMode::Encoder => {
                 self.encoder_ws.render(ctx, snap, &self.cmd_tx);
@@ -689,7 +693,7 @@ impl NleWorkspaceUi {
                         ui.menu_button(t(I18nKey::View), |ui| {
                             let left_vis = match self.workspace_mode {
                                 WorkspaceMode::Video => Some(&mut self.show_left_panel),
-                                WorkspaceMode::Picture => Some(&mut self.photo_ws.show_left_panel),
+                                WorkspaceMode::Picture => None,
                                 WorkspaceMode::Encoder => Some(&mut self.encoder_ws.show_left_panel),
                                 WorkspaceMode::Audio => None,
                             };
@@ -699,7 +703,7 @@ impl NleWorkspaceUi {
                             let right_vis = match self.workspace_mode {
                                 WorkspaceMode::Video => Some(&mut self.show_right_panel),
                                 WorkspaceMode::Audio => Some(&mut self.audio_ws.show_right_panel),
-                                WorkspaceMode::Picture => Some(&mut self.photo_ws.show_right_panel),
+                                WorkspaceMode::Picture => Some(&mut self.picture_ws.show_right_dock),
                                 WorkspaceMode::Encoder => None,
                             };
                             if let Some(v) = right_vis {
@@ -790,7 +794,7 @@ impl NleWorkspaceUi {
                         };
                         ui.label(
                             RichText::new(format!(
-                                "C++20 v{maj}.{min}.{pat} · {ff} · VRAM {:.0}/{:.0} MB ({:.0}%)",
+                                "C++20 v{maj}.{min}.{pat} · {ff} · VRAM {:.0}/{:.0} MB (Reuse {:.0}%)",
                                 snap.vram_pool.allocated_mb,
                                 snap.vram_pool.budget_mb,
                                 snap.vram_pool.reuse_pct
@@ -1062,6 +1066,17 @@ impl NleWorkspaceUi {
                         self.emit(UiCommand::EncoderSendTimeline {
                             preset_id: "h264_1080p_hq".to_string(),
                         });
+                    }
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Picture,
+                        t(I18nKey::PsRetouchInPicture),
+                        false,
+                        t(I18nKey::PsRetouchInPicture),
+                    )
+                    .clicked()
+                    {
+                        self.emit(UiCommand::VideoSendFrameToPicture);
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

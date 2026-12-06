@@ -1103,6 +1103,343 @@ extern "C" {
         report_json_buf: *mut c_char,
         report_json_cap: usize,
     ) -> NleStatus;
+
+    /* ==================== S_ps_01 + S_ps_02: Extended Raster & Tools ABI ==================== */
+    pub fn nle_raster_add_layer_ex(
+        handle: *mut NleRasterDocHandle,
+        name_utf8: *const c_char,
+        kind: u32,
+        parent_id: u32,
+        out_layer_index: *mut u32,
+    ) -> NleStatus;
+    pub fn nle_raster_set_layer_ext(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        visible: u32,
+        opacity: f32,
+        fill_opacity: f32,
+        blend_mode: NleRasterBlendMode,
+        clip_to_below: u32,
+        lock_transparent: u32,
+        lock_position: u32,
+        lock_all: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_get_layer_ext_info(
+        handle: *const NleRasterDocHandle,
+        layer_index: u32,
+        out_info: *mut NleRasterLayerExtInfo,
+    ) -> NleStatus;
+    pub fn nle_raster_set_adjustment(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        kind: u32,
+        params: *const NleRasterAdjustmentParams,
+    ) -> NleStatus;
+    pub fn nle_raster_set_solid_fill(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) -> NleStatus;
+    pub fn nle_raster_set_gradient_fill(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        r0: u8,
+        g0: u8,
+        b0: u8,
+        a0: u8,
+        r1: u8,
+        g1: u8,
+        b1: u8,
+        a1: u8,
+        radial: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_set_text_layer(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        text_utf8: *const c_char,
+        font_size_px: f32,
+        pos_x: f32,
+        pos_y: f32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+    ) -> NleStatus;
+    pub fn nle_raster_add_mask(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        default_white: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_remove_mask(handle: *mut NleRasterDocHandle, layer_index: u32) -> NleStatus;
+    pub fn nle_raster_composite_dirty(
+        handle: *mut NleRasterDocHandle,
+        out_composed_rect: *mut NleDirtyRect,
+    ) -> NleStatus;
+    pub fn nle_raster_compute_histogram(
+        handle: *mut NleRasterDocHandle,
+        out_hist: *mut NleRasterHistogram,
+    ) -> NleStatus;
+    pub fn nle_raster_export_image_format(
+        handle: *mut NleRasterDocHandle,
+        output_path_utf8: *const c_char,
+        format: u32,
+        quality_1_to_100: i32,
+    ) -> NleStatus;
+    pub fn nle_raster_history_count(handle: *const NleRasterDocHandle) -> usize;
+    pub fn nle_raster_history_label(
+        handle: *const NleRasterDocHandle,
+        index: usize,
+        out_buf: *mut c_char,
+        buf_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_raster_history_jump(
+        handle: *mut NleRasterDocHandle,
+        target_index: usize,
+    ) -> NleStatus;
+    pub fn nle_raster_stroke_begin(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        x: f32,
+        y: f32,
+        params: *const NleRasterToolParams,
+    ) -> NleStatus;
+    pub fn nle_raster_stroke_move(
+        handle: *mut NleRasterDocHandle,
+        x: f32,
+        y: f32,
+        pressure: f32,
+    ) -> NleStatus;
+    pub fn nle_raster_stroke_end(handle: *mut NleRasterDocHandle) -> NleStatus;
+    pub fn nle_raster_flood_fill(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        x: u32,
+        y: u32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+        tolerance: u8,
+        contiguous: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_apply_gradient(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+        r0: u8,
+        g0: u8,
+        b0: u8,
+        a0: u8,
+        r1: u8,
+        g1: u8,
+        b1: u8,
+        a1: u8,
+        radial: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_sample_color(
+        handle: *const NleRasterDocHandle,
+        x: u32,
+        y: u32,
+        sample_size_1_3_5: u32,
+        out_rgba: *mut u8,
+    ) -> NleStatus;
+    pub fn nle_raster_select_rect(
+        handle: *mut NleRasterDocHandle,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        op: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_select_ellipse(
+        handle: *mut NleRasterDocHandle,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        op: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_select_lasso(
+        handle: *mut NleRasterDocHandle,
+        xy_pts: *const f32,
+        pt_count: usize,
+        op: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_select_magic_wand(
+        handle: *mut NleRasterDocHandle,
+        seed_x: u32,
+        seed_y: u32,
+        tolerance: u8,
+        contiguous: u32,
+        op: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_selection_modify(
+        handle: *mut NleRasterDocHandle,
+        feather_px: f32,
+        expand_delta_px: i32,
+        invert: u32,
+        clear: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_has_selection(handle: *const NleRasterDocHandle) -> u32;
+    pub fn nle_raster_get_selection_contours(
+        handle: *const NleRasterDocHandle,
+        out_x0y0x1y1: *mut f32,
+        max_segments: usize,
+    ) -> usize;
+    pub fn nle_raster_crop(
+        handle: *mut NleRasterDocHandle,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_resize_image(
+        handle: *mut NleRasterDocHandle,
+        new_w: u32,
+        new_h: u32,
+        interp_mode: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_transform_layer(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        dx: f32,
+        dy: f32,
+        scale_x: f32,
+        scale_y: f32,
+        angle_deg: f32,
+        flip_h: u32,
+        flip_v: u32,
+    ) -> NleStatus;
+    pub fn nle_raster_filter_gaussian_blur(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        radius_px: f32,
+    ) -> NleStatus;
+    pub fn nle_raster_filter_motion_blur(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        angle_deg: f32,
+        distance_px: f32,
+    ) -> NleStatus;
+    pub fn nle_raster_filter_usm_sharpen(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        amount: f32,
+        radius_px: f32,
+        threshold: f32,
+    ) -> NleStatus;
+    pub fn nle_raster_filter_high_pass(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        radius_px: f32,
+    ) -> NleStatus;
+    pub fn nle_raster_filter_denoise(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        strength: f32,
+    ) -> NleStatus;
+    pub fn nle_raster_filter_vignette(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        amount: f32,
+        midpoint: f32,
+    ) -> NleStatus;
+    pub fn nle_raster_auto_subject_mask(
+        handle: *mut NleRasterDocHandle,
+        layer_index: u32,
+        tolerance: f32,
+        feather_px: f32,
+    ) -> NleStatus;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleDirtyRect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub valid: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleRasterAdjustmentParams {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub levels_black: f32,
+    pub levels_gamma: f32,
+    pub levels_white: f32,
+    pub hue_shift_deg: f32,
+    pub saturation: f32,
+    pub lightness: f32,
+    pub balance_rgb: [f32; 3],
+    pub curve_midtone: f32,
+    pub lut_intensity: f32,
+    pub lut_cube_path: [c_char; 256],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleRasterLayerExtInfo {
+    pub id: u32,
+    pub parent_id: u32,
+    pub name: [c_char; 128],
+    pub kind: u32,
+    pub visible: u32,
+    pub opacity: f32,
+    pub fill_opacity: f32,
+    pub blend_mode: NleRasterBlendMode,
+    pub has_mask: u32,
+    pub clip_to_below: u32,
+    pub lock_transparent: u32,
+    pub lock_position: u32,
+    pub lock_all: u32,
+    pub allocated_tiles: u32,
+    pub adjustment_kind: u32,
+    pub text_utf8: [c_char; 256],
+    pub font_size_px: f32,
+    pub text_pos_x: f32,
+    pub text_pos_y: f32,
+    pub fill_rgba: [u8; 4],
+    pub grad_rgba2: [u8; 4],
+    pub grad_radial: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleRasterHistogram {
+    pub r: [u32; 256],
+    pub g: [u32; 256],
+    pub b: [u32; 256],
+    pub luma: [u32; 256],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleRasterToolParams {
+    pub tool: u32,
+    pub size_px: f32,
+    pub roundness: f32,
+    pub hardness: f32,
+    pub flow: f32,
+    pub opacity: f32,
+    pub spacing: f32,
+    pub pressure: f32,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+    pub paint_mask: u32,
+    pub clone_src_x: f32,
+    pub clone_src_y: f32,
+    pub clone_aligned: u32,
 }
 
 #[repr(C)]

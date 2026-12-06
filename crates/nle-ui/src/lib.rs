@@ -10,6 +10,7 @@ pub mod home;
 pub mod i18n;
 pub mod icons;
 pub mod piano_roll;
+pub mod picture_workspace;
 pub mod settings_view;
 pub mod studio_views;
 pub mod theme;
@@ -131,24 +132,41 @@ mod tests {
                 RasterLayerView {
                     id: 1,
                     name: "Background".into(),
+                    kind: nle_core::photo::PhotoLayerKind::Raster,
                     visible: true,
                     opacity: 1.0,
+                    fill_opacity: 1.0,
                     blend_mode: 0,
                     has_mask: false,
+                    clip_to_below: false,
+                    lock_transparent: false,
+                    lock_position: false,
+                    lock_all: false,
                     allocated_tiles: 1,
                 },
                 RasterLayerView {
                     id: 2,
                     name: "Paint Layer 1".into(),
+                    kind: nle_core::photo::PhotoLayerKind::Raster,
                     visible: true,
                     opacity: 1.0,
+                    fill_opacity: 1.0,
                     blend_mode: 0,
                     has_mask: false,
+                    clip_to_below: false,
+                    lock_transparent: false,
+                    lock_position: false,
+                    lock_all: false,
                     allocated_tiles: 1,
                 },
             ],
             photo_allocated_tiles: 2,
             photo_overlay_on_video: false,
+            photo_has_selection: false,
+            photo_selection_contours: vec![],
+            photo_histogram: None,
+            photo_history: vec![],
+            photo_sampled_rgba: None,
             encoder_presets: vec![],
             encoder_jobs: vec![],
             encoder_summary: EncoderQueueSummaryView::default(),
@@ -567,14 +585,12 @@ mod tests {
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ApplySpectralDenoise));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ApplyAudioSpectralDenoise { .. })));
 
-        // Switch to Picture workspace and trigger Live Link + Export PSD
+        // Switch to Picture workspace and trigger Link to Video + Export
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
-        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::LiveLink));
-        assert!(matches!(rx.try_recv(), Ok(UiCommand::TogglePhotoOverlayOnVideo)));
-        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ApplyLayerAdjust));
-        assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoAdjustLayerColor { .. })));
-        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ExportPsd));
-        assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoExportPsd)));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::PsAddToVideoTimeline));
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoInsertIntoVideoTimeline)));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Export));
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoExportImage { .. })));
 
         // Verify magnetic timeline snapping math (leading & trailing edge snap within 10px)
         let targets = [0, 3 * TICKS_PER_SECOND, 8 * TICKS_PER_SECOND];
@@ -1096,6 +1112,37 @@ mod tests {
         assert!(matches!(
             rx.try_recv().expect("expected DismissInteropReport"),
             UiCommand::DismissInteropReport
+        ));
+    }
+
+    #[test]
+    fn s_ps_03_picture_workspace_tools_dock_and_shortcuts() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let project = Project::new("PS Workspace Test");
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
+
+        let ctx = egui::Context::default();
+        let make_in = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(make_in(), |ctx| ui_state.render(ctx, &snap));
+        let out = ctx.run(make_in(), |ctx| ui_state.render(ctx, &snap));
+        assert!(
+            find_text_center(&out.shapes, "Background").is_some(),
+            "Picture workspace right dock should show Layers by default"
+        );
+        // Click "Link to Video" in the context bar
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::PsAddToVideoTimeline));
+        assert!(matches!(
+            rx.try_recv().expect("expected PhotoInsertIntoVideoTimeline"),
+            UiCommand::PhotoInsertIntoVideoTimeline
         ));
     }
 }

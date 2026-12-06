@@ -53,6 +53,25 @@ pub enum Icon {
     PianoRoll,
     Sliders,
     Proxy,
+    // Picture Workspace Tools
+    Move,
+    Marquee,
+    Lasso,
+    MagicWand,
+    Crop,
+    Eyedropper,
+    Healing,
+    CloneStamp,
+    FillBucket,
+    Gradient,
+    TextTool,
+    Hand,
+    Zoom,
+    LayerGroup,
+    AdjustLayer,
+    LayerMask,
+    Duplicate,
+    WandCutout,
     Sparkles,
     Brush,
     Eraser,
@@ -375,6 +394,131 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 let b = Pos2::new(center.x + cos_a * 6.4 * s, center.y + sin_a * 6.4 * s);
                 painter.line_segment([a, b], stroke);
             }
+        }
+        Icon::Move => {
+            painter.line_segment([p(8.0, 2.0), p(8.0, 14.0)], stroke);
+            painter.line_segment([p(2.0, 8.0), p(14.0, 8.0)], stroke);
+            poly(&[p(8.0, 2.0), p(6.0, 4.2), p(10.0, 4.2)], true);
+            poly(&[p(8.0, 14.0), p(6.0, 11.8), p(10.0, 11.8)], true);
+            poly(&[p(2.0, 8.0), p(4.2, 6.0), p(4.2, 10.0)], true);
+            poly(&[p(14.0, 8.0), p(11.8, 6.0), p(11.8, 10.0)], true);
+        }
+        Icon::Marquee => {
+            for i in 0..3 {
+                let x = 2.5 + (i as f32) * 4.2;
+                painter.line_segment([p(x, 2.5), p(x + 2.4, 2.5)], stroke);
+                painter.line_segment([p(x, 13.5), p(x + 2.4, 13.5)], stroke);
+                painter.line_segment([p(2.5, x), p(2.5, x + 2.4)], stroke);
+                painter.line_segment([p(13.5, x), p(13.5, x + 2.4)], stroke);
+            }
+        }
+        Icon::Lasso => {
+            painter.circle_stroke(p(8.0, 6.5), 4.2 * s, stroke);
+            painter.line_segment([p(8.0, 10.7), p(6.5, 13.8)], stroke);
+            painter.line_segment([p(6.5, 13.8), p(9.8, 14.2)], thin);
+        }
+        Icon::MagicWand => {
+            painter.line_segment([p(3.0, 13.0), p(10.5, 5.5)], stroke);
+            painter.line_segment([p(11.5, 2.0), p(11.5, 4.5)], thin);
+            painter.line_segment([p(10.2, 3.2), p(12.8, 3.2)], thin);
+            painter.line_segment([p(13.5, 5.5), p(13.5, 7.5)], thin);
+            painter.line_segment([p(12.5, 6.5), p(14.5, 6.5)], thin);
+        }
+        Icon::Crop => {
+            poly(&[p(4.5, 2.0), p(4.5, 11.5), p(14.0, 11.5)], false);
+            poly(&[p(2.0, 4.5), p(11.5, 4.5), p(11.5, 14.0)], false);
+        }
+        Icon::Eyedropper => {
+            painter.line_segment([p(3.0, 13.0), p(9.5, 6.5)], stroke);
+            painter.line_segment([p(8.5, 4.5), p(11.5, 7.5)], stroke);
+            painter.circle_stroke(p(12.0, 4.0), 1.8 * s, stroke);
+        }
+        Icon::Healing => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(3.5, 5.0), p(12.5, 11.0)),
+                CornerRadius::same(2),
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.circle_filled(p(6.5, 8.0), 0.7 * s, color);
+            painter.circle_filled(p(9.5, 8.0), 0.7 * s, color);
+        }
+        Icon::CloneStamp => {
+            painter.circle_stroke(p(8.0, 4.5), 2.3 * s, stroke);
+            painter.line_segment([p(8.0, 6.8), p(8.0, 10.5)], stroke);
+            painter.rect_stroke(
+                Rect::from_min_max(p(3.0, 10.5), p(13.0, 13.5)),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Inside,
+            );
+        }
+        Icon::FillBucket => {
+            poly(&[p(3.5, 7.5), p(8.0, 3.0), p(12.0, 7.0), p(7.5, 11.5)], true);
+            painter.line_segment([p(12.2, 8.5), p(13.2, 12.5)], stroke);
+        }
+        Icon::Gradient => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(2.5, 3.0), p(13.5, 13.0)),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(3.0, 3.5), p(7.5, 12.5)),
+                CornerRadius::ZERO,
+                color.gamma_multiply(0.55),
+            );
+        }
+        Icon::TextTool => {
+            painter.line_segment([p(3.5, 3.0), p(12.5, 3.0)], stroke);
+            painter.line_segment([p(8.0, 3.0), p(8.0, 13.5)], stroke);
+            painter.line_segment([p(5.8, 13.5), p(10.2, 13.5)], thin);
+        }
+        Icon::Hand => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(4.5, 6.5), p(11.5, 13.5)),
+                CornerRadius::same(2),
+                stroke,
+                StrokeKind::Inside,
+            );
+            for x in [5.5, 7.2, 8.9, 10.6] {
+                painter.line_segment([p(x, 3.0), p(x, 6.5)], thin);
+            }
+        }
+        Icon::Zoom => {
+            painter.circle_stroke(p(7.0, 7.0), 4.0 * s, stroke);
+            painter.line_segment([p(10.0, 10.0), p(13.5, 13.5)], stroke);
+        }
+        Icon::LayerGroup => {
+            poly(&[p(2.5, 4.0), p(6.5, 4.0), p(8.0, 5.5), p(13.5, 5.5), p(13.5, 12.5), p(2.5, 12.5)], true);
+        }
+        Icon::AdjustLayer => {
+            painter.circle_stroke(p(8.0, 8.0), 5.0 * s, stroke);
+            painter.line_segment([p(8.0, 3.0), p(8.0, 13.0)], thin);
+        }
+        Icon::LayerMask => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(2.5, 3.0), p(13.5, 13.0)),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Inside,
+            );
+            painter.circle_stroke(p(8.0, 8.0), 2.5 * s, stroke);
+        }
+        Icon::Duplicate => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(2.5, 5.0), p(10.5, 13.0)),
+                CornerRadius::same(1),
+                stroke,
+                StrokeKind::Inside,
+            );
+            poly(&[p(5.5, 5.0), p(5.5, 2.5), p(13.5, 2.5), p(13.5, 10.5), p(10.5, 10.5)], false);
+        }
+        Icon::WandCutout => {
+            painter.circle_stroke(p(7.0, 7.0), 3.6 * s, stroke);
+            painter.line_segment([p(10.0, 10.0), p(13.5, 13.5)], stroke);
+            painter.circle_filled(p(7.0, 7.0), 1.3 * s, color);
         }
     }
 }

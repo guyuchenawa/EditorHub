@@ -8,6 +8,7 @@ pub mod encoder;
 pub mod interop;
 pub mod midi;
 pub mod model;
+pub mod photo;
 pub mod settings;
 pub mod subtitles;
 pub mod time;
@@ -32,6 +33,10 @@ pub use midi::{
     ImportMidiFileCommand, MidiCcEvent, MidiClipData, MidiInstrumentSource, MidiNote, MidiNoteId,
     MidiPitchBendEvent, MidiQuantizeGrid, MoveResizeMidiNoteCommand, QuantizeMidiClipCommand,
     TempoChange, TempoMap, UpsertMidiCcEventCommand, MIDI_PPQ,
+};
+pub use photo::{
+    PhotoAdjustmentKind, PhotoAdjustmentParams, PhotoAiEditMode, PhotoBlendMode, PhotoFilterKind,
+    PhotoHistoryEntry, PhotoLayerKind, PhotoSelectionOp, PhotoToolKind, PHOTO_LIVE_ASSET_URI,
 };
 pub use model::{
     route_file_extension, AdjustmentClipData, AiGenerationMetadata, AiGenerationMode,

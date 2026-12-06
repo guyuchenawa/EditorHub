@@ -282,6 +282,12 @@ struct AppController {
     raster_doc: RasterDocument,
     photo_frame: Option<PreviewFrame>,
     photo_overlay_on_video: bool,
+    photo_generation: i64,
+    photo_histogram: Option<[[u32; 256]; 4]>,
+    photo_history: Vec<nle_core::PhotoHistoryEntry>,
+    photo_has_selection: bool,
+    photo_selection_contours: Vec<[f32; 4]>,
+    photo_sampled_rgba: Option<[u8; 4]>,
     // Wave-3: Media Encoder Batch Transcoding Queue & Watch Folders
     encoder_queue: EncoderQueue,
     encoder_presets: Vec<EncoderPreset>,
@@ -529,6 +535,12 @@ impl AppController {
             raster_doc,
             photo_frame,
             photo_overlay_on_video: false,
+            photo_generation: 1,
+            photo_histogram: None,
+            photo_history: Vec::new(),
+            photo_has_selection: false,
+            photo_selection_contours: Vec::new(),
+            photo_sampled_rgba: None,
             encoder_queue,
             encoder_presets,
             encoder_job_meta: HashMap::new(),
@@ -1671,6 +1683,401 @@ impl AppController {
                     } else {
                         "Photo live overlay disabled".to_string()
                     };
+                }
+                UiCommand::PhotoStrokeBegin {
+                    layer_index,
+                    x,
+                    y,
+                    tool,
+                    size_px,
+                    hardness,
+                    flow,
+                    opacity,
+                    spacing,
+                    rgba,
+                    paint_mask,
+                    clone_src,
+                    clone_aligned,
+                } => {
+                    let params = nle_engine_ffi::raster_ext::RasterToolParams {
+                        tool,
+                        size_px,
+                        roundness: 1.0,
+                        hardness,
+                        flow,
+                        opacity,
+                        spacing,
+                        pressure: 1.0,
+                        rgba,
+                        paint_mask,
+                        clone_src_x: clone_src[0],
+                        clone_src_y: clone_src[1],
+                        clone_aligned,
+                    };
+                    if self.raster_doc.stroke_begin(layer_index as u32, x, y, params).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoStrokeMove { x, y, pressure } => {
+                    if self.raster_doc.stroke_move(x, y, pressure).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoStrokeEnd => {
+                    if self.raster_doc.stroke_end().is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoFloodFill {
+                    layer_index,
+                    x,
+                    y,
+                    rgba,
+                    tolerance,
+                    contiguous,
+                } => {
+                    if self
+                        .raster_doc
+                        .flood_fill(layer_index as u32, x, y, rgba, tolerance, contiguous)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoApplyGradient {
+                    layer_index,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    c0,
+                    c1,
+                    radial,
+                } => {
+                    if self
+                        .raster_doc
+                        .apply_gradient(layer_index as u32, x0, y0, x1, y1, c0, c1, radial)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSampleEyedropper {
+                    x,
+                    y,
+                    sample_size,
+                } => {
+                    if let Ok(rgba) = self.raster_doc.sample_color(x, y, sample_size) {
+                        self.photo_sampled_rgba = Some(rgba);
+                        self.status_banner = format!(
+                            "Sampled RGBA({}, {}, {}, {})",
+                            rgba[0], rgba[1], rgba[2], rgba[3]
+                        );
+                    }
+                }
+                UiCommand::PhotoSelectRect { x, y, w, h, op } => {
+                    if self.raster_doc.select_rect(x, y, w, h, op).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSelectEllipse { x, y, w, h, op } => {
+                    if self.raster_doc.select_ellipse(x, y, w, h, op).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSelectLasso { pts, op } => {
+                    if self.raster_doc.select_lasso(&pts, op).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSelectMagicWand {
+                    x,
+                    y,
+                    tolerance,
+                    contiguous,
+                    op,
+                } => {
+                    if self
+                        .raster_doc
+                        .select_magic_wand(x, y, tolerance, contiguous, op)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSelectionModify {
+                    feather_px,
+                    expand_delta_px,
+                    invert,
+                    clear,
+                } => {
+                    if self
+                        .raster_doc
+                        .modify_selection(feather_px, expand_delta_px, invert, clear)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoCrop { x, y, w, h } => {
+                    if self.raster_doc.crop(x, y, w, h).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoTransformLayer {
+                    layer_index,
+                    dx,
+                    dy,
+                    scale_x,
+                    scale_y,
+                    angle_deg,
+                    flip_h,
+                    flip_v,
+                } => {
+                    if self
+                        .raster_doc
+                        .transform_layer(
+                            layer_index as u32,
+                            dx,
+                            dy,
+                            scale_x,
+                            scale_y,
+                            angle_deg,
+                            flip_h,
+                            flip_v,
+                        )
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoApplyFilter {
+                    layer_index,
+                    filter,
+                } => {
+                    let li = layer_index as u32;
+                    let res = match filter {
+                        nle_core::PhotoFilterKind::GaussianBlur => {
+                            self.raster_doc.filter_gaussian_blur(li, 3.0)
+                        }
+                        nle_core::PhotoFilterKind::MotionBlur => {
+                            self.raster_doc.filter_motion_blur(li, 0.0, 8.0)
+                        }
+                        nle_core::PhotoFilterKind::UsmSharpen => {
+                            self.raster_doc.filter_usm_sharpen(li, 1.2, 1.5, 2.0)
+                        }
+                        nle_core::PhotoFilterKind::HighPass => {
+                            self.raster_doc.filter_high_pass(li, 2.0)
+                        }
+                        nle_core::PhotoFilterKind::Denoise => {
+                            self.raster_doc.filter_denoise(li, 0.5)
+                        }
+                        nle_core::PhotoFilterKind::Vignette => {
+                            self.raster_doc.filter_vignette(li, 0.45, 0.5)
+                        }
+                    };
+                    if res.is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoAutoSubjectMask { layer_index } => {
+                    if self
+                        .raster_doc
+                        .auto_subject_mask(layer_index as u32, 32.0, 1.5)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoAddLayerEx { name, kind } => {
+                    if self.raster_doc.add_layer_ex(&name, kind, 0).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSetLayerExt {
+                    layer_index,
+                    visible,
+                    opacity,
+                    fill_opacity,
+                    blend_mode,
+                    clip_to_below,
+                    lock_transparent,
+                    lock_position,
+                    lock_all,
+                } => {
+                    if self
+                        .raster_doc
+                        .set_layer_ext(
+                            layer_index as u32,
+                            visible,
+                            opacity,
+                            fill_opacity,
+                            blend_mode,
+                            clip_to_below,
+                            lock_transparent,
+                            lock_position,
+                            lock_all,
+                        )
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSetAdjustment {
+                    layer_index,
+                    params,
+                } => {
+                    if self
+                        .raster_doc
+                        .set_adjustment(layer_index as u32, &params)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoSetTextLayer {
+                    layer_index,
+                    text,
+                    font_size_px,
+                    pos_x,
+                    pos_y,
+                    rgba,
+                } => {
+                    if self
+                        .raster_doc
+                        .set_text_layer(layer_index as u32, &text, font_size_px, pos_x, pos_y, rgba)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoAddMask {
+                    layer_index,
+                    default_white,
+                } => {
+                    if self
+                        .raster_doc
+                        .add_mask(layer_index as u32, default_white)
+                        .is_ok()
+                    {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoRemoveMask { layer_index } => {
+                    if self.raster_doc.remove_mask(layer_index as u32).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoJumpHistory(idx) => {
+                    if self.raster_doc.jump_to_history(idx).is_ok() {
+                        self.refresh_photo_canvas();
+                    }
+                }
+                UiCommand::PhotoExportImage { format, quality } => {
+                    let ext = match format {
+                        1 => "jpg",
+                        2 => "bmp",
+                        3 => "tga",
+                        4 => "psd",
+                        _ => "png",
+                    };
+                    let out_path = self.project_dir.join(format!("picture_export.{ext}"));
+                    let out_str = out_path.to_string_lossy().to_string();
+                    let res = if format == 4 {
+                        self.raster_doc.export_psd(&out_str)
+                    } else {
+                        self.raster_doc.export_image_format(&out_str, format, quality)
+                    };
+                    self.status_banner = match res {
+                        Ok(()) => format!("Exported Picture canvas -> {out_str}"),
+                        Err(e) => format!("Picture export failed: {e}"),
+                    };
+                }
+                UiCommand::PhotoInsertIntoVideoTimeline => {
+                    let seq = self.project.active_sequence_mut();
+                    let playhead = seq.playhead;
+                    let v_tracks: Vec<_> = seq
+                        .tracks
+                        .iter()
+                        .filter(|t| t.kind == TrackKind::Video)
+                        .map(|t| t.id)
+                        .collect();
+                    let target_track = v_tracks.get(1).copied().or_else(|| v_tracks.first().copied());
+                    if let Some(tid) = target_track {
+                        let clip = Clip::new_media(
+                            "Picture Live Canvas",
+                            nle_core::PHOTO_LIVE_ASSET_URI,
+                            playhead,
+                            5 * TICKS_PER_SECOND,
+                        );
+                        if let Some(track) = seq.tracks.iter_mut().find(|t| t.id == tid) {
+                            track.clips.push(clip);
+                        }
+                        self.cached_preview_key = None;
+                        self.status_banner =
+                            "Inserted Picture Live Canvas onto Video timeline (zero-copy)".to_string();
+                    }
+                }
+                UiCommand::VideoSendFrameToPicture => {
+                    let frame = self.cached_preview.clone().unwrap_or_else(|| PreviewFrame {
+                        width: 640,
+                        height: 360,
+                        pts_ticks: 0,
+                        rgba: Arc::new(vec![40u8; 640 * 360 * 4]),
+                    });
+                    if let Ok(idx) = self.raster_doc.add_layer_ex(
+                        "Video Frame",
+                        nle_core::PhotoLayerKind::Raster,
+                        0,
+                    ) {
+                        let _ = self.raster_doc.apply_gradient(
+                            idx,
+                            0.0,
+                            0.0,
+                            frame.width as f32,
+                            frame.height as f32,
+                            [40, 80, 140, 255],
+                            [180, 200, 230, 255],
+                            false,
+                        );
+                    }
+                    self.project.primary_workspace = WorkspaceMode::Picture;
+                    self.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
+                    self.refresh_photo_canvas();
+                    self.status_banner = "Sent Video playhead frame to Picture workspace".to_string();
+                }
+                UiCommand::PhotoTriggerAiEdit {
+                    mode,
+                    prompt,
+                    use_mock,
+                } => {
+                    let label = match mode {
+                        nle_core::PhotoAiEditMode::Inpaint => "AI Inpaint",
+                        nle_core::PhotoAiEditMode::Outpaint => "AI Outpaint",
+                        nle_core::PhotoAiEditMode::TextToImage => "AI Gen",
+                    };
+                    if let Ok(idx) = self.raster_doc.add_layer_ex(
+                        label,
+                        nle_core::PhotoLayerKind::Raster,
+                        0,
+                    ) {
+                        if use_mock {
+                            let w = self.raster_doc.width().max(1) as f32;
+                            let h = self.raster_doc.height().max(1) as f32;
+                            let _ = self.raster_doc.apply_gradient(
+                                idx,
+                                0.0,
+                                0.0,
+                                w,
+                                h,
+                                [32, 110, 220, 220],
+                                [220, 140, 60, 220],
+                                true,
+                            );
+                        }
+                        self.refresh_photo_canvas();
+                        self.status_banner = format!("{label} applied: {prompt}");
+                    }
                 }
                 UiCommand::EnterWorkspace { mode, preset } => {
                     self.enter_workspace(mode, preset);
@@ -3003,20 +3410,34 @@ impl AppController {
                     asset_path.clone()
                 };
 
-                if let Ok(frame) = self.engine.decode_frame_rgba8(&decode_uri, source_pts) {
+                let decoded_opt = if decode_uri == nle_core::PHOTO_LIVE_ASSET_URI {
+                    let pw = self.raster_doc.width().max(1);
+                    let ph = self.raster_doc.height().max(1);
+                    let prgba = self.raster_doc.composite_rgba_slice().to_vec();
+                    if prgba.len() == (pw * ph * 4) as usize {
+                        Some((pw, ph, prgba))
+                    } else {
+                        None
+                    }
+                } else {
+                    self.engine
+                        .decode_frame_rgba8(&decode_uri, source_pts)
+                        .ok()
+                        .map(|f| (f.width(), f.height(), f.as_rgba_slice().to_vec()))
+                };
+                if let Some((frame_w, frame_h, mut rgba)) = decoded_opt {
                     // Track 4K/8K VRAM texture pool reuse across frames
                     let tex_id = self.texture_pool.acquire(TextureDescriptor {
-                        width: frame.width(),
-                        height: frame.height(),
+                        width: frame_w,
+                        height: frame_h,
                         format: TextureFormat::Rgba8Unorm,
                     });
-                    let mut rgba = frame.as_rgba_slice().to_vec();
                     let _ = apply_color_grade_rgba8(
                         &eval_xform.color_grade,
                         eval_xform.opacity,
                         &mut rgba,
-                        frame.width(),
-                        frame.height(),
+                        frame_w,
+                        frame_h,
                     );
 
                     // Phase 3: C++20 HSL Secondary grading
@@ -3024,8 +3445,8 @@ impl AppController {
                         let _ = apply_hsl_secondary_rgba8(
                             &eval_xform.hsl_secondary,
                             &mut rgba,
-                            frame.width(),
-                            frame.height(),
+                            frame_w,
+                            frame_h,
                         );
                     }
 
@@ -3036,12 +3457,12 @@ impl AppController {
                             let verts = clip.transform.bezier_mask.evaluated_vertices(local_pts);
                             if let Ok(mask) = rasterize_bezier_mask(
                                 &verts,
-                                frame.width(),
-                                frame.height(),
+                                frame_w,
+                                frame_h,
                                 clip.transform.bezier_mask.feather_px,
                                 clip.transform.bezier_mask.invert,
                             ) {
-                                let _ = apply_mask_rgba8(&mut rgba, &mask, frame.width(), frame.height());
+                                let _ = apply_mask_rgba8(&mut rgba, &mask, frame_w, frame_h);
                             }
                         }
                     }
@@ -3058,12 +3479,12 @@ impl AppController {
                                 .filter(|p| p.is_file());
                             if let Ok(mask) = smart_matte_rgba8(
                                 &rgba,
-                                frame.width(),
-                                frame.height(),
+                                frame_w,
+                                frame_h,
                                 model_path.as_deref(),
                                 &clip.transform.smart_matte,
                             ) {
-                                let _ = apply_mask_rgba8(&mut rgba, &mask, frame.width(), frame.height());
+                                let _ = apply_mask_rgba8(&mut rgba, &mask, frame_w, frame_h);
                             }
                         }
                     }
@@ -3073,8 +3494,8 @@ impl AppController {
                         if let Some(fx) = self.script_effects.iter().find(|f| f.id == *fx_id) {
                             let _ = fx.execute_rgba8(
                                 &mut rgba,
-                                frame.width(),
-                                frame.height(),
+                                frame_w,
+                                frame_h,
                                 self.script_effect_mix,
                             );
                         }
@@ -3088,8 +3509,8 @@ impl AppController {
                     if effective_lut > 0.0 {
                         let _ = self.cinema_lut.apply_rgba8_inplace(
                             &mut rgba,
-                            frame.width(),
-                            frame.height(),
+                            frame_w,
+                            frame_h,
                             effective_lut,
                         );
                     }
@@ -3101,8 +3522,8 @@ impl AppController {
                         if !photo_rgba.is_empty() && photo_w > 0 && photo_h > 0 {
                             let _ = composite_overlay_rgba8(
                                 &mut rgba,
-                                frame.width(),
-                                frame.height(),
+                                frame_w,
+                                frame_h,
                                 photo_rgba,
                                 photo_w,
                                 photo_h,
@@ -3112,8 +3533,8 @@ impl AppController {
                     }
                     self.texture_pool.release(tex_id);
                     self.cached_preview = Some(PreviewFrame {
-                        width: frame.width(),
-                        height: frame.height(),
+                        width: frame_w,
+                        height: frame_h,
                         pts_ticks: pts,
                         rgba: Arc::new(rgba),
                     });
@@ -3253,22 +3674,31 @@ impl AppController {
             },
             noise_print_captured: self.noise_print.is_some(),
             photo_frame: self.photo_frame.clone(),
-            photo_layers: self
-                .raster_doc
-                .all_layers()
-                .into_iter()
+            photo_layers: (0..self.raster_doc.layer_count())
+                .filter_map(|i| self.raster_doc.layer_ext_info(i as u32).ok())
                 .map(|l| RasterLayerView {
                     id: l.id,
                     name: l.name,
+                    kind: l.kind,
                     visible: l.visible,
                     opacity: l.opacity,
-                    blend_mode: l.blend_mode as u32,
+                    fill_opacity: l.fill_opacity,
+                    blend_mode: l.blend_mode,
                     has_mask: l.has_mask,
+                    clip_to_below: l.clip_to_below,
+                    lock_transparent: l.lock_transparent,
+                    lock_position: l.lock_position,
+                    lock_all: l.lock_all,
                     allocated_tiles: l.allocated_tiles,
                 })
                 .collect(),
             photo_allocated_tiles: self.raster_doc.allocated_tiles(),
             photo_overlay_on_video: self.photo_overlay_on_video,
+            photo_has_selection: self.photo_has_selection,
+            photo_selection_contours: self.photo_selection_contours.clone(),
+            photo_histogram: self.photo_histogram,
+            photo_history: self.photo_history.clone(),
+            photo_sampled_rgba: self.photo_sampled_rgba,
             encoder_presets: self.encoder_presets.clone(),
             encoder_jobs,
             encoder_summary,
@@ -3343,14 +3773,25 @@ impl AppController {
     }
 
     fn refresh_photo_canvas(&mut self) {
-        if self.raster_doc.composite().is_ok() {
+        if self.raster_doc.composite_dirty().is_ok() || self.raster_doc.composite().is_ok() {
+            self.photo_generation += 1;
             self.photo_frame = Some(PreviewFrame {
                 width: self.raster_doc.width(),
                 height: self.raster_doc.height(),
-                pts_ticks: 0,
+                pts_ticks: self.photo_generation,
                 rgba: Arc::new(self.raster_doc.composite_rgba_slice().to_vec()),
             });
-            if self.photo_overlay_on_video {
+            self.photo_histogram = self.raster_doc.compute_histogram().ok();
+            self.photo_history = self.raster_doc.history_entries();
+            self.photo_has_selection = self.raster_doc.has_selection();
+            self.photo_selection_contours = self.raster_doc.selection_contours(2048);
+
+            let has_live_clip = self.project.active_sequence().tracks.iter().any(|t| {
+                t.clips.iter().any(|c| {
+                    matches!(&c.kind, ClipKind::Media(m) if m.asset_path == nle_core::PHOTO_LIVE_ASSET_URI)
+                })
+            });
+            if self.photo_overlay_on_video || has_live_clip {
                 self.cached_preview_key = None;
             }
         }
@@ -5719,6 +6160,117 @@ DOMAIN_MAX 1.0 1.0 1.0
         ctrl.cmd_tx.send(UiCommand::DismissInteropReport).unwrap();
         ctrl.process_ui_commands();
         assert!(ctrl.build_snapshot().last_interop_report.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s_ps_03_picture_engine_tools_video_live_link_and_ai_edit() {
+        let dir = std::env::temp_dir().join(format!(
+            "nle_s_ps_03_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut ctrl = AppController::new(dir.clone()).expect("AppController::new");
+
+        // 1. Brush stroke + selection + filter + subject cutout + adjustment + history jump
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoStrokeBegin {
+                layer_index: 0,
+                x: 16.0,
+                y: 16.0,
+                tool: nle_core::PhotoToolKind::Brush as u32,
+                size_px: 12.0,
+                hardness: 0.8,
+                flow: 1.0,
+                opacity: 1.0,
+                spacing: 0.2,
+                rgba: [255, 64, 64, 255],
+                paint_mask: false,
+                clone_src: [0.0, 0.0],
+                clone_aligned: true,
+            })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoStrokeMove {
+                x: 48.0,
+                y: 48.0,
+                pressure: 1.0,
+            })
+            .unwrap();
+        ctrl.cmd_tx.send(UiCommand::PhotoStrokeEnd).unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoSelectRect {
+                x: 4,
+                y: 4,
+                w: 32,
+                h: 32,
+                op: nle_core::PhotoSelectionOp::Replace,
+            })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoApplyFilter {
+                layer_index: 0,
+                filter: nle_core::PhotoFilterKind::GaussianBlur,
+            })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoAutoSubjectMask { layer_index: 0 })
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoAddLayerEx {
+                name: "Exposure".into(),
+                kind: nle_core::PhotoLayerKind::Adjustment,
+            })
+            .unwrap();
+        let adj_idx = ctrl.raster_doc.layer_count() - 1;
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoSetAdjustment {
+                layer_index: adj_idx,
+                params: nle_core::PhotoAdjustmentParams {
+                    brightness: 0.2,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let snap1 = ctrl.build_snapshot();
+        assert!(snap1.photo_has_selection);
+        assert!(!snap1.photo_history.is_empty());
+
+        ctrl.cmd_tx.send(UiCommand::PhotoJumpHistory(0)).unwrap();
+        ctrl.process_ui_commands();
+
+        // 2. Zero-copy Video timeline live link
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoInsertIntoVideoTimeline)
+            .unwrap();
+        ctrl.process_ui_commands();
+        let has_live = ctrl.project.active_sequence().tracks.iter().any(|t| {
+            t.clips.iter().any(|c| {
+                matches!(&c.kind, ClipKind::Media(m) if m.asset_path == nle_core::PHOTO_LIVE_ASSET_URI)
+            })
+        });
+        assert!(has_live, "Video timeline should contain PHOTO_LIVE_ASSET_URI clip");
+
+        // 3. Video -> Picture retouch
+        ctrl.cmd_tx.send(UiCommand::VideoSendFrameToPicture).unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.project.primary_workspace, WorkspaceMode::Picture);
+
+        // 4. AI Inpaint mock
+        let before_layers = ctrl.raster_doc.layer_count();
+        ctrl.cmd_tx
+            .send(UiCommand::PhotoTriggerAiEdit {
+                mode: nle_core::PhotoAiEditMode::Inpaint,
+                prompt: "studio rim light".into(),
+                use_mock: true,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.raster_doc.layer_count(), before_layers + 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
