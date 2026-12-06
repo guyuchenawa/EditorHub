@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "COMPLETED",
-    "current_spec":  "Wave-4 CURSOR_01..04 + CURSOR-I18N-ZH + Frameless UI Polish",
-    "current_step":  "Merged feat/cursor-collab (3/3 CTest, 95/95 Rust tests) and rebuilding dist/v1.0.1",
+    "current_spec":  "S15: Global Settings System",
+    "current_step":  "Verified 102/102 Rust tests, 0 warnings, headless smoke PASS",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "ed847d5796ac93148106909029d7c525fa4885bc",
-    "last_heartbeat_utc":  "2026-12-06T04:41:53Z",
+    "last_checkpoint_commit":  "22db0663aa392906a265426f62ce1577da9d2c07",
+    "last_heartbeat_utc":  "2026-12-06T05:32:53Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Await user review of updated frameless zh-CN EditorHub.exe"
+    "next_exact_action":  "Rebuild v1.0.1 Windows portable \u0026 Setup packages"
 }
