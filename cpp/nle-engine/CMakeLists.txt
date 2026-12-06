@@ -96,6 +96,7 @@ add_library(nle_engine STATIC
     src/encoder/encoder_job.cpp
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
+    src/audio/loudness_meter.cpp
     src/audio/spectral_engine.cpp
     src/audio/vst3_host.cpp
     src/midi/midi_engine.cpp

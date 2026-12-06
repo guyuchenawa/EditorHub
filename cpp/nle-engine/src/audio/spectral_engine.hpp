@@ -77,16 +77,4 @@ NleStatus spectral_attenuate_region(
     const NleSpectralRegion& region
 );
 
-/**
- * Measures EBU R128 / ITU-R BS.1770-4 K-weighted Loudness (Momentary, Short-Term, Integrated LUFS)
- * and 4x oversampled True Peak (dBTP).
- */
-NleStatus measure_ebu_r128_loudness(
-    const float* interleaved_pcm,
-    size_t frame_count,
-    uint32_t sample_rate,
-    uint32_t channels,
-    NleLoudnessMetrics& out_metrics
-) noexcept;
-
 } // namespace nle::audio

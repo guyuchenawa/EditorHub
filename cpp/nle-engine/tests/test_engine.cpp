@@ -799,11 +799,12 @@ void test_phase6_spectral_lufs_and_sparse_raster() {
     }
     NLE_EXPECT(rep_e < orig_e * 0.05);
 
-    // EBU R128 LUFS & True Peak check
+    // EBU R128 LUFS & True Peak sanity (calibrated targets covered in test_loudness_meter_ebu_r128)
     NleLoudnessMetrics lufs{};
     NLE_EXPECT(nle_audio_measure_loudness(signal_plus_hum.data(), n, sr, 2, &lufs) == NLE_OK);
     NLE_EXPECT(lufs.integrated_lufs > -30.0f && lufs.integrated_lufs < 0.0f);
     NLE_EXPECT(lufs.true_peak_dbtp > -12.0f && lufs.true_peak_dbtp < 0.5f);
+    NLE_EXPECT(lufs.momentary_lufs > -40.0f && lufs.short_term_lufs > -40.0f);
 
     // 2. PS 256x256 CoW Sparse Tile Document: Brush, Mask, CoW Undo/Redo, PNG & PSD Round-Trip
     NleRasterDocHandle* doc = nullptr;
@@ -1066,7 +1067,64 @@ void test_encoder_synthetic_av_encode_and_cancel() {
     nle_encoder_destroy(enc);
     nle_encoder_destroy(nullptr);
     nle_engine_destroy(engine);
+
+/**
+ * Calibrated EBU R128 / BS.1770-4 loudness_meter check.
+ * Stereo 997 Hz sine: at 48 kHz K-weighting |H|≈+0.691 dB cancels the −0.691 offset,
+ * so integrated LUFS ≈ peak dBFS. Targets −23 / −14 LUFS must land within 0.5 LU.
+ */
+void test_loudness_meter_ebu_r128() {
+    const uint32_t sr = 48000;
+    const uint32_t channels = 2;
+    const double freq_hz = 997.0;
+    const size_t frames = static_cast<size_t>(sr) * 5; // 5 s ≥ Short-Term window + gating blocks
+    const double two_pi_f_over_sr = 2.0 * 3.14159265358979323846 * freq_hz / static_cast<double>(sr);
+    const float tol_lu = 0.5f;
+
+    auto fill_stereo_sine = [&](std::vector<float>& pcm, double amplitude) {
+        pcm.assign(frames * channels, 0.0f);
+        for (size_t i = 0; i < frames; ++i) {
+            const float s = static_cast<float>(amplitude * std::sin(two_pi_f_over_sr * static_cast<double>(i)));
+            pcm[i * channels + 0] = s;
+            pcm[i * channels + 1] = s;
+        }
+    };
+
+    auto expect_near = [&](float got, float target, const char* label) {
+        const float err = std::fabs(got - target);
+        if (err >= tol_lu) {
+            std::cerr << "[FAIL] loudness_meter " << label << " got " << got
+                      << " target " << target << " err " << err << " LU (tol " << tol_lu << ")\n";
+            ++g_failures;
+        }
+    };
+
+    // Null / invalid guards
+    NleLoudnessMetrics scratch{};
+    const float dummy = 0.0f;
+    NLE_EXPECT(nle_audio_measure_loudness(nullptr, frames, sr, channels, &scratch) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_audio_measure_loudness(&dummy, 0, sr, channels, &scratch) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_audio_measure_loudness(&dummy, frames, sr, channels, nullptr) == NLE_ERR_INVALID_ARG);
+
+    std::vector<float> pcm;
+    const float targets[] = {-23.0f, -14.0f};
+    for (float target_lufs : targets) {
+        const double amplitude = std::pow(10.0, static_cast<double>(target_lufs) / 20.0);
+        fill_stereo_sine(pcm, amplitude);
+
+        NleLoudnessMetrics m{};
+        NLE_EXPECT(nle_audio_measure_loudness(pcm.data(), frames, sr, channels, &m) == NLE_OK);
+        expect_near(m.integrated_lufs, target_lufs, "integrated");
+        expect_near(m.momentary_lufs, target_lufs, "momentary");
+        expect_near(m.short_term_lufs, target_lufs, "short_term");
+
+        // True Peak should track sample peak for a clean mid-band sine (within ~0.5 dB)
+        const float expected_tp = static_cast<float>(20.0 * std::log10(amplitude));
+        NLE_EXPECT(std::fabs(m.true_peak_dbtp - expected_tp) < 0.5f);
+        NLE_EXPECT(m.true_peak_dbtp < 0.0f);
+    }
 }
+
 
 } // namespace
 
@@ -1086,6 +1144,7 @@ int main() {
     test_phase6_spectral_lufs_and_sparse_raster();
     test_encoder_watch_folder_size_stable_enqueue();
     test_encoder_synthetic_av_encode_and_cancel();
+    test_loudness_meter_ebu_r128();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "
