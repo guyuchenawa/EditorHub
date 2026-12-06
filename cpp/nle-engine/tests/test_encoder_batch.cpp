@@ -101,6 +101,78 @@ void test_probe_has_no_gpl_and_keeps_hw_priority() {
         EXPECT(found > last);
         last = found;
     }
+    for (const char* name : {"prores_ks", "libvpx-vp9", "aac", "flac", "pcm_s24le"}) {
+        bool found = false;
+        for (uint32_t i = 0; i < caps.count; ++i) {
+            if (std::strcmp(caps.codecs[i].codec_name, name) == 0) {
+                found = true;
+                break;
+            }
+        }
+        EXPECT(found);
+    }
+}
+
+void test_pause_resume_cancel_and_retry_before_start() {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "nle_cursor01_cancel";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root, ec);
+    const std::string mp4 = (root / "cancel.mp4").string();
+
+    constexpr uint32_t kW = 64;
+    constexpr uint32_t kH = 64;
+    constexpr uint32_t kFrames = 1;
+    std::vector<uint8_t> frame(kW * kH * 4, 32);
+    const uint8_t* ptr = frame.data();
+    std::vector<float> pcm(4800 * 2, 0.0f);
+
+    nle::encoder::EncoderQueue queue(2);
+    nle::encoder::FanOutOutputSpec video;
+    video.output_path = mp4;
+    video.container_format = "mp4";
+    video.video_codec = NLE_ENC_VIDEO_H264;
+    video.audio_codec = NLE_ENC_AUDIO_AAC;
+    video.width = kW;
+    video.height = kH;
+    video.fps_num = 30;
+    video.fps_den = 1;
+
+    const auto batch = nle::encoder::submit_fanout_frames(
+        queue, {video}, &ptr, kFrames, kW, kH, pcm.data(), 4800);
+    EXPECT(batch.status == NLE_OK);
+    EXPECT(batch.job_ids.size() == 1);
+    if (batch.job_ids.empty()) {
+        return;
+    }
+    const uint64_t id = batch.job_ids[0];
+    NleEncoderJobTelemetry tel{};
+    EXPECT(queue.get_job_telemetry(id, tel) == NLE_OK);
+    EXPECT(tel.state == NLE_ENC_JOB_QUEUED);
+
+    EXPECT(queue.pause_job(id) == NLE_OK);
+    EXPECT(queue.get_job_telemetry(id, tel) == NLE_OK);
+    EXPECT(tel.state == NLE_ENC_JOB_PAUSED);
+
+    EXPECT(queue.resume_job(id) == NLE_OK);
+    EXPECT(queue.get_job_telemetry(id, tel) == NLE_OK);
+    EXPECT(tel.state == NLE_ENC_JOB_QUEUED);
+
+    EXPECT(queue.cancel_job(id) == NLE_OK);
+    EXPECT(queue.get_job_telemetry(id, tel) == NLE_OK);
+    EXPECT(tel.state == NLE_ENC_JOB_CANCELLED);
+    EXPECT(!fs::exists(mp4));
+
+    EXPECT(queue.retry_job(id) == NLE_OK);
+    EXPECT(queue.get_job_telemetry(id, tel) == NLE_OK);
+    EXPECT(tel.state == NLE_ENC_JOB_QUEUED);
+    EXPECT(tel.progress_pct == 0.0f);
+
+    EXPECT(queue.cancel_job(id) == NLE_OK);
+    EXPECT(queue.cancel_job(0) == NLE_ERR_INVALID_ARG);
+    EXPECT(queue.get_job_telemetry(id, tel) == NLE_OK);
+    EXPECT(tel.state == NLE_ENC_JOB_CANCELLED);
 }
 
 void test_fanout_encode_and_duplicate_rejection() {
@@ -271,6 +343,7 @@ void test_watch_folder_two_tick_and_archive() {
 
 int main() {
     test_probe_has_no_gpl_and_keeps_hw_priority();
+    test_pause_resume_cancel_and_retry_before_start();
     test_fanout_encode_and_duplicate_rejection();
     test_watch_folder_two_tick_and_archive();
     if (g_fails != 0) {
