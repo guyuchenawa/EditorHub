@@ -39,6 +39,7 @@ graph TD
         midi["src/midi/ (960 PPQ Sequencer, SMF .mid I/O, PolySynth, TinySoundFont, winmm Hardware MIDI)"]
         proc["src/processing/ (3D .cube LUT, YUV/NV12->RGBA, Bezier Mask, whisper.cpp / ORT)"]
         raster["src/raster/ (PS 256x256 CoW Sparse Tile Layer Tree, Brush/Mask, Image/PSD I/O)"]
+        encoder["src/encoder/ (Media Encoder Batch Queue, LGPL HW-First Prober, LUT/Watermark, Multi-Output)"]
     end
 
     app --> ui
@@ -59,6 +60,7 @@ graph TD
     capi --> midi
     capi --> proc
     capi --> raster
+    capi --> encoder
 ```
 
 ### Strict Cross-Language Isolation Rules
