@@ -4,8 +4,8 @@
     "current_spec":  "PROGRESS.md",
     "current_step":  "Idle checkpoint",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "ff40959313d6b48abfb4bc3213bc2ce3bb61e758",
-    "last_heartbeat_utc":  "2026-12-06T11:04:05Z",
+    "last_checkpoint_commit":  "ec7f12fd8c2a21945703ebaf93e1d813c250dd70",
+    "last_heartbeat_utc":  "2026-12-06T13:08:26Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
     "next_exact_action":  "Continue next unfinished item in PROGRESS.md"
