@@ -12,6 +12,7 @@ pub enum Icon {
     Video,
     Audio,
     Picture,
+    Encoder,
 
     // Transport
     Play,
@@ -336,6 +337,13 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Eraser => {
             poly(&[p(3.2, 10.2), p(8.8, 4.2), p(13.2, 8.4), p(8.8, 13.0), p(4.8, 13.0)], true);
             painter.line_segment([p(7.0, 13.0), p(13.4, 13.0)], thin);
+        }
+        Icon::Encoder => {
+            // Crisp stacked queue bars + right chevron (batch transcoding icon)
+            painter.line_segment([p(2.2, 4.2), p(10.0, 4.2)], stroke);
+            painter.line_segment([p(2.2, 8.0), p(8.6, 8.0)], stroke);
+            painter.line_segment([p(2.2, 11.8), p(10.0, 11.8)], stroke);
+            poly(&[p(10.8, 5.4), p(13.8, 8.0), p(10.8, 10.6)], false);
         }
     }
 }

@@ -499,7 +499,8 @@ AVPixelFormat pick_video_pix_fmt(const AVCodec* codec) noexcept {
     if (std::strcmp(codec->name, "gif") == 0) {
         return AV_PIX_FMT_RGB8;
     }
-    if (std::strcmp(codec->name, "h264_mf") == 0 || std::strcmp(codec->name, "hevc_mf") == 0) {
+    if (std::strcmp(codec->name, "h264_mf") == 0 || std::strcmp(codec->name, "hevc_mf") == 0 ||
+        std::strcmp(codec->name, "h264_qsv") == 0 || std::strcmp(codec->name, "hevc_qsv") == 0) {
         return AV_PIX_FMT_NV12;
     }
     return AV_PIX_FMT_YUV420P;

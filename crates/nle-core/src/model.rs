@@ -20,6 +20,7 @@ pub enum WorkspaceMode {
     Video,
     Audio,
     Picture,
+    Encoder,
 }
 
 impl WorkspaceMode {
@@ -28,6 +29,7 @@ impl WorkspaceMode {
             Self::Video => "Video",
             Self::Audio => "Audio",
             Self::Picture => "Picture",
+            Self::Encoder => "Encoder",
         }
     }
 }

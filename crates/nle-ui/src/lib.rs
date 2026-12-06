@@ -4,6 +4,7 @@
 //! Communicates with engine crates exclusively via non-blocking channels and immutable snapshots.
 
 pub mod commands;
+pub mod encoder_view;
 pub mod home;
 pub mod icons;
 pub mod piano_roll;
@@ -13,10 +14,10 @@ pub mod widgets;
 pub mod workspace;
 
 pub use commands::{
-    AiFrameSlot, AppScreen, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
-    ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView,
-    ScriptEffectView, TimelineTool, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
-    WorkspacePreset,
+    AiFrameSlot, AppScreen, AudioMeterView, EncoderQueueJobView, EncoderQueueSummaryView,
+    LoudnessMetricsView, MidiDeviceView, ModelEntryView, ParamFieldView, ParamKindView,
+    PluginSummaryView, PreviewFrame, RasterLayerView, ScriptEffectView, TimelineTool, UiCommand,
+    UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
 };
 pub use icons::Icon;
 pub use nle_core::WorkspaceMode;
@@ -143,6 +144,12 @@ mod tests {
             ],
             photo_allocated_tiles: 2,
             photo_overlay_on_video: false,
+            encoder_presets: vec![],
+            encoder_jobs: vec![],
+            encoder_summary: EncoderQueueSummaryView::default(),
+            encoder_concurrency: 1,
+            encoder_watch_folders: vec![],
+            encoder_hw_summary: "HW/SW Ready".into(),
         }
     }
 
@@ -792,5 +799,62 @@ mod tests {
             (slider_val - 1.0).abs() < 1e-4,
             "expected double-click reset to 1.0, got {slider_val}"
         );
+    }
+
+    #[test]
+    fn s12_encoder_workspace_and_home_card_emit_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("Encoder UI");
+        let mut snap = base_snapshot(&project);
+        snap.encoder_presets = vec![nle_core::EncoderPreset {
+            id: "h264_1080p_hq".into(),
+            name: "H.264 1080p HQ".into(),
+            category: "Video".into(),
+            description: "1080p MP4".into(),
+            container: "mp4".into(),
+            video_codec: "h264".into(),
+            audio_codec: "aac".into(),
+            width: 1920,
+            height: 1080,
+            fps_num: 30,
+            fps_den: 1,
+            scale_mode: "fit_letterbox".into(),
+            rate_control: "vbr".into(),
+            video_bitrate_kbps: 12000,
+            crf: 20,
+            audio_sample_rate: 48000,
+            audio_channels: 2,
+            audio_bitrate_kbps: 192,
+            lut_cube_path: String::new(),
+            watermark_text: String::new(),
+            burn_timecode: false,
+        }];
+
+        let ctx = egui::Context::default();
+
+        // 1. Home Hub displays the 4th Encoder card and clicking "Open Queue" emits EnterWorkspace(Encoder)
+        snap.app_screen = AppScreen::Home;
+        click_label(&ctx, &mut ui_state, &snap, "Open Queue");
+        match rx.try_recv().expect("expected EnterWorkspace(Encoder)") {
+            UiCommand::EnterWorkspace { mode, .. } => assert_eq!(mode, WorkspaceMode::Encoder),
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // 2. Encoder workspace renders cleanly and emits Queue Active Timeline & Start Queue
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Encoder);
+        click_label(&ctx, &mut ui_state, &snap, "Queue Active Timeline");
+        match rx.try_recv().expect("expected EncoderSendTimeline") {
+            UiCommand::EncoderSendTimeline { preset_id } => {
+                assert_eq!(preset_id, "h264_1080p_hq");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        click_label(&ctx, &mut ui_state, &snap, "Start Queue");
+        assert!(matches!(
+            rx.try_recv().expect("expected EncoderStartQueue"),
+            UiCommand::EncoderStartQueue
+        ));
     }
 }

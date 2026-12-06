@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use nle_core::{
     AiGenerationMode, AudioTrackMixerState, BezierMaskData, BlendMode, ClipId, ColorGradeParams,
-    HslSecondaryParams, MidiNote, MidiNoteId, MidiQuantizeGrid, RecentProjectEntry, Sequence,
-    SmartMatteParams, TimeTicks, TrackId, TrimEdge, WorkspaceMode,
+    EncoderPreset, HslSecondaryParams, MidiNote, MidiNoteId, MidiQuantizeGrid, RecentProjectEntry,
+    Sequence, SmartMatteParams, TimeTicks, TrackId, TrimEdge, WatchFolderConfig, WorkspaceMode,
 };
 use serde_json::{Map, Value};
 
@@ -110,6 +110,38 @@ pub struct VramPoolView {
     pub allocated_mb: f32,
     pub budget_mb: f32,
     pub reuse_pct: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncoderQueueJobView {
+    pub job_id: u64,
+    pub source_label: String,
+    pub source_kind: String,
+    pub preset_id: String,
+    pub preset_name: String,
+    pub output_path: String,
+    pub state_label: String,
+    pub is_running: bool,
+    pub is_paused: bool,
+    pub is_finished: bool,
+    pub is_failed: bool,
+    pub progress_pct: f32,
+    pub fps: f32,
+    pub speed_x: f32,
+    pub elapsed_sec: f64,
+    pub eta_sec: f64,
+    pub output_bytes: u64,
+    pub is_hardware: bool,
+    pub selected_encoder: String,
+    pub error_message: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct EncoderQueueSummaryView {
+    pub total: usize,
+    pub active: usize,
+    pub completed: usize,
+    pub overall_progress_pct: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +251,12 @@ pub struct UiSnapshot {
     pub photo_layers: Vec<RasterLayerView>,
     pub photo_allocated_tiles: usize,
     pub photo_overlay_on_video: bool,
+    pub encoder_presets: Vec<EncoderPreset>,
+    pub encoder_jobs: Vec<EncoderQueueJobView>,
+    pub encoder_summary: EncoderQueueSummaryView,
+    pub encoder_concurrency: u32,
+    pub encoder_watch_folders: Vec<WatchFolderConfig>,
+    pub encoder_hw_summary: String,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -505,4 +543,48 @@ pub enum UiCommand {
     RemoveRecentProject(PathBuf),
     OpenFileInWorkspace(PathBuf),
     CreateDemoProject,
+    EncoderAddFileJob {
+        input_path: PathBuf,
+        preset_id: String,
+        output_dir: Option<PathBuf>,
+        lut_path: Option<String>,
+        watermark_text: Option<String>,
+        burn_timecode: bool,
+    },
+    EncoderAddOutputToJob {
+        job_id: u64,
+        preset_id: String,
+    },
+    EncoderSendTimeline {
+        preset_id: String,
+    },
+    EncoderSendAudioBuffer {
+        preset_id: String,
+    },
+    EncoderSendPictureCanvas {
+        preset_id: String,
+    },
+    EncoderStartQueue,
+    EncoderPauseAll,
+    EncoderResumeAll,
+    EncoderPauseJob(u64),
+    EncoderResumeJob(u64),
+    EncoderCancelJob(u64),
+    EncoderRetryJob(u64),
+    EncoderMoveJob {
+        job_id: u64,
+        target_index: usize,
+    },
+    EncoderClearFinished,
+    EncoderSetConcurrency(u32),
+    EncoderOpenOutputFolder(String),
+    EncoderSaveCustomPreset(EncoderPreset),
+    EncoderAddWatchFolder {
+        folder_path: String,
+        output_dir: String,
+        preset_id: String,
+        move_source_to_subdir: bool,
+    },
+    EncoderToggleWatchFolder(uuid::Uuid),
+    EncoderRemoveWatchFolder(uuid::Uuid),
 }

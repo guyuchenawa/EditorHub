@@ -18,6 +18,7 @@ use crate::commands::{
     AiFrameSlot, AppScreen, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
     TimelineTool, UiCommand, UiSnapshot,
 };
+use crate::encoder_view::EncoderWorkspaceState;
 use crate::home::HomeHubState;
 use crate::icons::Icon;
 use crate::piano_roll::PianoRollState;
@@ -66,6 +67,7 @@ pub struct NleWorkspaceUi {
     piano_roll: PianoRollState,
     audio_ws: AudioWorkspaceState,
     photo_ws: PhotoWorkspaceState,
+    encoder_ws: EncoderWorkspaceState,
     home_hub: HomeHubState,
     #[cfg(test)]
     pub tool_button_rects: HashMap<TimelineTool, Rect>,
@@ -99,6 +101,7 @@ impl NleWorkspaceUi {
             piano_roll: PianoRollState::default(),
             audio_ws: AudioWorkspaceState::default(),
             photo_ws: PhotoWorkspaceState::default(),
+            encoder_ws: EncoderWorkspaceState::default(),
             home_hub: HomeHubState::default(),
             #[cfg(test)]
             tool_button_rects: HashMap::new(),
@@ -196,6 +199,9 @@ impl NleWorkspaceUi {
             }
             WorkspaceMode::Picture => {
                 self.photo_ws.render(ctx, snap, &self.cmd_tx);
+            }
+            WorkspaceMode::Encoder => {
+                self.encoder_ws.render(ctx, snap, &self.cmd_tx);
             }
         }
 
@@ -355,6 +361,7 @@ impl NleWorkspaceUi {
                             (WorkspaceMode::Video, Some(Icon::Video), "Video"),
                             (WorkspaceMode::Audio, Some(Icon::Audio), "Audio"),
                             (WorkspaceMode::Picture, Some(Icon::Picture), "Picture"),
+                            (WorkspaceMode::Encoder, Some(Icon::Encoder), "Encoder"),
                         ],
                     ) {
                         self.workspace_mode = mode_now;
@@ -375,6 +382,12 @@ impl NleWorkspaceUi {
                             }
                             if ui.button("Export Video + Audio/MIDI (.mkv)").clicked() {
                                 self.emit(UiCommand::ExportTimelineVideoAudio);
+                                ui.close_menu();
+                            }
+                            if ui.button("Send Timeline to Encoder Queue...").clicked() {
+                                self.emit(UiCommand::EncoderSendTimeline {
+                                    preset_id: "h264_1080p_hq".to_string(),
+                                });
                                 ui.close_menu();
                             }
                         });
@@ -453,6 +466,31 @@ impl NleWorkspaceUi {
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let q = snap.encoder_summary;
+                        let q_text = if q.total == 0 {
+                            "Queue: Idle".to_string()
+                        } else if q.active > 0 {
+                            format!(
+                                "Queue: {}/{} · {:.0}%",
+                                q.completed, q.total, q.overall_progress_pct
+                            )
+                        } else {
+                            format!("Queue: {}/{} Done", q.completed, q.total)
+                        };
+                        if ghost_icon_text_button(
+                            ui,
+                            Icon::Encoder,
+                            &q_text,
+                            self.workspace_mode == WorkspaceMode::Encoder || q.active > 0,
+                            "Open Media Encoder Batch Queue",
+                        )
+                        .clicked()
+                        {
+                            self.workspace_mode = WorkspaceMode::Encoder;
+                            self.emit(UiCommand::SwitchWorkspace(WorkspaceMode::Encoder));
+                        }
+
+                        ui.add_space(6.0);
                         let (maj, min, pat) = snap.engine_version;
                         let ff = if snap.ffmpeg_enabled { "FFmpeg HW" } else { "Core" };
                         ui.label(
@@ -471,7 +509,10 @@ impl NleWorkspaceUi {
             });
 
         // Row 2: Fixed 38px Studio Command Bar (Video & Audio workspaces only)
-        if self.workspace_mode == WorkspaceMode::Picture {
+        if matches!(
+            self.workspace_mode,
+            WorkspaceMode::Picture | WorkspaceMode::Encoder
+        ) {
             return;
         }
 
@@ -699,6 +740,32 @@ impl NleWorkspaceUi {
                                 intensity,
                             });
                         }
+                    }
+
+                    ui.separator();
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Export,
+                        "Export",
+                        false,
+                        "Immediate timeline export (.mkv)",
+                    )
+                    .clicked()
+                    {
+                        self.emit(UiCommand::ExportTimelineVideoAudio);
+                    }
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Encoder,
+                        "Send to Encoder",
+                        false,
+                        "Queue active timeline in background Media Encoder",
+                    )
+                    .clicked()
+                    {
+                        self.emit(UiCommand::EncoderSendTimeline {
+                            preset_id: "h264_1080p_hq".to_string(),
+                        });
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

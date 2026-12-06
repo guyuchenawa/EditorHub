@@ -187,6 +187,12 @@ impl AudioWorkspaceState {
                         let _ = cmd_tx.send(UiCommand::ExportAudioWav { path: None });
                     }
                 });
+                ui.add_space(4.0);
+                if secondary_button(ui, Some(Icon::Encoder), "Send to Encoder", true).clicked() {
+                    let _ = cmd_tx.send(UiCommand::EncoderSendAudioBuffer {
+                        preset_id: "wav_48k_24bit_master".to_string(),
+                    });
+                }
             });
 
         // Bottom Panel: Embedded Piano Roll for seamless Audio + MIDI work
@@ -643,6 +649,12 @@ impl PhotoWorkspaceState {
                     .clicked()
                 {
                     let _ = cmd_tx.send(UiCommand::PhotoExportPsd);
+                }
+                ui.add_space(4.0);
+                if secondary_button(ui, Some(Icon::Encoder), "Send to Encoder", true).clicked() {
+                    let _ = cmd_tx.send(UiCommand::EncoderSendPictureCanvas {
+                        preset_id: "png_image_sequence".to_string(),
+                    });
                 }
             });
 

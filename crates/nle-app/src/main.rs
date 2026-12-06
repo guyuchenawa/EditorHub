@@ -11,26 +11,29 @@ use std::time::Instant;
 use crossbeam_channel::{unbounded, Receiver};
 use eframe::egui;
 use nle_core::{
-    route_file_extension, ticks_from_seconds, AddClipCommand, AddMidiNoteCommand, AddTrackCommand,
-    AddVst3SlotCommand, AiGenerationMetadata, AiGenerationMode, BlendMode, Clip, ClipId, ClipKind,
-    ColorGradeParams, CoreError, DeleteClipCommand, DeleteMidiCcEventCommand,
-    DeleteMidiNoteCommand, EditCommand, FileDropRoute, FrameRate, ImportMidiFileCommand,
-    InterpolationMode, Keyframe, MarkPlaceholderFailedCommand, MidiCcEvent, MidiClipData,
-    MoveClipCommand, MoveResizeMidiNoteCommand, Project, ProxyMediaState, ProxyResolution,
-    QuantizeMidiClipCommand, RecentProjectEntry, RecentProjectsList, ReplaceSubtitlesCommand,
-    RippleTrimCommand, RollEditCommand, SetBezierMaskCommand, SetHslSecondaryCommand,
-    SetProxyMediaCommand, SetSmartMatteCommand, SetTrackAudioMixerCommand, SlideEditCommand,
-    SlipEditCommand, SplitClipCommand, SwapPlaceholderToMediaCommand, TimeTicks, TrackKind,
-    UndoStack, UpsertMidiCcEventCommand, Vst3PluginSlot, WorkspaceMode, TICKS_PER_SECOND,
+    is_supported_encoder_input_ext, route_file_extension, ticks_from_seconds, AddClipCommand,
+    AddMidiNoteCommand, AddTrackCommand, AddVst3SlotCommand, AiGenerationMetadata,
+    AiGenerationMode, BlendMode, Clip, ClipId, ClipKind, ColorGradeParams, CoreError,
+    DeleteClipCommand, DeleteMidiCcEventCommand, DeleteMidiNoteCommand, EditCommand, EncoderPreset,
+    FileDropRoute, FrameRate, ImportMidiFileCommand, InterpolationMode, Keyframe,
+    MarkPlaceholderFailedCommand, MidiCcEvent, MidiClipData, MoveClipCommand,
+    MoveResizeMidiNoteCommand, Project, ProxyMediaState, ProxyResolution, QuantizeMidiClipCommand,
+    RecentProjectEntry, RecentProjectsList, ReplaceSubtitlesCommand, RippleTrimCommand,
+    RollEditCommand, SetBezierMaskCommand, SetHslSecondaryCommand, SetProxyMediaCommand,
+    SetSmartMatteCommand, SetTrackAudioMixerCommand, SlideEditCommand, SlipEditCommand,
+    SplitClipCommand, SwapPlaceholderToMediaCommand, TimeTicks, TrackKind, UndoStack,
+    UpsertMidiCcEventCommand, Vst3PluginSlot, WatchFolderConfig, WatchFolderList, WorkspaceMode,
+    TICKS_PER_SECOND,
 };
 use nle_engine_ffi::{
     apply_color_grade_rgba8, apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print,
     composite_overlay_rgba8, compute_peaks, decode_wav_file, encode_rgba8_to_base64_png,
     export_wav_file, has_onnxruntime, has_pocketfft, has_tinysoundfont, has_whisper,
     measure_loudness, midi_export_smf_file, midi_import_smf_file, midi_list_input_devices,
-    rasterize_bezier_mask, render_spectrogram_rgba8, smart_matte_rgba8, spectral_attenuate_region,
-    spectral_denoise, track_patch_rgba8, transcribe_pcm_subtitles, vst3_scan_directory,
-    AudioEngine, BrushStroke, DspChainParams, EngineConfig, EngineError, LoudnessMetrics, Lut3D,
+    probe_encoder_capabilities, rasterize_bezier_mask, render_spectrogram_rgba8, smart_matte_rgba8,
+    spectral_attenuate_region, spectral_denoise, track_patch_rgba8, transcribe_pcm_subtitles,
+    vst3_scan_directory, AudioEngine, BrushStroke, DspChainParams, EncoderJobConfig,
+    EncoderJobState, EncoderQueue, EngineConfig, EngineError, LoudnessMetrics, Lut3D,
     MediaExportConfig, MidiDeviceInfo, MidiSynthMode, NleEngine, PolySynthParams, RasterBlendMode,
     RasterDocument, SpectralRegion, Vst3Plugin, Vst3PluginDescriptor,
 };
@@ -44,10 +47,10 @@ use nle_render::{
     TextureDescriptor, TextureFormat,
 };
 use nle_ui::{
-    AiFrameSlot, AppScreen, AudioMeterView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
-    NleWorkspaceUi, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
-    RasterLayerView, ScriptEffectView, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
-    WorkspacePreset,
+    AiFrameSlot, AppScreen, AudioMeterView, EncoderQueueJobView, EncoderQueueSummaryView,
+    LoudnessMetricsView, MidiDeviceView, ModelEntryView, NleWorkspaceUi, ParamFieldView,
+    ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView, ScriptEffectView, UiCommand,
+    UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -209,6 +212,21 @@ impl EditCommand for SetClipColorGradeCommand {
     }
 }
 
+#[derive(Debug, Clone)]
+struct EncoderJobMeta {
+    source_label: String,
+    source_kind: String,
+    input_path: Option<PathBuf>,
+    preset_id: String,
+    preset_name: String,
+    output_path: String,
+    lut_path: Option<String>,
+    watermark_text: Option<String>,
+    burn_timecode: bool,
+    watch_source_move: Option<(PathBuf, PathBuf)>,
+    moved_source: bool,
+}
+
 struct AppController {
     project: Project,
     history: UndoStack,
@@ -260,6 +278,17 @@ struct AppController {
     raster_doc: RasterDocument,
     photo_frame: Option<PreviewFrame>,
     photo_overlay_on_video: bool,
+    // Wave-3: Media Encoder Batch Transcoding Queue & Watch Folders
+    encoder_queue: EncoderQueue,
+    encoder_presets: Vec<EncoderPreset>,
+    encoder_job_meta: HashMap<u64, EncoderJobMeta>,
+    encoder_concurrency: u32,
+    encoder_hw_summary: String,
+    watch_folders: WatchFolderList,
+    watch_folders_path: PathBuf,
+    watch_folder_seen: HashMap<PathBuf, (u64, u8)>,
+    watch_folder_dispatched: std::collections::HashSet<PathBuf>,
+    last_watch_scan: Instant,
     status_banner: String,
     project_dir: PathBuf,
     app_screen: AppScreen,
@@ -400,6 +429,15 @@ impl AppController {
             .and_then(|s| RecentProjectsList::from_json(&s).ok())
             .unwrap_or_default();
 
+        let encoder_queue = EncoderQueue::new(1)?;
+        let encoder_presets = load_encoder_presets(&project_dir);
+        let encoder_hw_summary = build_encoder_hw_summary();
+        let watch_folders_path = resolve_watch_folders_path(&project_dir);
+        let watch_folders = std::fs::read_to_string(&watch_folders_path)
+            .ok()
+            .and_then(|s| WatchFolderList::from_json(&s).ok())
+            .unwrap_or_default();
+
         let available_luts = discover_cube_luts(&project_dir);
         let active_lut_name = "Built-in Cinema".to_string();
 
@@ -448,7 +486,17 @@ impl AppController {
             raster_doc,
             photo_frame,
             photo_overlay_on_video: false,
-            status_banner: format!("Ready • EditorHub C++20 3-in-1 Suite + {audio_status}"),
+            encoder_queue,
+            encoder_presets,
+            encoder_job_meta: HashMap::new(),
+            encoder_concurrency: 1,
+            encoder_hw_summary,
+            watch_folders,
+            watch_folders_path,
+            watch_folder_seen: HashMap::new(),
+            watch_folder_dispatched: std::collections::HashSet::new(),
+            last_watch_scan: Instant::now(),
+            status_banner: format!("Ready • EditorHub C++20 4-in-1 Suite + {audio_status}"),
             project_dir,
             app_screen: AppScreen::Home,
             recent_projects,
@@ -1620,6 +1668,135 @@ impl AppController {
                     self.status_banner =
                         "Created Demo Project • Ready in Video workspace".to_string();
                 }
+                UiCommand::EncoderAddFileJob {
+                    input_path,
+                    preset_id,
+                    output_dir,
+                    lut_path,
+                    watermark_text,
+                    burn_timecode,
+                } => {
+                    self.enqueue_encoder_file_job(
+                        input_path,
+                        &preset_id,
+                        output_dir,
+                        lut_path,
+                        watermark_text,
+                        burn_timecode,
+                        None,
+                    );
+                }
+                UiCommand::EncoderAddOutputToJob { job_id, preset_id } => {
+                    self.fanout_encoder_job(job_id, &preset_id);
+                }
+                UiCommand::EncoderSendTimeline { preset_id } => {
+                    self.send_timeline_to_encoder(&preset_id);
+                }
+                UiCommand::EncoderSendAudioBuffer { preset_id } => {
+                    self.send_audio_buffer_to_encoder(&preset_id);
+                }
+                UiCommand::EncoderSendPictureCanvas { preset_id } => {
+                    self.send_picture_canvas_to_encoder(&preset_id);
+                }
+                UiCommand::EncoderStartQueue => {
+                    if let Err(e) = self.encoder_queue.start() {
+                        self.status_banner = format!("Encoder start failed: {e}");
+                    } else {
+                        self.status_banner = "Media Encoder queue running in background".to_string();
+                    }
+                }
+                UiCommand::EncoderPauseAll => {
+                    let _ = self.encoder_queue.pause_all();
+                    self.status_banner = "Media Encoder queue paused".to_string();
+                }
+                UiCommand::EncoderResumeAll => {
+                    let _ = self.encoder_queue.resume_all();
+                    self.status_banner = "Media Encoder queue resumed".to_string();
+                }
+                UiCommand::EncoderPauseJob(jid) => {
+                    let _ = self.encoder_queue.pause_job(jid);
+                }
+                UiCommand::EncoderResumeJob(jid) => {
+                    let _ = self.encoder_queue.resume_job(jid);
+                }
+                UiCommand::EncoderCancelJob(jid) => {
+                    let _ = self.encoder_queue.cancel_job(jid);
+                }
+                UiCommand::EncoderRetryJob(jid) => {
+                    let _ = self.encoder_queue.retry_job(jid);
+                    let _ = self.encoder_queue.start();
+                }
+                UiCommand::EncoderMoveJob {
+                    job_id,
+                    target_index,
+                } => {
+                    let _ = self.encoder_queue.move_job(job_id, target_index as u32);
+                }
+                UiCommand::EncoderClearFinished => {
+                    let _ = self.encoder_queue.clear_finished();
+                    if let Ok(snaps) = self.encoder_queue.snapshot(256) {
+                        let live: std::collections::HashSet<u64> =
+                            snaps.iter().map(|t| t.job_id).collect();
+                        self.encoder_job_meta.retain(|k, _| live.contains(k));
+                    }
+                    self.status_banner = "Cleared finished Media Encoder jobs".to_string();
+                }
+                UiCommand::EncoderSetConcurrency(n) => {
+                    let c = n.clamp(1, 4);
+                    self.encoder_concurrency = c;
+                    let _ = self.encoder_queue.set_concurrency(c);
+                    self.status_banner = format!("Media Encoder concurrency set to {c} worker(s)");
+                }
+                UiCommand::EncoderOpenOutputFolder(path_str) => {
+                    let p = PathBuf::from(&path_str);
+                    let dir = p.parent().unwrap_or(p.as_path()).to_path_buf();
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    }
+                    self.status_banner = format!("Opened folder {}", dir.display());
+                }
+                UiCommand::EncoderSaveCustomPreset(preset) => {
+                    if let Err(e) = preset.validate() {
+                        self.status_banner = format!("Invalid custom preset: {e}");
+                    } else {
+                        let custom_dir = resolve_custom_presets_dir(&self.project_dir);
+                        let _ = std::fs::create_dir_all(&custom_dir);
+                        let pfile = custom_dir.join(format!("{}.json", preset.id));
+                        if let Ok(json) = preset.to_json_pretty() {
+                            let _ = std::fs::write(&pfile, json);
+                        }
+                        self.encoder_presets.retain(|p| p.id != preset.id);
+                        self.encoder_presets.push(preset.clone());
+                        self.status_banner = format!("Saved custom preset '{}'", preset.name);
+                    }
+                }
+                UiCommand::EncoderAddWatchFolder {
+                    folder_path,
+                    output_dir,
+                    preset_id,
+                    move_source_to_subdir,
+                } => {
+                    let cfg = WatchFolderConfig::new(
+                        folder_path.clone(),
+                        output_dir,
+                        vec![preset_id],
+                        move_source_to_subdir,
+                    );
+                    self.watch_folders.folders.push(cfg);
+                    self.save_watch_folders();
+                    self.status_banner = format!("Added Watch Folder: {folder_path}");
+                }
+                UiCommand::EncoderToggleWatchFolder(id) => {
+                    if let Some(wf) = self.watch_folders.folders.iter_mut().find(|w| w.id == id) {
+                        wf.enabled = !wf.enabled;
+                    }
+                    self.save_watch_folders();
+                }
+                UiCommand::EncoderRemoveWatchFolder(id) => {
+                    self.watch_folders.folders.retain(|w| w.id != id);
+                    self.save_watch_folders();
+                }
             }
         }
     }
@@ -1843,6 +2020,16 @@ impl AppController {
                 self.project.primary_workspace = WorkspaceMode::Picture;
                 self.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
                 self.status_banner = format!("Opened image '{file_name}' in Picture workspace");
+            }
+            Some(FileDropRoute::Workspace(WorkspaceMode::Encoder)) => {
+                let preset_id = self
+                    .encoder_presets
+                    .first()
+                    .map(|p| p.id.clone())
+                    .unwrap_or_else(|| "h264_1080p_hq".to_string());
+                self.enqueue_encoder_file_job(path, &preset_id, None, None, None, false, None);
+                self.project.primary_workspace = WorkspaceMode::Encoder;
+                self.app_screen = AppScreen::Workspace(WorkspaceMode::Encoder);
             }
             None => {
                 self.status_banner = format!("Unsupported file type: {}", path.display());
@@ -2630,6 +2817,8 @@ impl AppController {
             })
             .collect();
 
+        let (encoder_jobs, encoder_summary) = self.collect_encoder_snapshot();
+
         UiSnapshot {
             app_screen: self.app_screen,
             recent_projects: self.recent_projects.entries.clone(),
@@ -2720,6 +2909,12 @@ impl AppController {
                 .collect(),
             photo_allocated_tiles: self.raster_doc.allocated_tiles(),
             photo_overlay_on_video: self.photo_overlay_on_video,
+            encoder_presets: self.encoder_presets.clone(),
+            encoder_jobs,
+            encoder_summary,
+            encoder_concurrency: self.encoder_concurrency,
+            encoder_watch_folders: self.watch_folders.folders.clone(),
+            encoder_hw_summary: self.encoder_hw_summary.clone(),
         }
     }
 
@@ -2836,6 +3031,587 @@ impl AppController {
             Err(e) => self.status_banner = format!("Mask track error: {e}"),
         }
     }
+
+    fn collect_encoder_snapshot(&mut self) -> (Vec<EncoderQueueJobView>, EncoderQueueSummaryView) {
+        let raw_snaps = self.encoder_queue.snapshot(256).unwrap_or_default();
+        let mut jobs = Vec::with_capacity(raw_snaps.len());
+        let mut active = 0usize;
+        let mut completed = 0usize;
+        let mut progress_sum = 0.0_f32;
+
+        for t in raw_snaps {
+            if t.state == EncoderJobState::Completed {
+                if let Some(meta) = self.encoder_job_meta.get_mut(&t.job_id) {
+                    if !meta.moved_source {
+                        if let Some((src, dest_dir)) = meta.watch_source_move.clone() {
+                            if src.is_file() && std::fs::create_dir_all(&dest_dir).is_ok() {
+                                if let Some(fname) = src.file_name() {
+                                    let dest = dest_dir.join(fname);
+                                    if std::fs::rename(&src, &dest).is_err()
+                                        && std::fs::copy(&src, &dest).is_ok()
+                                    {
+                                        let _ = std::fs::remove_file(&src);
+                                    }
+                                }
+                            }
+                        }
+                        meta.moved_source = true;
+                    }
+                }
+            }
+
+            let meta = self.encoder_job_meta.get(&t.job_id);
+            let (state_label, is_running, is_paused, is_finished, is_failed) = match t.state {
+                EncoderJobState::Queued => ("Queued", false, false, false, false),
+                EncoderJobState::Running => ("Encoding", true, false, false, false),
+                EncoderJobState::Paused => ("Paused", false, true, false, false),
+                EncoderJobState::Completed => ("Done", false, false, true, false),
+                EncoderJobState::Failed => ("Failed", false, false, true, true),
+                EncoderJobState::Cancelled => ("Cancelled", false, false, true, false),
+            };
+            if is_running {
+                active += 1;
+            }
+            if t.state == EncoderJobState::Completed {
+                completed += 1;
+                progress_sum += 100.0;
+            } else {
+                progress_sum += t.progress_pct.clamp(0.0, 100.0);
+            }
+
+            jobs.push(EncoderQueueJobView {
+                job_id: t.job_id,
+                source_label: meta
+                    .map(|m| m.source_label.clone())
+                    .unwrap_or_else(|| format!("Job #{}", t.job_id)),
+                source_kind: meta
+                    .map(|m| m.source_kind.clone())
+                    .unwrap_or_else(|| "file".to_string()),
+                preset_id: meta
+                    .map(|m| m.preset_id.clone())
+                    .unwrap_or_else(|| "custom".to_string()),
+                preset_name: meta
+                    .map(|m| m.preset_name.clone())
+                    .unwrap_or_else(|| "Custom".to_string()),
+                output_path: meta
+                    .map(|m| m.output_path.clone())
+                    .unwrap_or_default(),
+                state_label: state_label.to_string(),
+                is_running,
+                is_paused,
+                is_finished,
+                is_failed,
+                progress_pct: t.progress_pct,
+                fps: t.fps,
+                speed_x: t.speed_x,
+                elapsed_sec: t.elapsed_sec,
+                eta_sec: t.eta_sec,
+                output_bytes: t.output_bytes,
+                is_hardware: t.is_hardware,
+                selected_encoder: t.selected_encoder,
+                error_message: t.error_message,
+            });
+        }
+
+        let total = jobs.len();
+        let overall_progress_pct = if total == 0 {
+            0.0
+        } else {
+            (progress_sum / total as f32).clamp(0.0, 100.0)
+        };
+        (
+            jobs,
+            EncoderQueueSummaryView {
+                total,
+                active,
+                completed,
+                overall_progress_pct,
+            },
+        )
+    }
+
+    fn find_encoder_preset(&self, preset_id: &str) -> EncoderPreset {
+        self.encoder_presets
+            .iter()
+            .find(|p| p.id == preset_id)
+            .cloned()
+            .or_else(|| self.encoder_presets.first().cloned())
+            .unwrap_or_else(|| EncoderPreset {
+                id: "h264_1080p_hq".to_string(),
+                name: "H.264 1080p HQ".to_string(),
+                category: "Video".to_string(),
+                description: "Built-in fallback H.264 preset".to_string(),
+                container: "mp4".to_string(),
+                video_codec: "h264".to_string(),
+                audio_codec: "aac".to_string(),
+                width: 1920,
+                height: 1080,
+                fps_num: 30,
+                fps_den: 1,
+                scale_mode: "fit_letterbox".to_string(),
+                rate_control: "vbr".to_string(),
+                video_bitrate_kbps: 12000,
+                crf: 20,
+                audio_sample_rate: 48000,
+                audio_channels: 2,
+                audio_bitrate_kbps: 192,
+                lut_cube_path: String::new(),
+                watermark_text: String::new(),
+                burn_timecode: false,
+            })
+    }
+
+    fn make_unique_output_path(
+        &self,
+        out_dir: &Path,
+        stem: &str,
+        preset: &EncoderPreset,
+    ) -> PathBuf {
+        let _ = std::fs::create_dir_all(out_dir);
+        let safe_stem: String = stem
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_stem = if safe_stem.is_empty() {
+            "render".to_string()
+        } else {
+            safe_stem
+        };
+        let ext = preset.output_extension();
+        if preset.video_codec == "png_sequence" {
+            let mut seq_dir = out_dir.join(format!("{safe_stem}_{}", preset.id));
+            let mut idx = 2u32;
+            while seq_dir.exists() {
+                seq_dir = out_dir.join(format!("{safe_stem}_{}_{idx}", preset.id));
+                idx += 1;
+            }
+            let _ = std::fs::create_dir_all(&seq_dir);
+            return seq_dir.join("frame_%04d.png");
+        }
+        let mut candidate = out_dir.join(format!("{safe_stem}_{}.{ext}", preset.id));
+        let mut idx = 2u32;
+        while candidate.exists()
+            || self
+                .encoder_job_meta
+                .values()
+                .any(|m| Path::new(&m.output_path) == candidate.as_path())
+        {
+            candidate = out_dir.join(format!("{safe_stem}_{}_{idx}.{ext}", preset.id));
+            idx += 1;
+        }
+        candidate
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue_encoder_file_job(
+        &mut self,
+        input_path: PathBuf,
+        preset_id: &str,
+        output_dir: Option<PathBuf>,
+        lut_path: Option<String>,
+        watermark_text: Option<String>,
+        burn_timecode: bool,
+        watch_source_move: Option<(PathBuf, PathBuf)>,
+    ) -> Option<u64> {
+        let preset = self.find_encoder_preset(preset_id);
+        let out_dir = output_dir.unwrap_or_else(|| self.project_dir.join("encoder_output"));
+        let stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("clip");
+        let label = input_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Media File")
+            .to_string();
+        let out_path = self.make_unique_output_path(&out_dir, stem, &preset);
+        let out_path_str = out_path.to_string_lossy().into_owned();
+        let in_path_str = input_path.to_string_lossy().into_owned();
+
+        let mut cfg = EncoderJobConfig::from_preset(&preset, Some(in_path_str), out_path_str.clone());
+        if let Some(ref lp) = lut_path {
+            if !lp.trim().is_empty() {
+                cfg.lut_cube_path = Some(lp.clone());
+            }
+        }
+        if let Some(ref wm) = watermark_text {
+            if !wm.trim().is_empty() {
+                cfg.watermark_text = Some(wm.clone());
+            }
+        }
+        if burn_timecode {
+            cfg.burn_timecode = true;
+        }
+
+        match self.encoder_queue.submit(&cfg) {
+            Ok(job_id) => {
+                self.encoder_job_meta.insert(
+                    job_id,
+                    EncoderJobMeta {
+                        source_label: label.clone(),
+                        source_kind: "file".to_string(),
+                        input_path: Some(input_path),
+                        preset_id: preset.id.clone(),
+                        preset_name: preset.name.clone(),
+                        output_path: out_path_str,
+                        lut_path,
+                        watermark_text,
+                        burn_timecode,
+                        watch_source_move,
+                        moved_source: false,
+                    },
+                );
+                self.status_banner =
+                    format!("Queued '{label}' with preset '{}' (Job #{job_id})", preset.name);
+                Some(job_id)
+            }
+            Err(e) => {
+                self.status_banner = format!("Failed to queue '{label}': {e}");
+                None
+            }
+        }
+    }
+
+    fn fanout_encoder_job(&mut self, job_id: u64, preset_id: &str) {
+        let Some(meta) = self.encoder_job_meta.get(&job_id).cloned() else {
+            self.status_banner = format!("Encoder job #{job_id} not found for multi-output fan-out");
+            return;
+        };
+        if let Some(in_path) = meta.input_path {
+            let out_dir = Path::new(&meta.output_path)
+                .parent()
+                .map(|p| p.to_path_buf());
+            self.enqueue_encoder_file_job(
+                in_path,
+                preset_id,
+                out_dir,
+                meta.lut_path,
+                meta.watermark_text,
+                meta.burn_timecode,
+                None,
+            );
+            return;
+        }
+        match meta.source_kind.as_str() {
+            "audio" => self.send_audio_buffer_to_encoder(preset_id),
+            "picture" => self.send_picture_canvas_to_encoder(preset_id),
+            _ => self.send_timeline_to_encoder(preset_id),
+        }
+    }
+
+    fn send_timeline_to_encoder(&mut self, preset_id: &str) {
+        let preset = self.find_encoder_preset(preset_id);
+        let seq = self.project.active_sequence().clone();
+        let out_dir = self.project_dir.join("encoder_output");
+        let out_path = self.make_unique_output_path(&out_dir, &seq.name, &preset);
+        let out_path_str = out_path.to_string_lossy().into_owned();
+
+        // Render a compact multi-frame RGBA8 sequence from the active timeline (non-blocking hand-off to C++20 queue).
+        let frame_count: usize = 12;
+        let frame_step = seq.fps.frame_duration_ticks().max(1);
+        let mut src_w = 320u32;
+        let mut src_h = 180u32;
+        let mut rendered_frames: Vec<Vec<u8>> = Vec::with_capacity(frame_count);
+
+        for i in 0..frame_count {
+            let pts = (i as TimeTicks) * frame_step;
+            let mut frame_rgba: Option<(u32, u32, Vec<u8>)> = None;
+            if let Ok(plan) = build_render_plan_with_project(&self.project, seq.id, pts) {
+                if let Some((asset_path, source_pts)) =
+                    plan.layers.iter().rev().find_map(|l| match &l.source {
+                        RenderLayerSource::MediaFrame {
+                            asset_path,
+                            source_pts,
+                        } => Some((asset_path.as_str(), *source_pts)),
+                        _ => None,
+                    })
+                {
+                    if let Ok(f) = self.engine.decode_frame_rgba8(asset_path, source_pts) {
+                        frame_rgba = Some((f.width(), f.height(), f.as_rgba_slice().to_vec()));
+                    }
+                }
+            }
+            if let Some((w, h, mut buf)) = frame_rgba {
+                if rendered_frames.is_empty() {
+                    src_w = w;
+                    src_h = h;
+                }
+                if w == src_w && h == src_h {
+                    if self.lut_enabled && self.lut_intensity > 0.0 {
+                        let _ = self.cinema_lut.apply_rgba8_inplace(
+                            &mut buf,
+                            w,
+                            h,
+                            self.lut_intensity,
+                        );
+                    }
+                    rendered_frames.push(buf);
+                    continue;
+                }
+            }
+            // Fallback deterministic color ramp frame when timeline has no media clip at pts
+            let mut buf = vec![0u8; (src_w * src_h * 4) as usize];
+            for y in 0..src_h {
+                for x in 0..src_w {
+                    let off = ((y * src_w + x) * 4) as usize;
+                    buf[off] = ((x * 255 / src_w.max(1)) as u8).wrapping_add((i * 12) as u8);
+                    buf[off + 1] = (y * 255 / src_h.max(1)) as u8;
+                    buf[off + 2] = 96;
+                    buf[off + 3] = 255;
+                }
+            }
+            rendered_frames.push(buf);
+        }
+
+        let slices: Vec<&[u8]> = rendered_frames.iter().map(|v| v.as_slice()).collect();
+        let mut cfg = EncoderJobConfig::from_preset(&preset, None, out_path_str.clone());
+        if cfg.width == 0 && preset.video_codec != "none" {
+            cfg.width = src_w;
+            cfg.height = src_h;
+        }
+        let pcm_len = ((preset.audio_sample_rate.max(48_000) as usize) / 2) * 2;
+        let pcm_slice: &[f32] = if self.spectral_pcm.len() >= pcm_len {
+            &self.spectral_pcm[..pcm_len]
+        } else {
+            &self.spectral_pcm
+        };
+
+        match self
+            .encoder_queue
+            .submit_frames(&cfg, &slices, src_w, src_h, pcm_slice)
+        {
+            Ok(job_id) => {
+                self.encoder_job_meta.insert(
+                    job_id,
+                    EncoderJobMeta {
+                        source_label: format!("Timeline: {}", seq.name),
+                        source_kind: "timeline".to_string(),
+                        input_path: None,
+                        preset_id: preset.id.clone(),
+                        preset_name: preset.name.clone(),
+                        output_path: out_path_str,
+                        lut_path: None,
+                        watermark_text: None,
+                        burn_timecode: preset.burn_timecode,
+                        watch_source_move: None,
+                        moved_source: false,
+                    },
+                );
+                let _ = self.encoder_queue.start();
+                self.status_banner = format!(
+                    "Sent active timeline to Media Encoder ({}) • Job #{job_id}",
+                    preset.name
+                );
+            }
+            Err(e) => {
+                self.status_banner = format!("Send Timeline to Encoder failed: {e}");
+            }
+        }
+    }
+
+    fn send_audio_buffer_to_encoder(&mut self, preset_id: &str) {
+        let preset = self.find_encoder_preset(preset_id);
+        let out_dir = self.project_dir.join("encoder_output");
+        let out_path = self.make_unique_output_path(&out_dir, "audio_mixdown", &preset);
+        let out_path_str = out_path.to_string_lossy().into_owned();
+        let cfg = EncoderJobConfig::from_preset(&preset, None, out_path_str.clone());
+
+        match self
+            .encoder_queue
+            .submit_frames(&cfg, &[], 0, 0, &self.spectral_pcm)
+        {
+            Ok(job_id) => {
+                self.encoder_job_meta.insert(
+                    job_id,
+                    EncoderJobMeta {
+                        source_label: "Audio Buffer Mixdown".to_string(),
+                        source_kind: "audio".to_string(),
+                        input_path: None,
+                        preset_id: preset.id.clone(),
+                        preset_name: preset.name.clone(),
+                        output_path: out_path_str,
+                        lut_path: None,
+                        watermark_text: None,
+                        burn_timecode: false,
+                        watch_source_move: None,
+                        moved_source: false,
+                    },
+                );
+                let _ = self.encoder_queue.start();
+                self.status_banner = format!(
+                    "Sent Audio buffer to Media Encoder ({}) • Job #{job_id}",
+                    preset.name
+                );
+            }
+            Err(e) => {
+                self.status_banner = format!("Send Audio to Encoder failed: {e}");
+            }
+        }
+    }
+
+    fn send_picture_canvas_to_encoder(&mut self, preset_id: &str) {
+        let preset = self.find_encoder_preset(preset_id);
+        let _ = self.raster_doc.composite();
+        let rgba = self.raster_doc.composite_rgba_slice().to_vec();
+        let src_w = self.raster_doc.width();
+        let src_h = self.raster_doc.height();
+        let out_dir = self.project_dir.join("encoder_output");
+        let out_path = self.make_unique_output_path(&out_dir, "picture_canvas", &preset);
+        let out_path_str = out_path.to_string_lossy().into_owned();
+        let mut cfg = EncoderJobConfig::from_preset(&preset, None, out_path_str.clone());
+        if cfg.width == 0 {
+            cfg.width = src_w;
+            cfg.height = src_h;
+        }
+        let frames: [&[u8]; 1] = [rgba.as_slice()];
+
+        match self
+            .encoder_queue
+            .submit_frames(&cfg, &frames, src_w, src_h, &[])
+        {
+            Ok(job_id) => {
+                self.encoder_job_meta.insert(
+                    job_id,
+                    EncoderJobMeta {
+                        source_label: format!("Picture Canvas ({src_w}x{src_h})"),
+                        source_kind: "picture".to_string(),
+                        input_path: None,
+                        preset_id: preset.id.clone(),
+                        preset_name: preset.name.clone(),
+                        output_path: out_path_str,
+                        lut_path: None,
+                        watermark_text: None,
+                        burn_timecode: false,
+                        watch_source_move: None,
+                        moved_source: false,
+                    },
+                );
+                let _ = self.encoder_queue.start();
+                self.status_banner = format!(
+                    "Sent Picture canvas to Media Encoder ({}) • Job #{job_id}",
+                    preset.name
+                );
+            }
+            Err(e) => {
+                self.status_banner = format!("Send Picture to Encoder failed: {e}");
+            }
+        }
+    }
+
+    fn poll_watch_folders_if_due(&mut self) {
+        if self.watch_folders.folders.is_empty() {
+            return;
+        }
+        if self.last_watch_scan.elapsed().as_secs_f32() < 2.0 {
+            return;
+        }
+        self.last_watch_scan = Instant::now();
+        self.scan_watch_folders_once();
+    }
+
+    fn scan_watch_folders_once(&mut self) {
+        let active_folders: Vec<WatchFolderConfig> = self
+            .watch_folders
+            .folders
+            .iter()
+            .filter(|w| w.enabled && !w.folder_path.trim().is_empty())
+            .cloned()
+            .collect();
+
+        let mut enqueued_any = false;
+        for wf in active_folders {
+            let folder = PathBuf::from(&wf.folder_path);
+            let Ok(rd) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            let out_dir = if wf.output_dir.trim().is_empty() {
+                folder.join("Output")
+            } else {
+                PathBuf::from(&wf.output_dir)
+            };
+            let preset_ids: Vec<String> = if wf.preset_ids.is_empty() {
+                vec!["h264_1080p_hq".to_string()]
+            } else {
+                wf.preset_ids.clone()
+            };
+
+            let mut entries: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file())
+                .collect();
+            entries.sort();
+
+            for path in entries {
+                if self.watch_folder_dispatched.contains(&path) {
+                    continue;
+                }
+                let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
+                if !is_supported_encoder_input_ext(ext) {
+                    continue;
+                }
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                let size = meta.len();
+                if size == 0 {
+                    continue;
+                }
+                let stable_ticks = {
+                    let entry = self.watch_folder_seen.entry(path.clone()).or_insert((size, 0));
+                    if entry.0 == size {
+                        entry.1 = entry.1.saturating_add(1);
+                    } else {
+                        entry.0 = size;
+                        entry.1 = 1;
+                    }
+                    entry.1
+                };
+                if stable_ticks >= 2 {
+                    self.watch_folder_dispatched.insert(path.clone());
+                    let last_idx = preset_ids.len().saturating_sub(1);
+                    for (idx, pid) in preset_ids.iter().enumerate() {
+                        let move_spec = if wf.move_source_to_subdir && idx == last_idx {
+                            Some((path.clone(), folder.join("Source")))
+                        } else {
+                            None
+                        };
+                        if self
+                            .enqueue_encoder_file_job(
+                                path.clone(),
+                                pid,
+                                Some(out_dir.clone()),
+                                None,
+                                None,
+                                false,
+                                move_spec,
+                            )
+                            .is_some()
+                        {
+                            enqueued_any = true;
+                        }
+                    }
+                }
+            }
+        }
+        if enqueued_any {
+            let _ = self.encoder_queue.start();
+        }
+    }
+
+    fn save_watch_folders(&self) {
+        if let Some(parent) = self.watch_folders_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = self.watch_folders.to_json_pretty() {
+            let _ = std::fs::write(&self.watch_folders_path, json);
+        }
+    }
 }
 
 /// Synthesizes deterministic mono speech-cadence PCM bursts for offline VAD / waveform demos.
@@ -2875,13 +3651,13 @@ impl eframe::App for AppController {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_ui_commands();
         self.poll_ai_job_events();
+        self.poll_watch_folders_if_due();
         self.advance_playback_clock();
 
         let snap = self.build_snapshot();
         self.ui.render(ctx, &snap);
 
-        // Request smooth repaint only inside an active workspace during playback or live AI jobs.
-        // While on AppScreen::Home, idle CPU/GPU usage stays near zero.
+        // Request smooth repaint when playing, running AI jobs, or transcoding in background queue.
         let has_pending_ai = self
             .project
             .active_sequence()
@@ -2889,7 +3665,10 @@ impl eframe::App for AppController {
             .iter()
             .flat_map(|t| t.clips.iter())
             .any(|c| matches!(c.kind, ClipKind::PendingPlaceholder(_)));
-        if self.app_screen != AppScreen::Home && (self.is_playing || has_pending_ai) {
+        let has_active_encode = snap.encoder_summary.active > 0;
+        if (self.app_screen != AppScreen::Home && (self.is_playing || has_pending_ai))
+            || has_active_encode
+        {
             ctx.request_repaint();
         }
     }
@@ -2987,6 +3766,112 @@ fn resolve_recent_projects_path(project_dir: &Path) -> PathBuf {
     }
 }
 
+fn resolve_watch_folders_path(project_dir: &Path) -> PathBuf {
+    #[cfg(test)]
+    {
+        project_dir.join(".watch_folders.json")
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("EditorHub").join("watch_folders.json"))
+            .unwrap_or_else(|| project_dir.join(".watch_folders.json"))
+    }
+}
+
+fn resolve_custom_presets_dir(project_dir: &Path) -> PathBuf {
+    #[cfg(test)]
+    {
+        project_dir.join("custom_encoder_presets")
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join("EditorHub").join("encoder_presets"))
+            .unwrap_or_else(|| project_dir.join("custom_encoder_presets"))
+    }
+}
+
+fn load_encoder_presets(project_dir: &Path) -> Vec<EncoderPreset> {
+    let mut dirs = vec![project_dir.join("presets").join("encoder")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            dirs.push(exe_dir.join("presets").join("encoder"));
+        }
+    }
+    dirs.push(resolve_custom_presets_dir(project_dir));
+
+    let mut presets: Vec<EncoderPreset> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            })
+            .collect();
+        files.sort();
+        for f in files {
+            if let Ok(raw) = std::fs::read_to_string(&f) {
+                if let Ok(preset) = EncoderPreset::from_json_str(&raw) {
+                    if preset.validate().is_ok() && seen.insert(preset.id.clone()) {
+                        presets.push(preset);
+                    }
+                }
+            }
+        }
+    }
+
+    if presets.is_empty() {
+        let embedded = [
+            include_str!("../../../presets/encoder/h264_1080p_hq.json"),
+            include_str!("../../../presets/encoder/vertical_9x16_short.json"),
+            include_str!("../../../presets/encoder/prores_422_proxy.json"),
+            include_str!("../../../presets/encoder/png_image_sequence.json"),
+            include_str!("../../../presets/encoder/wav_48k_24bit_master.json"),
+            include_str!("../../../presets/encoder/aac_256k.json"),
+        ];
+        for raw in embedded {
+            if let Ok(preset) = EncoderPreset::from_json_str(raw) {
+                if seen.insert(preset.id.clone()) {
+                    presets.push(preset);
+                }
+            }
+        }
+    }
+    presets
+}
+
+fn build_encoder_hw_summary() -> String {
+    match probe_encoder_capabilities() {
+        Ok(caps) => {
+            if !caps.ffmpeg_enabled {
+                return "SW Fallback (WAV/PNG)".to_string();
+            }
+            let hw: Vec<String> = caps
+                .codecs
+                .iter()
+                .filter(|c| c.available && c.is_hardware)
+                .map(|c| c.codec_name.clone())
+                .take(4)
+                .collect();
+            if !hw.is_empty() {
+                format!("HW: {}", hw.join(", "))
+            } else {
+                let sw_count = caps.codecs.iter().filter(|c| c.available).count();
+                format!("SW FFmpeg ({sw_count} codecs)")
+            }
+        }
+        Err(_) => "Encoder Probe Unavailable".to_string(),
+    }
+}
+
 fn format_utc_timestamp_now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3063,17 +3948,26 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         assert_eq!(pic_snap.app_screen, AppScreen::Workspace(WorkspaceMode::Picture));
         assert!(pic_snap.photo_frame.is_some());
 
+        ctrl.cmd_tx
+            .send(UiCommand::SwitchWorkspace(WorkspaceMode::Encoder))
+            .unwrap();
+        ctrl.process_ui_commands();
+        let enc_snap = ctrl.build_snapshot();
+        assert_eq!(enc_snap.app_screen, AppScreen::Workspace(WorkspaceMode::Encoder));
+        assert!(!enc_snap.encoder_presets.is_empty());
+
         ctrl.cmd_tx.send(UiCommand::ReturnHome).unwrap();
         ctrl.process_ui_commands();
         let back_home = ctrl.build_snapshot();
         assert_eq!(back_home.app_screen, AppScreen::Home);
 
         println!(
-            "[PASS] nle-app headless smoke OK (Home->Video->Audio->Picture->Home, C++20 v{}.{}.{}, plugins={}, preview={}x{})",
+            "[PASS] nle-app headless smoke OK (Home->Video->Audio->Picture->Encoder->Home, C++20 v{}.{}.{}, plugins={}, presets={}, preview={}x{})",
             video_snap.engine_version.0,
             video_snap.engine_version.1,
             video_snap.engine_version.2,
             video_snap.plugins.len(),
+            enc_snap.encoder_presets.len(),
             preview.width,
             preview.height
         );
@@ -3097,6 +3991,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             "video" => Some(AppScreen::Workspace(WorkspaceMode::Video)),
             "audio" => Some(AppScreen::Workspace(WorkspaceMode::Audio)),
             "picture" | "photo" => Some(AppScreen::Workspace(WorkspaceMode::Picture)),
+            "encoder" | "queue" => Some(AppScreen::Workspace(WorkspaceMode::Encoder)),
             _ => None,
         });
 
@@ -4071,6 +4966,108 @@ DOMAIN_MAX 1.0 1.0 1.0
         let snap = ctrl.build_snapshot();
         assert!(snap.preview_frame.is_some());
         assert!(snap.available_luts.iter().any(|n| n == "warm_test"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s12_encoder_send_timeline_fanout_and_watch_folder_end_to_end() {
+        let dir = make_temp_project_dir("s12_encoder");
+        let mut ctrl = AppController::new(dir.clone()).expect("init app");
+        assert!(!ctrl.encoder_presets.is_empty());
+
+        // 1. Send active timeline to Media Encoder (uses H.264 preset)
+        ctrl.cmd_tx
+            .send(UiCommand::EncoderSendTimeline {
+                preset_id: "h264_1080p_hq".to_string(),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let snap1 = ctrl.build_snapshot();
+        assert_eq!(snap1.encoder_jobs.len(), 1);
+        let first_job_id = snap1.encoder_jobs[0].job_id;
+
+        // 2. Fan-out a second output (24-bit WAV) from the first job
+        ctrl.cmd_tx
+            .send(UiCommand::EncoderAddOutputToJob {
+                job_id: first_job_id,
+                preset_id: "wav_48k_24bit_master".to_string(),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let snap2 = ctrl.build_snapshot();
+        assert_eq!(snap2.encoder_jobs.len(), 2);
+
+        // Wait up to 15s for both background jobs to complete
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let mut both_done = false;
+        while Instant::now() < deadline {
+            let s = ctrl.build_snapshot();
+            if s.encoder_summary.completed >= 2 {
+                both_done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        assert!(both_done, "expected timeline + fan-out encoder jobs to finish");
+
+        // Verify output files exist on disk
+        let done_snap = ctrl.build_snapshot();
+        for job in &done_snap.encoder_jobs {
+            assert!(
+                Path::new(&job.output_path).exists(),
+                "expected output file {}",
+                job.output_path
+            );
+        }
+
+        // 3. Watch Folder 2-tick stability check + auto-enqueue + Source/ move
+        let watch_in = dir.join("watch_in");
+        let watch_out = dir.join("watch_out");
+        std::fs::create_dir_all(&watch_in).unwrap();
+        let wav_src = watch_in.join("incoming.wav");
+        export_wav_file(
+            &wav_src.to_string_lossy(),
+            &ctrl.spectral_pcm[..4800 * 2],
+            48_000,
+            2,
+        )
+        .unwrap();
+
+        ctrl.cmd_tx
+            .send(UiCommand::EncoderAddWatchFolder {
+                folder_path: watch_in.to_string_lossy().into_owned(),
+                output_dir: watch_out.to_string_lossy().into_owned(),
+                preset_id: "wav_48k_24bit_master".to_string(),
+                move_source_to_subdir: true,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+
+        // Tick 1: observes file size, must NOT enqueue yet (needs 2 consecutive stable ticks)
+        ctrl.scan_watch_folders_once();
+        assert_eq!(ctrl.build_snapshot().encoder_jobs.len(), 2);
+
+        // Tick 2: size stable across 2 ticks -> auto-enqueues & starts
+        ctrl.scan_watch_folders_once();
+        assert_eq!(ctrl.build_snapshot().encoder_jobs.len(), 3);
+
+        // Wait for watch-folder job to finish and move source to watch_in/Source/incoming.wav
+        let wf_deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let mut wf_done = false;
+        while Instant::now() < wf_deadline {
+            let s = ctrl.build_snapshot();
+            if s.encoder_summary.completed >= 3 {
+                wf_done = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(wf_done, "expected watch-folder job to complete");
+        assert!(
+            watch_in.join("Source").join("incoming.wav").exists(),
+            "expected completed watch-folder source to be moved into Source/"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

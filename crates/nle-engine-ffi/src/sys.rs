@@ -962,4 +962,185 @@ extern "C" {
         src_height: u32,
         opacity: f32,
     ) -> NleStatus;
+
+    /* ==================== Wave-3: Media Encoder Queue ==================== */
+    pub fn nle_encoder_probe_capabilities(out_caps: *mut NleEncoderCapabilities) -> NleStatus;
+    pub fn nle_encoder_queue_create(
+        max_concurrency: u32,
+        out_handle: *mut *mut NleEncoderQueueHandle,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_destroy(handle: *mut NleEncoderQueueHandle);
+    pub fn nle_encoder_queue_set_concurrency(
+        handle: *mut NleEncoderQueueHandle,
+        max_concurrency: u32,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_submit(
+        handle: *mut NleEncoderQueueHandle,
+        config: *const NleEncoderJobConfig,
+        out_job_id: *mut u64,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_submit_frames(
+        handle: *mut NleEncoderQueueHandle,
+        config: *const NleEncoderJobConfig,
+        rgba_frames: *const *const u8,
+        frame_count: u32,
+        src_width: u32,
+        src_height: u32,
+        interleaved_stereo_pcm: *const f32,
+        audio_frames: usize,
+        out_job_id: *mut u64,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_start(handle: *mut NleEncoderQueueHandle) -> NleStatus;
+    pub fn nle_encoder_queue_pause_all(handle: *mut NleEncoderQueueHandle) -> NleStatus;
+    pub fn nle_encoder_queue_resume_all(handle: *mut NleEncoderQueueHandle) -> NleStatus;
+    pub fn nle_encoder_queue_pause_job(
+        handle: *mut NleEncoderQueueHandle,
+        job_id: u64,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_resume_job(
+        handle: *mut NleEncoderQueueHandle,
+        job_id: u64,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_cancel_job(
+        handle: *mut NleEncoderQueueHandle,
+        job_id: u64,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_retry_job(
+        handle: *mut NleEncoderQueueHandle,
+        job_id: u64,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_move_job(
+        handle: *mut NleEncoderQueueHandle,
+        job_id: u64,
+        target_index: u32,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_clear_finished(handle: *mut NleEncoderQueueHandle) -> NleStatus;
+    pub fn nle_encoder_queue_get_job_telemetry(
+        handle: *const NleEncoderQueueHandle,
+        job_id: u64,
+        out_tel: *mut NleEncoderJobTelemetry,
+    ) -> NleStatus;
+    pub fn nle_encoder_queue_snapshot(
+        handle: *const NleEncoderQueueHandle,
+        out_items: *mut NleEncoderJobTelemetry,
+        max_items: usize,
+        out_count: *mut usize,
+    ) -> NleStatus;
+}
+
+#[repr(C)]
+pub struct NleEncoderQueueHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NleEncoderVideoCodec {
+    H264 = 0,
+    Hevc = 1,
+    ProRes422Proxy = 2,
+    Dnxhd = 3,
+    Vp9 = 4,
+    Av1 = 5,
+    Gif = 6,
+    PngSequence = 7,
+    None = 8,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NleEncoderAudioCodec {
+    Aac = 0,
+    Flac = 1,
+    PcmS24Le = 2,
+    Opus = 3,
+    Mp2 = 4,
+    Mp3 = 5,
+    None = 6,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NleEncoderRateControl {
+    Vbr = 0,
+    Cbr = 1,
+    Crf = 2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NleEncoderScaleMode {
+    FitLetterbox = 0,
+    FillCrop = 1,
+    Stretch = 2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NleEncoderJobState {
+    Queued = 0,
+    Running = 1,
+    Paused = 2,
+    Completed = 3,
+    Failed = 4,
+    Cancelled = 5,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleEncoderCodecCap {
+    pub codec_name: [c_char; 32],
+    pub family: [c_char; 16],
+    pub is_hardware: u32,
+    pub available: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleEncoderCapabilities {
+    pub ffmpeg_enabled: u32,
+    pub count: u32,
+    pub codecs: [NleEncoderCodecCap; 24],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleEncoderJobConfig {
+    pub input_path_utf8: *const c_char,
+    pub output_path_utf8: *const c_char,
+    pub container_format: *const c_char,
+    pub video_codec: NleEncoderVideoCodec,
+    pub audio_codec: NleEncoderAudioCodec,
+    pub width: u32,
+    pub height: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub scale_mode: NleEncoderScaleMode,
+    pub rate_control: NleEncoderRateControl,
+    pub video_bitrate_kbps: u32,
+    pub crf: u32,
+    pub audio_sample_rate: u32,
+    pub audio_channels: u32,
+    pub audio_bitrate_kbps: u32,
+    pub lut_cube_path_utf8: *const c_char,
+    pub watermark_text_utf8: *const c_char,
+    pub burn_timecode: u32,
+    pub synthetic_frame_count: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleEncoderJobTelemetry {
+    pub job_id: u64,
+    pub state: NleEncoderJobState,
+    pub progress_pct: f32,
+    pub fps: f32,
+    pub speed_x: f32,
+    pub elapsed_sec: f64,
+    pub eta_sec: f64,
+    pub output_bytes: u64,
+    pub is_hardware: u32,
+    pub _pad: u32,
+    pub selected_encoder: [c_char; 32],
+    pub error_message: [c_char; 192],
 }

@@ -250,16 +250,17 @@ impl HomeHubState {
 
                     ui.add_space(16.0);
 
-                    // Three equal-width mode entry cards
-                    let avail_w = ui.available_width().max(640.0);
-                    let gap = 16.0_f32;
-                    let card_w = ((avail_w - gap * 2.0) / 3.0).max(200.0);
+                    // Four equal-width mode entry cards (Video / Audio / Picture / Encoder)
+                    let avail_w = ui.available_width().max(760.0);
+                    let gap = 14.0_f32;
+                    let card_w = ((avail_w - gap * 3.0) / 4.0).max(175.0);
 
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         self.render_video_card(ui, card_w, cmd_tx);
                         self.render_audio_card(ui, card_w, cmd_tx);
                         self.render_picture_card(ui, card_w, cmd_tx);
+                        self.render_encoder_card(ui, card_w, snap, cmd_tx);
                     });
 
                     ui.add_space(20.0);
@@ -565,6 +566,57 @@ impl HomeHubState {
         }
     }
 
+    fn render_encoder_card(
+        &mut self,
+        ui: &mut Ui,
+        width: f32,
+        snap: &UiSnapshot,
+        cmd_tx: &Sender<UiCommand>,
+    ) {
+        let queue_line = if snap.encoder_summary.total == 0 {
+            "Queue idle · HW-first H.264/HEVC, ProRes, VP9, WAV".to_string()
+        } else {
+            format!(
+                "Queue {}/{} · {:.0}% ({} presets)",
+                snap.encoder_summary.completed,
+                snap.encoder_summary.total,
+                snap.encoder_summary.overall_progress_pct,
+                snap.encoder_presets.len()
+            )
+        };
+        Self::render_mode_card(
+            ui,
+            "home_card_encoder",
+            width,
+            Color32::from_rgb(255, 159, 10),
+            Icon::Encoder,
+            "MEDIA ENCODER",
+            "Encoder",
+            "Background batch transcoding queue, Watch Folders, multi-output presets & HW encode.",
+            |ui| {
+                ui.label(
+                    RichText::new(queue_line)
+                        .monospace()
+                        .size(LayoutMetrics::CAPTION_SIZE)
+                        .color(FluentPalette::TEXT_SECONDARY),
+                );
+                ui.add_space(12.0);
+                if secondary_button(ui, Some(Icon::Encoder), "Open Queue", true).clicked() {
+                    let _ = cmd_tx.send(UiCommand::EnterWorkspace {
+                        mode: WorkspaceMode::Encoder,
+                        preset: None,
+                    });
+                }
+            },
+            || {
+                let _ = cmd_tx.send(UiCommand::EnterWorkspace {
+                    mode: WorkspaceMode::Encoder,
+                    preset: None,
+                });
+            },
+        );
+    }
+
     fn render_recent_projects(&self, ui: &mut Ui, snap: &UiSnapshot, cmd_tx: &Sender<UiCommand>) {
         ui.horizontal(|ui| {
             panel_section_header(ui, "Recent Projects");
@@ -634,6 +686,7 @@ impl HomeHubState {
                         WorkspaceMode::Video => FluentPalette::ACCENT_LIGHT,
                         WorkspaceMode::Audio => FluentPalette::CLIP_AUDIO_ACCENT,
                         WorkspaceMode::Picture => FluentPalette::CLIP_MIDI_ACCENT,
+                        WorkspaceMode::Encoder => FluentPalette::TEXT_PRIMARY,
                     };
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {

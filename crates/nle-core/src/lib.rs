@@ -4,6 +4,7 @@
 //! Strictly pure Rust with zero GPU, UI, FFI, audio, media, or network dependencies.
 
 pub mod commands;
+pub mod encoder;
 pub mod midi;
 pub mod model;
 pub mod subtitles;
@@ -15,6 +16,9 @@ pub use commands::{
     MarkPlaceholderFailedCommand, MoveClipCommand, ReplaceSubtitlesCommand, SetBezierMaskCommand,
     SetHslSecondaryCommand, SetProxyMediaCommand, SetSmartMatteCommand, SetTrackAudioMixerCommand,
     SplitClipCommand, SwapPlaceholderToMediaCommand, UndoStack,
+};
+pub use encoder::{
+    is_supported_encoder_input_ext, EncoderPreset, WatchFolderConfig, WatchFolderList,
 };
 pub use midi::{
     AddMidiNoteCommand, AddTrackCommand, DeleteMidiCcEventCommand, DeleteMidiNoteCommand,

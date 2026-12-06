@@ -1954,6 +1954,360 @@ pub fn composite_overlay_rgba8(
     })
 }
 
+/* ==================== Wave-3: Media Encoder Batch Transcoding Queue ==================== */
+
+pub use sys::{
+    NleEncoderAudioCodec as EncoderAudioCodec, NleEncoderJobState as EncoderJobState,
+    NleEncoderRateControl as EncoderRateControl, NleEncoderScaleMode as EncoderScaleMode,
+    NleEncoderVideoCodec as EncoderVideoCodec,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderCodecCap {
+    pub codec_name: String,
+    pub family: String,
+    pub is_hardware: bool,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderCapabilities {
+    pub ffmpeg_enabled: bool,
+    pub codecs: Vec<EncoderCodecCap>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EncoderJobConfig {
+    pub input_path: Option<String>,
+    pub output_path: String,
+    pub container_format: String,
+    pub video_codec: EncoderVideoCodec,
+    pub audio_codec: EncoderAudioCodec,
+    pub width: u32,
+    pub height: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub scale_mode: EncoderScaleMode,
+    pub rate_control: EncoderRateControl,
+    pub video_bitrate_kbps: u32,
+    pub crf: u32,
+    pub audio_sample_rate: u32,
+    pub audio_channels: u32,
+    pub audio_bitrate_kbps: u32,
+    pub lut_cube_path: Option<String>,
+    pub watermark_text: Option<String>,
+    pub burn_timecode: bool,
+    pub synthetic_frame_count: u32,
+}
+
+impl EncoderJobConfig {
+    pub fn from_preset(
+        preset: &nle_core::EncoderPreset,
+        input_path: Option<String>,
+        output_path: String,
+    ) -> Self {
+        let video_codec = match preset.video_codec.as_str() {
+            "h264" => EncoderVideoCodec::H264,
+            "hevc" => EncoderVideoCodec::Hevc,
+            "prores_422_proxy" => EncoderVideoCodec::ProRes422Proxy,
+            "dnxhd" => EncoderVideoCodec::Dnxhd,
+            "vp9" => EncoderVideoCodec::Vp9,
+            "av1" => EncoderVideoCodec::Av1,
+            "gif" => EncoderVideoCodec::Gif,
+            "png_sequence" => EncoderVideoCodec::PngSequence,
+            _ => EncoderVideoCodec::None,
+        };
+        let audio_codec = match preset.audio_codec.as_str() {
+            "aac" => EncoderAudioCodec::Aac,
+            "flac" => EncoderAudioCodec::Flac,
+            "pcm_s24le" => EncoderAudioCodec::PcmS24Le,
+            "opus" => EncoderAudioCodec::Opus,
+            "mp2" => EncoderAudioCodec::Mp2,
+            "mp3" => EncoderAudioCodec::Mp3,
+            _ => EncoderAudioCodec::None,
+        };
+        let scale_mode = match preset.scale_mode.as_str() {
+            "fill_crop" => EncoderScaleMode::FillCrop,
+            "stretch" => EncoderScaleMode::Stretch,
+            _ => EncoderScaleMode::FitLetterbox,
+        };
+        let rate_control = match preset.rate_control.as_str() {
+            "cbr" => EncoderRateControl::Cbr,
+            "crf" => EncoderRateControl::Crf,
+            _ => EncoderRateControl::Vbr,
+        };
+        Self {
+            input_path,
+            output_path,
+            container_format: preset.container.clone(),
+            video_codec,
+            audio_codec,
+            width: preset.width,
+            height: preset.height,
+            fps_num: preset.fps_num.max(1),
+            fps_den: preset.fps_den.max(1),
+            scale_mode,
+            rate_control,
+            video_bitrate_kbps: preset.video_bitrate_kbps,
+            crf: preset.crf,
+            audio_sample_rate: preset.audio_sample_rate,
+            audio_channels: preset.audio_channels,
+            audio_bitrate_kbps: preset.audio_bitrate_kbps,
+            lut_cube_path: if preset.lut_cube_path.trim().is_empty() {
+                None
+            } else {
+                Some(preset.lut_cube_path.clone())
+            },
+            watermark_text: if preset.watermark_text.trim().is_empty() {
+                None
+            } else {
+                Some(preset.watermark_text.clone())
+            },
+            burn_timecode: preset.burn_timecode,
+            synthetic_frame_count: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct EncoderJobTelemetry {
+    pub job_id: u64,
+    pub state: EncoderJobState,
+    pub progress_pct: f32,
+    pub fps: f32,
+    pub speed_x: f32,
+    pub elapsed_sec: f64,
+    pub eta_sec: f64,
+    pub output_bytes: u64,
+    pub is_hardware: bool,
+    pub selected_encoder: String,
+    pub error_message: String,
+}
+
+fn cbuf_to_string(buf: &[std::os::raw::c_char]) -> String {
+    let bytes: Vec<u8> = buf
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| c as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn telemetry_from_raw(raw: &sys::NleEncoderJobTelemetry) -> EncoderJobTelemetry {
+    EncoderJobTelemetry {
+        job_id: raw.job_id,
+        state: raw.state,
+        progress_pct: raw.progress_pct,
+        fps: raw.fps,
+        speed_x: raw.speed_x,
+        elapsed_sec: raw.elapsed_sec,
+        eta_sec: raw.eta_sec,
+        output_bytes: raw.output_bytes,
+        is_hardware: raw.is_hardware != 0,
+        selected_encoder: cbuf_to_string(&raw.selected_encoder),
+        error_message: cbuf_to_string(&raw.error_message),
+    }
+}
+
+pub fn probe_encoder_capabilities() -> Result<EncoderCapabilities, EngineError> {
+    let mut raw: sys::NleEncoderCapabilities = unsafe { std::mem::zeroed() };
+    check_status(unsafe { sys::nle_encoder_probe_capabilities(&mut raw) })?;
+    let count = (raw.count as usize).min(raw.codecs.len());
+    let mut codecs = Vec::with_capacity(count);
+    for c in &raw.codecs[..count] {
+        codecs.push(EncoderCodecCap {
+            codec_name: cbuf_to_string(&c.codec_name),
+            family: cbuf_to_string(&c.family),
+            is_hardware: c.is_hardware != 0,
+            available: c.available != 0,
+        });
+    }
+    Ok(EncoderCapabilities {
+        ffmpeg_enabled: raw.ffmpeg_enabled != 0,
+        codecs,
+    })
+}
+
+pub struct EncoderQueue {
+    raw: NonNull<sys::NleEncoderQueueHandle>,
+}
+
+unsafe impl Send for EncoderQueue {}
+unsafe impl Sync for EncoderQueue {}
+
+impl EncoderQueue {
+    pub fn new(max_concurrency: u32) -> Result<Self, EngineError> {
+        let mut ptr = ptr::null_mut();
+        check_status(unsafe { sys::nle_encoder_queue_create(max_concurrency, &mut ptr) })?;
+        let raw = NonNull::new(ptr).ok_or(EngineError::Internal)?;
+        Ok(Self { raw })
+    }
+
+    pub fn set_concurrency(&self, max_concurrency: u32) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_encoder_queue_set_concurrency(self.raw.as_ptr(), max_concurrency)
+        })
+    }
+
+    fn with_raw_config<F, R>(cfg: &EncoderJobConfig, f: F) -> Result<R, EngineError>
+    where
+        F: FnOnce(&sys::NleEncoderJobConfig) -> Result<R, EngineError>,
+    {
+        let c_in = match &cfg.input_path {
+            Some(s) if !s.is_empty() => Some(CString::new(s.as_str()).map_err(|_| EngineError::InteriorNul)?),
+            _ => None,
+        };
+        let c_out = CString::new(cfg.output_path.as_str()).map_err(|_| EngineError::InteriorNul)?;
+        let c_fmt = CString::new(cfg.container_format.as_str()).map_err(|_| EngineError::InteriorNul)?;
+        let c_lut = match &cfg.lut_cube_path {
+            Some(s) if !s.is_empty() => Some(CString::new(s.as_str()).map_err(|_| EngineError::InteriorNul)?),
+            _ => None,
+        };
+        let c_wm = match &cfg.watermark_text {
+            Some(s) if !s.is_empty() => Some(CString::new(s.as_str()).map_err(|_| EngineError::InteriorNul)?),
+            _ => None,
+        };
+        let raw = sys::NleEncoderJobConfig {
+            input_path_utf8: c_in.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+            output_path_utf8: c_out.as_ptr(),
+            container_format: c_fmt.as_ptr(),
+            video_codec: cfg.video_codec,
+            audio_codec: cfg.audio_codec,
+            width: cfg.width,
+            height: cfg.height,
+            fps_num: cfg.fps_num,
+            fps_den: cfg.fps_den,
+            scale_mode: cfg.scale_mode,
+            rate_control: cfg.rate_control,
+            video_bitrate_kbps: cfg.video_bitrate_kbps,
+            crf: cfg.crf,
+            audio_sample_rate: cfg.audio_sample_rate,
+            audio_channels: cfg.audio_channels,
+            audio_bitrate_kbps: cfg.audio_bitrate_kbps,
+            lut_cube_path_utf8: c_lut.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+            watermark_text_utf8: c_wm.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+            burn_timecode: u32::from(cfg.burn_timecode),
+            synthetic_frame_count: cfg.synthetic_frame_count,
+        };
+        f(&raw)
+    }
+
+    pub fn submit(&self, cfg: &EncoderJobConfig) -> Result<u64, EngineError> {
+        Self::with_raw_config(cfg, |raw| {
+            let mut job_id: u64 = 0;
+            check_status(unsafe {
+                sys::nle_encoder_queue_submit(self.raw.as_ptr(), raw, &mut job_id)
+            })?;
+            Ok(job_id)
+        })
+    }
+
+    pub fn submit_frames(
+        &self,
+        cfg: &EncoderJobConfig,
+        rgba_frames: &[&[u8]],
+        src_width: u32,
+        src_height: u32,
+        interleaved_stereo_pcm: &[f32],
+    ) -> Result<u64, EngineError> {
+        let expected_frame_bytes = (src_width as usize)
+            .checked_mul(src_height as usize)
+            .and_then(|p| p.checked_mul(4))
+            .ok_or(EngineError::InvalidArg)?;
+        if !rgba_frames.is_empty() {
+            if expected_frame_bytes == 0 || rgba_frames.iter().any(|f| f.len() < expected_frame_bytes) {
+                return Err(EngineError::InvalidArg);
+            }
+        }
+        let ptrs: Vec<*const u8> = rgba_frames.iter().map(|f| f.as_ptr()).collect();
+        let audio_frames = interleaved_stereo_pcm.len() / 2;
+        Self::with_raw_config(cfg, |raw| {
+            let mut job_id: u64 = 0;
+            check_status(unsafe {
+                sys::nle_encoder_queue_submit_frames(
+                    self.raw.as_ptr(),
+                    raw,
+                    if ptrs.is_empty() { ptr::null() } else { ptrs.as_ptr() },
+                    ptrs.len() as u32,
+                    src_width,
+                    src_height,
+                    if audio_frames == 0 {
+                        ptr::null()
+                    } else {
+                        interleaved_stereo_pcm.as_ptr()
+                    },
+                    audio_frames,
+                    &mut job_id,
+                )
+            })?;
+            Ok(job_id)
+        })
+    }
+
+    pub fn start(&self) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_start(self.raw.as_ptr()) })
+    }
+
+    pub fn pause_all(&self) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_pause_all(self.raw.as_ptr()) })
+    }
+
+    pub fn resume_all(&self) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_resume_all(self.raw.as_ptr()) })
+    }
+
+    pub fn pause_job(&self, job_id: u64) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_pause_job(self.raw.as_ptr(), job_id) })
+    }
+
+    pub fn resume_job(&self, job_id: u64) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_resume_job(self.raw.as_ptr(), job_id) })
+    }
+
+    pub fn cancel_job(&self, job_id: u64) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_cancel_job(self.raw.as_ptr(), job_id) })
+    }
+
+    pub fn retry_job(&self, job_id: u64) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_retry_job(self.raw.as_ptr(), job_id) })
+    }
+
+    pub fn move_job(&self, job_id: u64, target_index: u32) -> Result<(), EngineError> {
+        check_status(unsafe {
+            sys::nle_encoder_queue_move_job(self.raw.as_ptr(), job_id, target_index)
+        })
+    }
+
+    pub fn clear_finished(&self) -> Result<(), EngineError> {
+        check_status(unsafe { sys::nle_encoder_queue_clear_finished(self.raw.as_ptr()) })
+    }
+
+    pub fn job_telemetry(&self, job_id: u64) -> Result<EncoderJobTelemetry, EngineError> {
+        let mut raw: sys::NleEncoderJobTelemetry = unsafe { std::mem::zeroed() };
+        check_status(unsafe {
+            sys::nle_encoder_queue_get_job_telemetry(self.raw.as_ptr(), job_id, &mut raw)
+        })?;
+        Ok(telemetry_from_raw(&raw))
+    }
+
+    pub fn snapshot(&self, max_items: usize) -> Result<Vec<EncoderJobTelemetry>, EngineError> {
+        let cap = max_items.max(1);
+        let mut buf: Vec<sys::NleEncoderJobTelemetry> =
+            vec![unsafe { std::mem::zeroed() }; cap];
+        let mut count: usize = 0;
+        check_status(unsafe {
+            sys::nle_encoder_queue_snapshot(self.raw.as_ptr(), buf.as_mut_ptr(), cap, &mut count)
+        })?;
+        Ok(buf[..count.min(cap)].iter().map(telemetry_from_raw).collect())
+    }
+}
+
+impl Drop for EncoderQueue {
+    fn drop(&mut self) {
+        unsafe { sys::nle_encoder_queue_destroy(self.raw.as_ptr()) }
+    }
+}
+
 impl Drop for Vst3Plugin {
     fn drop(&mut self) {
         unsafe { sys::nle_vst3_unload_plugin(self.raw.as_ptr()) }
@@ -2343,5 +2697,56 @@ LUT_3D_SIZE 2
         rdoc.move_layer(2, 1).expect("move_layer");
         assert!(rdoc.layer_info(1).expect("info").name.contains("Copy"));
         rdoc.fill_rect(1, 10, 10, 32, 32, [0, 0, 0, 0]).expect("clear_rect");
+    }
+
+    #[test]
+    fn ffi_s10_s12_encoder_probe_and_background_queue_roundtrip() {
+        let caps = probe_encoder_capabilities().expect("probe caps");
+        assert!(caps.codecs.len() >= 16);
+        assert!(caps.codecs.iter().any(|c| c.available));
+
+        let queue = EncoderQueue::new(2).expect("create queue");
+        let out_mp4 = std::env::temp_dir().join("nle_ffi_s12_enc.mp4");
+        let _ = std::fs::remove_file(&out_mp4);
+        let cfg = EncoderJobConfig {
+            input_path: None,
+            output_path: out_mp4.to_string_lossy().to_string(),
+            container_format: "mp4".into(),
+            video_codec: EncoderVideoCodec::H264,
+            audio_codec: EncoderAudioCodec::Aac,
+            width: 320,
+            height: 180,
+            fps_num: 30,
+            fps_den: 1,
+            scale_mode: EncoderScaleMode::FitLetterbox,
+            rate_control: EncoderRateControl::Vbr,
+            video_bitrate_kbps: 1500,
+            crf: 22,
+            audio_sample_rate: 48_000,
+            audio_channels: 2,
+            audio_bitrate_kbps: 128,
+            lut_cube_path: None,
+            watermark_text: Some("FFI".into()),
+            burn_timecode: true,
+            synthetic_frame_count: 10,
+        };
+        let job_id = queue.submit(&cfg).expect("submit");
+        queue.start().expect("start");
+        let mut done = false;
+        for _ in 0..200 {
+            let tel = queue.job_telemetry(job_id).expect("tel");
+            if tel.state == EncoderJobState::Completed {
+                assert!(tel.progress_pct >= 99.9);
+                assert!(!tel.selected_encoder.is_empty());
+                assert!(tel.output_bytes > 16);
+                done = true;
+                break;
+            }
+            assert_ne!(tel.state, EncoderJobState::Failed, "failed: {}", tel.error_message);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(done, "encoder job should complete");
+        assert!(out_mp4.exists());
+        let _ = std::fs::remove_file(&out_mp4);
     }
 }
