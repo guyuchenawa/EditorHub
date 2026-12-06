@@ -853,6 +853,105 @@ void test_phase6_spectral_lufs_and_sparse_raster() {
     std::filesystem::remove(psd_path, ec);
 }
 
+void write_bytes(const std::filesystem::path& path, size_t nbytes, char fill) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    std::string payload(nbytes, fill);
+    out.write(payload.data(), static_cast<std::streamsize>(payload.size()));
+    out.close();
+    NLE_EXPECT(out.good());
+}
+
+void test_encoder_watch_folder_size_stable_enqueue() {
+    NLE_EXPECT(nle_encoder_watch_create(nullptr, nullptr) == NLE_ERR_INVALID_ARG);
+
+    std::error_code ec;
+    const auto watch_dir =
+        std::filesystem::temp_directory_path() / "nle_watch_folder_test";
+    std::filesystem::remove_all(watch_dir, ec);
+    std::filesystem::create_directories(watch_dir, ec);
+    NLE_EXPECT(std::filesystem::is_directory(watch_dir));
+
+    const std::string watch_dir_utf8 = watch_dir.string();
+    NleEncoderWatchConfig cfg{};
+    cfg.watch_dir_utf8 = watch_dir_utf8.c_str();
+    cfg.stable_polls = 2;
+    cfg.min_bytes = 1;
+    cfg.ignore_hidden = 1;
+
+    NleEncoderWatchHandle* watch = nullptr;
+    NLE_EXPECT(nle_encoder_watch_create(&cfg, &watch) == NLE_OK);
+    NLE_EXPECT(watch != nullptr);
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 0);
+    NLE_EXPECT(nle_encoder_watch_try_pop(watch, nullptr, 0, nullptr) == NLE_ERR_INVALID_ARG);
+
+    const auto growing = watch_dir / "clip_growing.mov";
+    const auto ready = watch_dir / "clip_ready.mov";
+    const auto partial = watch_dir / "clip_incomplete.mov.part";
+    const auto hidden = watch_dir / ".hidden_clip.mov";
+
+    write_bytes(growing, 64, 'a');
+    write_bytes(ready, 128, 'b');
+    write_bytes(partial, 256, 'c');
+    write_bytes(hidden, 256, 'd');
+
+    size_t newly = 99;
+    NLE_EXPECT(nle_encoder_watch_poll(watch, &newly) == NLE_OK);
+    // First sighting: stable_count=1 < 2 → nothing enqueued yet.
+    NLE_EXPECT(newly == 0);
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 0);
+
+    // Grow the in-flight file between polls so its stability resets.
+    write_bytes(growing, 96, 'a');
+    newly = 99;
+    NLE_EXPECT(nle_encoder_watch_poll(watch, &newly) == NLE_OK);
+    // ready is size-stable across 2 polls → enqueue once; growing reset; temps ignored.
+    NLE_EXPECT(newly == 1);
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 1);
+
+    char path_buf[4096];
+    size_t path_len = 0;
+    NLE_EXPECT(nle_encoder_watch_try_pop(watch, path_buf, sizeof(path_buf), &path_len) == NLE_OK);
+    NLE_EXPECT(path_len > 0);
+    NLE_EXPECT(std::filesystem::path(path_buf).filename() == "clip_ready.mov");
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 0);
+
+    // Growth-reset poll already counted as stable_count=1; next identical poll
+    // reaches stable_polls=2 and enqueues the formerly growing file.
+    newly = 99;
+    NLE_EXPECT(nle_encoder_watch_poll(watch, &newly) == NLE_OK);
+    NLE_EXPECT(newly == 1);
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 1);
+    path_len = 0;
+    NLE_EXPECT(nle_encoder_watch_try_pop(watch, path_buf, sizeof(path_buf), &path_len) == NLE_OK);
+    NLE_EXPECT(std::filesystem::path(path_buf).filename() == "clip_growing.mov");
+
+    // Already-enqueued stable files must not re-enqueue on further polls.
+    newly = 99;
+    NLE_EXPECT(nle_encoder_watch_poll(watch, &newly) == NLE_OK);
+    NLE_EXPECT(newly == 0);
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 0);
+
+    // forget() allows a future re-drop of the same path to enqueue again.
+    NLE_EXPECT(nle_encoder_watch_forget(watch, path_buf) == NLE_OK);
+    newly = 99;
+    NLE_EXPECT(nle_encoder_watch_poll(watch, &newly) == NLE_OK); // count=1
+    NLE_EXPECT(newly == 0);
+    newly = 99;
+    NLE_EXPECT(nle_encoder_watch_poll(watch, &newly) == NLE_OK); // count=2 → enqueue
+    NLE_EXPECT(newly == 1);
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 1);
+    nle_encoder_watch_clear_pending(watch);
+    NLE_EXPECT(nle_encoder_watch_pending_count(watch) == 0);
+
+    // Missing directory / null guards
+    NLE_EXPECT(nle_encoder_watch_poll(nullptr, &newly) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_encoder_watch_forget(nullptr, "x") == NLE_ERR_INVALID_ARG);
+
+    nle_encoder_watch_destroy(watch);
+    nle_encoder_watch_destroy(nullptr);
+    std::filesystem::remove_all(watch_dir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -869,6 +968,7 @@ int main() {
     test_phase5_eval_png_midi_synth_smf_bounce_and_export();
     test_tilestore_rasterlayer_cow_256();
     test_phase6_spectral_lufs_and_sparse_raster();
+    test_encoder_watch_folder_size_stable_enqueue();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "

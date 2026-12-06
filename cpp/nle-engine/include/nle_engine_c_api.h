@@ -31,6 +31,7 @@ typedef struct NleLutHandle NleLutHandle;
 typedef struct NleVst3PluginHandle NleVst3PluginHandle;
 typedef struct NleMidiEngineHandle NleMidiEngineHandle;
 typedef struct NleRasterDocHandle NleRasterDocHandle;
+typedef struct NleEncoderWatchHandle NleEncoderWatchHandle;
 
 /** Configuration for creating the core media/processing engine instance. */
 typedef struct NleEngineConfig {
@@ -895,6 +896,64 @@ size_t nle_raster_composite_len(const NleRasterDocHandle* handle);
 NleStatus nle_raster_export_png(NleRasterDocHandle* handle, const char* output_png_path_utf8);
 NleStatus nle_raster_export_psd(NleRasterDocHandle* handle, const char* output_psd_path_utf8);
 NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHandle** out_handle);
+
+/* ==================== Encoder watch-folder poller (size-stable enqueue) ==================== */
+
+/**
+ * Polls a directory and enqueues regular files only after their byte size has
+ * remained unchanged for `stable_polls` consecutive poll ticks.
+ * Incomplete suffixes (.part/.tmp/.download/…) and optional dotfiles are skipped.
+ */
+typedef struct NleEncoderWatchConfig {
+    /** Absolute or relative UTF-8 path of the directory to poll (required). */
+    const char* watch_dir_utf8;
+    /** Consecutive same-size polls required before enqueue (0 = default 2). */
+    uint32_t stable_polls;
+    /** Ignore files smaller than this many bytes (0 = default 1). */
+    uint64_t min_bytes;
+    /** 1 = skip hidden/dotfile basenames; 0 = include them. */
+    uint32_t ignore_hidden;
+} NleEncoderWatchConfig;
+
+NleStatus nle_encoder_watch_create(
+    const NleEncoderWatchConfig* config,
+    NleEncoderWatchHandle** out_handle
+);
+void nle_encoder_watch_destroy(NleEncoderWatchHandle* handle);
+
+/**
+ * Runs one poll tick. Optionally writes the number of newly enqueued paths
+ * into `out_newly_enqueued` (may be NULL).
+ */
+NleStatus nle_encoder_watch_poll(
+    NleEncoderWatchHandle* handle,
+    size_t* out_newly_enqueued
+);
+
+size_t nle_encoder_watch_pending_count(const NleEncoderWatchHandle* handle);
+
+/**
+ * Pops the next size-stable absolute path from the FIFO queue into `path_buf`.
+ * Returns NLE_ERR_IO when the queue is empty, NLE_ERR_OUT_OF_MEMORY when the
+ * path does not fit in `path_cap` (including NUL), NLE_ERR_INVALID_ARG on bad args.
+ */
+NleStatus nle_encoder_watch_try_pop(
+    NleEncoderWatchHandle* handle,
+    char* path_buf,
+    size_t path_cap,
+    size_t* out_len
+);
+
+/** Clears the pending FIFO without forgetting on-disk tracking state. */
+void nle_encoder_watch_clear_pending(NleEncoderWatchHandle* handle);
+
+/**
+ * Drops tracking + pending state for `path_utf8` so a later re-drop can enqueue.
+ */
+NleStatus nle_encoder_watch_forget(
+    NleEncoderWatchHandle* handle,
+    const char* path_utf8
+);
 
 #ifdef __cplusplus
 }

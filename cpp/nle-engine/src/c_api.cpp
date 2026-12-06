@@ -3,6 +3,7 @@
 #include "audio/audio_engine.hpp"
 #include "audio/spectral_engine.hpp"
 #include "audio/vst3_host.hpp"
+#include "encoder/watch_folder.hpp"
 #include "eval/timeline_eval.hpp"
 #include "media/media_engine.hpp"
 #include "midi/midi_engine.hpp"
@@ -15,10 +16,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <new>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 struct NleEngineHandle {
     std::unique_ptr<nle::media::MediaEngine> media;
@@ -48,6 +51,10 @@ struct NleVst3PluginHandle {
 
 struct NleRasterDocHandle {
     std::unique_ptr<nle::raster::RasterDocument> doc;
+};
+
+struct NleEncoderWatchHandle {
+    std::unique_ptr<nle::encoder::WatchFolderPoller> poller;
 };
 
 namespace {
@@ -1399,6 +1406,112 @@ NleStatus nle_raster_import_psd(const char* input_psd_path_utf8, NleRasterDocHan
             return st;
         }
         *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_encoder_watch_create(
+    const NleEncoderWatchConfig* config,
+    NleEncoderWatchHandle** out_handle
+) {
+    if (!config || !config->watch_dir_utf8 || !out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        nle::encoder::WatchFolderConfig cfg;
+        cfg.watch_dir = config->watch_dir_utf8;
+        cfg.stable_polls = config->stable_polls;
+        cfg.min_bytes = config->min_bytes;
+        cfg.ignore_hidden = config->ignore_hidden != 0;
+
+        std::error_code ec;
+        if (!std::filesystem::is_directory(cfg.watch_dir, ec) || ec) {
+            return NLE_ERR_IO;
+        }
+
+        auto h = std::make_unique<NleEncoderWatchHandle>();
+        h->poller = std::make_unique<nle::encoder::WatchFolderPoller>(std::move(cfg));
+        *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+void nle_encoder_watch_destroy(NleEncoderWatchHandle* handle) {
+    delete handle;
+}
+
+NleStatus nle_encoder_watch_poll(
+    NleEncoderWatchHandle* handle,
+    size_t* out_newly_enqueued
+) {
+    if (!handle || !handle->poller) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        const size_t n = handle->poller->poll();
+        if (out_newly_enqueued) {
+            *out_newly_enqueued = n;
+        }
+        return NLE_OK;
+    });
+}
+
+size_t nle_encoder_watch_pending_count(const NleEncoderWatchHandle* handle) {
+    if (!handle || !handle->poller) {
+        return 0;
+    }
+    return handle->poller->pending_count();
+}
+
+NleStatus nle_encoder_watch_try_pop(
+    NleEncoderWatchHandle* handle,
+    char* path_buf,
+    size_t path_cap,
+    size_t* out_len
+) {
+    if (!handle || !handle->poller || !path_buf || path_cap == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        std::string path;
+        if (!handle->poller->peek_front(path)) {
+            return NLE_ERR_IO;
+        }
+        if (out_len) {
+            *out_len = path.size();
+        }
+        if (path.size() + 1 > path_cap) {
+            return NLE_ERR_OUT_OF_MEMORY;
+        }
+        if (!handle->poller->try_pop(path)) {
+            return NLE_ERR_IO;
+        }
+        std::memcpy(path_buf, path.data(), path.size());
+        path_buf[path.size()] = '\0';
+        return NLE_OK;
+    });
+}
+
+void nle_encoder_watch_clear_pending(NleEncoderWatchHandle* handle) {
+    if (!handle || !handle->poller) {
+        return;
+    }
+    try {
+        handle->poller->clear_pending();
+    } catch (...) {
+    }
+}
+
+NleStatus nle_encoder_watch_forget(
+    NleEncoderWatchHandle* handle,
+    const char* path_utf8
+) {
+    if (!handle || !handle->poller || !path_utf8) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        handle->poller->forget(path_utf8);
         return NLE_OK;
     });
 }
