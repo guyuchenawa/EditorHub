@@ -66,6 +66,8 @@ fn main() {
         "src/eval/timeline_eval.cpp",
         "src/media/media_engine.hpp",
         "src/media/media_engine.cpp",
+        "src/media/encoder_job.hpp",
+        "src/media/encoder_job.cpp",
         "src/audio/audio_engine.hpp",
         "src/audio/audio_engine.cpp",
         "src/audio/audio_device_miniaudio.cpp",

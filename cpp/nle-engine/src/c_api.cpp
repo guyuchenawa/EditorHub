@@ -5,6 +5,7 @@
 #include "audio/vst3_host.hpp"
 #include "encoder/watch_folder.hpp"
 #include "eval/timeline_eval.hpp"
+#include "media/encoder_job.hpp"
 #include "media/media_engine.hpp"
 #include "midi/midi_engine.hpp"
 #include "midi/tsf_bridge.hpp"
@@ -51,6 +52,11 @@ struct NleVst3PluginHandle {
 
 struct NleRasterDocHandle {
     std::unique_ptr<nle::raster::RasterDocument> doc;
+};
+
+struct NleEncoderHandle {
+    nle::media::MediaEngine* media = nullptr; // non-owning; engine outlives encoder
+    std::unique_ptr<nle::media::EncoderJob> job;
 };
 
 struct NleEncoderWatchHandle {
@@ -822,6 +828,92 @@ NleStatus nle_media_export_video_audio(
             interleaved_audio_pcm,
             audio_frame_count
         );
+    });
+}
+
+/* ==================== Asynchronous cancellable AV encoder ==================== */
+
+NleStatus nle_encoder_create(NleEngineHandle* engine, NleEncoderHandle** out_handle) {
+    if (!engine || !engine->media || !out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto handle = std::make_unique<NleEncoderHandle>();
+        handle->media = engine->media.get();
+        handle->job = std::make_unique<nle::media::EncoderJob>(handle->media);
+        *out_handle = handle.release();
+        return NLE_OK;
+    });
+}
+
+void nle_encoder_destroy(NleEncoderHandle* handle) {
+    if (!handle) {
+        return;
+    }
+    delete handle;
+}
+
+NleStatus nle_encoder_set_progress_callback(
+    NleEncoderHandle* handle,
+    NleEncoderProgressCallback callback,
+    void* user_data
+) {
+    if (!handle || !handle->job) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->job->set_progress_callback(callback, user_data);
+    });
+}
+
+NleStatus nle_encoder_start(
+    NleEncoderHandle* handle,
+    const char* output_path_utf8,
+    const NleMediaExportConfig* config,
+    const uint8_t* const* video_frames_rgba8,
+    size_t video_frame_count,
+    const float* interleaved_audio_pcm,
+    size_t audio_frame_count
+) {
+    if (!handle || !handle->job || !output_path_utf8 || !config) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->job->start(
+            output_path_utf8,
+            *config,
+            video_frames_rgba8,
+            video_frame_count,
+            interleaved_audio_pcm,
+            audio_frame_count
+        );
+    });
+}
+
+NleStatus nle_encoder_cancel(NleEncoderHandle* handle) {
+    if (!handle || !handle->job) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->job->cancel();
+    });
+}
+
+NleStatus nle_encoder_get_progress(const NleEncoderHandle* handle, NleEncoderProgress* out_progress) {
+    if (!handle || !handle->job || !out_progress) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_progress = handle->job->progress();
+    return NLE_OK;
+}
+
+NleStatus nle_encoder_wait(NleEncoderHandle* handle, uint32_t timeout_ms) {
+    if (!handle || !handle->job) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->job->wait(timeout_ms);
     });
 }
 

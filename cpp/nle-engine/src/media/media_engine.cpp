@@ -634,7 +634,9 @@ NleStatus MediaEngine::export_video_audio(
     const uint8_t* const* video_frames_rgba8,
     size_t video_frame_count,
     const float* interleaved_audio_pcm,
-    size_t audio_frame_count
+    size_t audio_frame_count,
+    std::atomic<bool>* cancel_flag,
+    const std::function<void(uint32_t frames_done, uint32_t frames_total)>& on_progress
 ) {
     if (output_path.empty()) {
         return NLE_ERR_INVALID_ARG;
@@ -644,6 +646,18 @@ NleStatus MediaEngine::export_video_audio(
     if (!has_video && !has_audio) {
         return NLE_ERR_INVALID_ARG;
     }
+
+    const uint32_t progress_total = has_video
+        ? static_cast<uint32_t>(video_frame_count)
+        : (audio_frame_count > 0 ? 1u : 0u);
+    auto check_cancel = [&]() -> bool {
+        return cancel_flag != nullptr && cancel_flag->load(std::memory_order_acquire);
+    };
+    auto report_progress = [&](uint32_t done) {
+        if (on_progress) {
+            on_progress(done, progress_total);
+        }
+    };
 
 #if defined(NLE_HAS_FFMPEG)
     AVFormatContext* raw_oc = nullptr;
@@ -825,7 +839,11 @@ NleStatus MediaEngine::export_video_audio(
     if (vctx && vstream && vframe && sws) {
         const int src_stride = static_cast<int>(config.width * 4);
         for (size_t i = 0; i < video_frame_count; ++i) {
+            if (check_cancel()) {
+                return NLE_ERR_CANCELLED;
+            }
             if (!video_frames_rgba8[i]) {
+                report_progress(static_cast<uint32_t>(i + 1));
                 continue;
             }
             if (av_frame_make_writable(vframe.get()) < 0) {
@@ -842,6 +860,10 @@ NleStatus MediaEngine::export_video_audio(
             if (dst != NLE_OK) {
                 return dst;
             }
+            report_progress(static_cast<uint32_t>(i + 1));
+        }
+        if (check_cancel()) {
+            return NLE_ERR_CANCELLED;
         }
         avcodec_send_frame(vctx.get(), nullptr);
         const NleStatus vst = drain_encoder(vctx.get(), vstream);
@@ -855,6 +877,9 @@ NleStatus MediaEngine::export_video_audio(
         const uint32_t in_ch = config.audio_channels == 0 ? 2 : config.audio_channels;
         size_t offset = 0;
         while (offset < audio_frame_count) {
+            if (check_cancel()) {
+                return NLE_ERR_CANCELLED;
+            }
             const size_t n = std::min(chunk_frames, audio_frame_count - offset);
             if (av_frame_make_writable(aframe.get()) < 0) {
                 return NLE_ERR_INTERNAL;
@@ -890,10 +915,16 @@ NleStatus MediaEngine::export_video_audio(
             }
             offset += n;
         }
+        if (check_cancel()) {
+            return NLE_ERR_CANCELLED;
+        }
         avcodec_send_frame(actx.get(), nullptr);
         const NleStatus ast = drain_encoder(actx.get(), astream);
         if (ast != NLE_OK) {
             return ast;
+        }
+        if (!has_video) {
+            report_progress(1);
         }
     }
 
@@ -902,7 +933,8 @@ NleStatus MediaEngine::export_video_audio(
     }
     return NLE_OK;
 #else
-    // Fallback when built without FFmpeg: write deterministic export summary/header artifact
+    // Fallback when built without FFmpeg: write deterministic export summary while
+    // still honoring cooperative cancel/progress so async encoder tests stay green.
     std::ofstream out(output_path, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) {
         return NLE_ERR_IO;
@@ -911,6 +943,31 @@ NleStatus MediaEngine::export_video_audio(
         << " h=" << config.height
         << " vframes=" << video_frame_count
         << " aframes=" << audio_frame_count << "\n";
+    if (!out.good()) {
+        return NLE_ERR_IO;
+    }
+    if (has_video) {
+        for (size_t i = 0; i < video_frame_count; ++i) {
+            if (check_cancel()) {
+                return NLE_ERR_CANCELLED;
+            }
+            // Touch frame bytes so the compiler cannot elide the synthetic AV input.
+            if (video_frames_rgba8[i]) {
+                out.put(static_cast<char>(video_frames_rgba8[i][0]));
+            }
+            report_progress(static_cast<uint32_t>(i + 1));
+        }
+    } else if (has_audio) {
+        if (check_cancel()) {
+            return NLE_ERR_CANCELLED;
+        }
+        out.write(reinterpret_cast<const char*>(interleaved_audio_pcm),
+                  static_cast<std::streamsize>(sizeof(float) * std::min<size_t>(audio_frame_count, 8)));
+        report_progress(1);
+    }
+    if (check_cancel()) {
+        return NLE_ERR_CANCELLED;
+    }
     return out.good() ? NLE_OK : NLE_ERR_IO;
 #endif
 }

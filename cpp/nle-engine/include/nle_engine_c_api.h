@@ -20,7 +20,8 @@ typedef enum NleStatus {
     NLE_ERR_UNSUPPORTED = 4,
     NLE_ERR_DECODE = 5,
     NLE_ERR_PARSE = 6,
-    NLE_ERR_INTERNAL = 7
+    NLE_ERR_INTERNAL = 7,
+    NLE_ERR_CANCELLED = 8
 } NleStatus;
 
 /** Opaque handles owned by C++20 nle-engine and released via matching destroy functions. */
@@ -31,6 +32,7 @@ typedef struct NleLutHandle NleLutHandle;
 typedef struct NleVst3PluginHandle NleVst3PluginHandle;
 typedef struct NleMidiEngineHandle NleMidiEngineHandle;
 typedef struct NleRasterDocHandle NleRasterDocHandle;
+typedef struct NleEncoderHandle NleEncoderHandle;
 typedef struct NleEncoderWatchHandle NleEncoderWatchHandle;
 
 /** Configuration for creating the core media/processing engine instance. */
@@ -260,6 +262,31 @@ typedef struct NleMediaExportConfig {
     uint32_t audio_channels;
     uint32_t audio_bitrate_kbps;
 } NleMediaExportConfig;
+
+/** Asynchronous AV encoder job state. */
+typedef enum NleEncoderState {
+    NLE_ENCODER_IDLE = 0,
+    NLE_ENCODER_RUNNING = 1,
+    NLE_ENCODER_COMPLETED = 2,
+    NLE_ENCODER_CANCELLED = 3,
+    NLE_ENCODER_FAILED = 4
+} NleEncoderState;
+
+/** Snapshot of asynchronous encoder progress (safe to poll from any thread). */
+typedef struct NleEncoderProgress {
+    NleEncoderState state;
+    uint32_t frames_encoded;
+    uint32_t frames_total;
+    /** Normalized progress in [0.0, 1.0]. */
+    float progress_01;
+    NleStatus last_status;
+} NleEncoderProgress;
+
+/**
+ * Optional progress callback invoked from the encoder worker thread after each
+ * video frame is processed (and once more on terminal state transitions).
+ */
+typedef void (*NleEncoderProgressCallback)(void* user_data, const NleEncoderProgress* progress);
 
 /** EBU R128 / ITU-R BS.1770-4 Loudness and True Peak metrics. */
 typedef struct NleLoudnessMetrics {
@@ -682,6 +709,54 @@ NleStatus nle_media_export_video_audio(
     const float* interleaved_audio_pcm,
     size_t audio_frame_count
 );
+
+/* ==================== Asynchronous cancellable AV encoder ==================== */
+
+/**
+ * Creates an asynchronous encoder bound to an existing media engine.
+ * The engine must outlive the encoder handle.
+ */
+NleStatus nle_encoder_create(NleEngineHandle* engine, NleEncoderHandle** out_handle);
+
+/** Cancels any in-flight job, joins the worker, and frees the encoder. */
+void nle_encoder_destroy(NleEncoderHandle* handle);
+
+/**
+ * Sets (or clears with callback=NULL) a progress callback. Must be called while
+ * the encoder is idle (not RUNNING).
+ */
+NleStatus nle_encoder_set_progress_callback(
+    NleEncoderHandle* handle,
+    NleEncoderProgressCallback callback,
+    void* user_data
+);
+
+/**
+ * Starts asynchronous AV encode on a background worker.
+ * `video_frames_rgba8` pointer table is copied; pixel buffers and PCM samples
+ * MUST remain valid until `nle_encoder_wait` returns or `nle_encoder_destroy`.
+ */
+NleStatus nle_encoder_start(
+    NleEncoderHandle* handle,
+    const char* output_path_utf8,
+    const NleMediaExportConfig* config,
+    const uint8_t* const* video_frames_rgba8,
+    size_t video_frame_count,
+    const float* interleaved_audio_pcm,
+    size_t audio_frame_count
+);
+
+/** Requests cooperative cancellation of the in-flight encode job. */
+NleStatus nle_encoder_cancel(NleEncoderHandle* handle);
+
+/** Copies the latest progress snapshot (lock-free atomics). */
+NleStatus nle_encoder_get_progress(const NleEncoderHandle* handle, NleEncoderProgress* out_progress);
+
+/**
+ * Blocks until the job leaves RUNNING.
+ * `timeout_ms == 0` waits indefinitely; otherwise returns NLE_ERR_IO on timeout.
+ */
+NleStatus nle_encoder_wait(NleEncoderHandle* handle, uint32_t timeout_ms);
 
 /* ==================== Phase 5: MIDI Engine, Synth, SMF & Hardware MIDI ==================== */
 
