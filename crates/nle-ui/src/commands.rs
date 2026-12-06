@@ -1,12 +1,14 @@
 //! Non-blocking channel DTOs isolating `nle-ui` from engine crates.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use nle_core::{
-    AiGenerationMode, AudioTrackMixerState, BezierMaskData, BlendMode, ClipId, ColorGradeParams,
-    EncoderPreset, HslSecondaryParams, MidiNote, MidiNoteId, MidiQuantizeGrid, RecentProjectEntry,
-    Sequence, SmartMatteParams, TimeTicks, TrackId, TrimEdge, WatchFolderConfig, WorkspaceMode,
+    AiGenerationMode, AppSettings, AudioTrackMixerState, BezierMaskData, BlendMode, ClipId,
+    ColorGradeParams, EncoderPreset, HslSecondaryParams, MidiNote, MidiNoteId, MidiQuantizeGrid,
+    RecentProjectEntry, Sequence, SmartMatteParams, TimeTicks, TrackId, TrimEdge,
+    WatchFolderConfig, WorkspaceMode,
 };
 use serde_json::{Map, Value};
 
@@ -145,6 +147,27 @@ pub struct EncoderQueueSummaryView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderCodecInfoView {
+    pub codec_name: String,
+    pub family: String,
+    pub is_hardware: bool,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsDiagnosticsView {
+    pub config_dir: String,
+    pub autosave_dir: String,
+    pub cache_size_bytes: u64,
+    pub font_status: String,
+    pub miniaudio_enabled: bool,
+    pub audio_output_devices: Vec<String>,
+    pub encoder_codecs: Vec<EncoderCodecInfoView>,
+    pub plugin_test_results: BTreeMap<String, (bool, String)>,
+    pub bundle_budget_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MidiDeviceView {
     pub device_index: u32,
     pub name: String,
@@ -257,6 +280,8 @@ pub struct UiSnapshot {
     pub encoder_concurrency: u32,
     pub encoder_watch_folders: Vec<WatchFolderConfig>,
     pub encoder_hw_summary: String,
+    pub settings: AppSettings,
+    pub settings_diag: SettingsDiagnosticsView,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -587,4 +612,15 @@ pub enum UiCommand {
     },
     EncoderToggleWatchFolder(uuid::Uuid),
     EncoderRemoveWatchFolder(uuid::Uuid),
+    ApplySettings(AppSettings),
+    ClearRecentProjects,
+    PlayAudioTestTone,
+    ClearMediaCache,
+    TestPluginConnection {
+        plugin_id: String,
+        base_url_override: Option<String>,
+    },
+    OpenConfigDirectory,
+    OpenDirectoryPath(String),
+    ToggleAllWatchFolders(bool),
 }

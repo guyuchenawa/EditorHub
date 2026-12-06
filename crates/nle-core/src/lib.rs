@@ -7,6 +7,7 @@ pub mod commands;
 pub mod encoder;
 pub mod midi;
 pub mod model;
+pub mod settings;
 pub mod subtitles;
 pub mod time;
 pub mod trim;
@@ -34,6 +35,11 @@ pub use model::{
     ProjectId, ProxyMediaState, ProxyResolution, RecentProjectEntry, RecentProjectsList, Sequence,
     SequenceId, SmartMatteParams, TitleClipData, Track, TrackId, TrackKind, Transform2D,
     Vst3PluginSlot, WorkspaceMode,
+};
+pub use settings::{
+    AiPluginsSettings, AppSettings, AudioMidiSettings, ExportSettings, GeneralSettings,
+    NamingConflictPolicy, PerformanceSettings, ShortcutBinding, ShortcutCategory, ShortcutMap,
+    StartupBehavior, UiDensity, SETTINGS_SCHEMA_VERSION,
 };
 pub use subtitles::{SubtitleCue, SubtitleTrack};
 pub use time::{

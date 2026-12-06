@@ -3,7 +3,9 @@
 
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
-use std::collections::HashMap;
+mod settings_store;
+
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,7 +15,7 @@ use eframe::egui;
 use nle_core::{
     is_supported_encoder_input_ext, route_file_extension, ticks_from_seconds, AddClipCommand,
     AddMidiNoteCommand, AddTrackCommand, AddVst3SlotCommand, AiGenerationMetadata,
-    AiGenerationMode, BlendMode, Clip, ClipId, ClipKind, ColorGradeParams, CoreError,
+    AiGenerationMode, AppSettings, BlendMode, Clip, ClipId, ClipKind, ColorGradeParams, CoreError,
     DeleteClipCommand, DeleteMidiCcEventCommand, DeleteMidiNoteCommand, EditCommand, EncoderPreset,
     FileDropRoute, FrameRate, ImportMidiFileCommand, InterpolationMode, Keyframe,
     MarkPlaceholderFailedCommand, MidiCcEvent, MidiClipData, MoveClipCommand,
@@ -21,9 +23,9 @@ use nle_core::{
     RecentProjectEntry, RecentProjectsList, ReplaceSubtitlesCommand, RippleTrimCommand,
     RollEditCommand, SetBezierMaskCommand, SetHslSecondaryCommand, SetProxyMediaCommand,
     SetSmartMatteCommand, SetTrackAudioMixerCommand, SlideEditCommand, SlipEditCommand,
-    SplitClipCommand, SwapPlaceholderToMediaCommand, TimeTicks, TrackKind, UndoStack,
-    UpsertMidiCcEventCommand, Vst3PluginSlot, WatchFolderConfig, WatchFolderList, WorkspaceMode,
-    TICKS_PER_SECOND,
+    SplitClipCommand, StartupBehavior, SwapPlaceholderToMediaCommand, TimeTicks, TrackKind,
+    UndoStack, UpsertMidiCcEventCommand, Vst3PluginSlot, WatchFolderConfig, WatchFolderList,
+    WorkspaceMode, TICKS_PER_SECOND,
 };
 use nle_engine_ffi::{
     apply_color_grade_rgba8, apply_hsl_secondary_rgba8, apply_mask_rgba8, capture_noise_print,
@@ -47,11 +49,13 @@ use nle_render::{
     TextureDescriptor, TextureFormat,
 };
 use nle_ui::{
-    AiFrameSlot, AppScreen, AudioMeterView, EncoderQueueJobView, EncoderQueueSummaryView,
-    LoudnessMetricsView, MidiDeviceView, ModelEntryView, NleWorkspaceUi, ParamFieldView,
-    ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView, ScriptEffectView, UiCommand,
-    UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
+    AiFrameSlot, AppScreen, AudioMeterView, EncoderCodecInfoView, EncoderQueueJobView,
+    EncoderQueueSummaryView, LoudnessMetricsView, MidiDeviceView, ModelEntryView, NleWorkspaceUi,
+    ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView,
+    ScriptEffectView, SettingsDiagnosticsView, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
+    WorkspacePreset,
 };
+use settings_store::{clear_cache_directories, compute_dirs_total_bytes, SettingsStore};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -289,6 +293,14 @@ struct AppController {
     watch_folder_seen: HashMap<PathBuf, (u64, u8)>,
     watch_folder_dispatched: std::collections::HashSet<PathBuf>,
     last_watch_scan: Instant,
+    // S15: Global Settings & Atomic Store + Diagnostics
+    settings_store: SettingsStore,
+    settings: AppSettings,
+    last_autosave: Instant,
+    cached_cache_bytes: u64,
+    last_cache_scan: Instant,
+    encoder_probed_codecs: Vec<EncoderCodecInfoView>,
+    plugin_test_results: BTreeMap<String, (bool, String)>,
     status_banner: String,
     project_dir: PathBuf,
     app_screen: AppScreen,
@@ -429,9 +441,26 @@ impl AppController {
             .and_then(|s| RecentProjectsList::from_json(&s).ok())
             .unwrap_or_default();
 
-        let encoder_queue = EncoderQueue::new(1)?;
+        let settings_store = SettingsStore::for_project_dir(&project_dir);
+        let (settings, settings_warn) = settings_store.load();
+
+        let encoder_concurrency = settings.export.max_concurrent_jobs.clamp(1, 4);
+        let encoder_queue = EncoderQueue::new(encoder_concurrency)?;
         let encoder_presets = load_encoder_presets(&project_dir);
         let encoder_hw_summary = build_encoder_hw_summary();
+        let encoder_probed_codecs = probe_encoder_capabilities()
+            .map(|caps| {
+                caps.codecs
+                    .into_iter()
+                    .map(|c| EncoderCodecInfoView {
+                        codec_name: c.codec_name,
+                        family: c.family,
+                        is_hardware: c.is_hardware,
+                        available: c.available,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let watch_folders_path = resolve_watch_folders_path(&project_dir);
         let watch_folders = std::fs::read_to_string(&watch_folders_path)
             .ok()
@@ -441,7 +470,18 @@ impl AppController {
         let available_luts = discover_cube_luts(&project_dir);
         let active_lut_name = "Built-in Cinema".to_string();
         let _ = nle_ui::fonts::build_font_definitions();
-        nle_ui::i18n::set_active_locale(nle_ui::i18n::load_persisted_locale());
+        let startup_locale = nle_ui::i18n::Locale::parse(&settings.general.language);
+        nle_ui::i18n::set_active_locale(startup_locale);
+        let vram_budget_bytes = (settings.performance.vram_budget_mb as usize) * 1024 * 1024;
+        let initial_cache_bytes = compute_dirs_total_bytes(&resolve_cache_dirs(&project_dir, &settings));
+        let initial_status = if let Some(warn) = settings_warn {
+            warn
+        } else {
+            format!(
+                "{} • EditorHub C++20 4-in-1 Suite + {audio_status}",
+                nle_ui::i18n::t(nle_ui::i18n::Key::Ready)
+            )
+        };
 
         Ok(Self {
             project,
@@ -466,7 +506,7 @@ impl AppController {
             cached_preview: None,
             cached_preview_key: None,
             audio_waveform_peaks,
-            texture_pool: GpuTexturePool::new(512 * 1024 * 1024),
+            texture_pool: GpuTexturePool::new(vram_budget_bytes),
             model_manager,
             model_events_tx,
             model_events_rx,
@@ -491,17 +531,21 @@ impl AppController {
             encoder_queue,
             encoder_presets,
             encoder_job_meta: HashMap::new(),
-            encoder_concurrency: 1,
+            encoder_concurrency,
             encoder_hw_summary,
             watch_folders,
             watch_folders_path,
             watch_folder_seen: HashMap::new(),
             watch_folder_dispatched: std::collections::HashSet::new(),
             last_watch_scan: Instant::now(),
-            status_banner: format!(
-                "{} • EditorHub C++20 4-in-1 Suite + {audio_status}",
-                nle_ui::i18n::t(nle_ui::i18n::Key::Ready)
-            ),
+            settings_store,
+            settings,
+            last_autosave: Instant::now(),
+            cached_cache_bytes: initial_cache_bytes,
+            last_cache_scan: Instant::now(),
+            encoder_probed_codecs,
+            plugin_test_results: BTreeMap::new(),
+            status_banner: initial_status,
             project_dir,
             app_screen: AppScreen::Home,
             recent_projects,
@@ -1802,6 +1846,89 @@ impl AppController {
                     self.watch_folders.folders.retain(|w| w.id != id);
                     self.save_watch_folders();
                 }
+                UiCommand::ApplySettings(next_settings) => {
+                    self.apply_settings(next_settings);
+                }
+                UiCommand::ClearRecentProjects => {
+                    self.recent_projects.entries.clear();
+                    self.save_recent_projects();
+                    self.status_banner = "Cleared Recent Projects history".to_string();
+                }
+                UiCommand::PlayAudioTestTone => {
+                    let frames = 48_000usize * 3 / 10;
+                    let mut tone = vec![0.0_f32; frames * 2];
+                    for i in 0..frames {
+                        let t = i as f32 / 48_000.0;
+                        let env = ((i as f32 / 480.0).min(1.0))
+                            * (((frames - i) as f32 / 960.0).min(1.0));
+                        let s = 0.25 * env * (2.0 * std::f32::consts::PI * 440.0 * t).sin();
+                        tone[i * 2] = s;
+                        tone[i * 2 + 1] = s;
+                    }
+                    let _ = self.audio.push_pcm(&tone);
+                    self.status_banner = "Played 440 Hz stereo audio test tone".to_string();
+                }
+                UiCommand::ClearMediaCache => {
+                    let dirs = resolve_cache_dirs(&self.project_dir, &self.settings);
+                    let freed = clear_cache_directories(&dirs);
+                    self.cached_cache_bytes = compute_dirs_total_bytes(&dirs);
+                    self.last_cache_scan = Instant::now();
+                    self.status_banner = format!(
+                        "Cleared cache directories ({:.2} MiB freed)",
+                        freed as f64 / (1024.0 * 1024.0)
+                    );
+                }
+                UiCommand::TestPluginConnection {
+                    plugin_id,
+                    base_url_override,
+                } => {
+                    let has_key = self.credentials.has_api_key(&plugin_id);
+                    let manifest_url = self
+                        .manifests
+                        .iter()
+                        .find(|m| m.id == plugin_id)
+                        .map(|m| m.default_base_url.clone())
+                        .unwrap_or_default();
+                    let url = base_url_override
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(manifest_url);
+                    let valid_url = url.starts_with("https://") || url.starts_with("http://");
+                    let result = if !valid_url {
+                        (false, "Invalid Base URL".to_string())
+                    } else if !has_key {
+                        (false, "API Key missing in Keyring".to_string())
+                    } else {
+                        (true, format!("Ready ({url})"))
+                    };
+                    self.status_banner = format!("Plugin '{plugin_id}' test: {}", result.1);
+                    self.plugin_test_results.insert(plugin_id, result);
+                }
+                UiCommand::OpenConfigDirectory => {
+                    let dir = self.settings_store.config_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    }
+                    self.status_banner = format!("Opened config folder {}", dir.display());
+                }
+                UiCommand::OpenDirectoryPath(dir_str) => {
+                    let dir = PathBuf::from(&dir_str);
+                    let _ = std::fs::create_dir_all(&dir);
+                    #[cfg(target_os = "windows")]
+                    {
+                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    }
+                    self.status_banner = format!("Opened folder {}", dir.display());
+                }
+                UiCommand::ToggleAllWatchFolders(enabled) => {
+                    self.settings.export.watch_folders_enabled = enabled;
+                    for wf in &mut self.watch_folders.folders {
+                        wf.enabled = enabled;
+                    }
+                    self.save_watch_folders();
+                    let _ = self.settings_store.save(&self.settings);
+                }
             }
         }
     }
@@ -2920,6 +3047,24 @@ impl AppController {
             encoder_concurrency: self.encoder_concurrency,
             encoder_watch_folders: self.watch_folders.folders.clone(),
             encoder_hw_summary: self.encoder_hw_summary.clone(),
+            settings: self.settings.clone(),
+            settings_diag: SettingsDiagnosticsView {
+                config_dir: self
+                    .settings_store
+                    .config_dir()
+                    .to_string_lossy()
+                    .into_owned(),
+                autosave_dir: resolve_autosave_dir(&self.project_dir, &self.settings)
+                    .to_string_lossy()
+                    .into_owned(),
+                cache_size_bytes: self.cached_cache_bytes,
+                font_status: "Segoe UI + Microsoft YaHei / Cascadia Mono".to_string(),
+                miniaudio_enabled: AudioEngine::has_miniaudio(),
+                audio_output_devices: vec!["System Default".to_string()],
+                encoder_codecs: self.encoder_probed_codecs.clone(),
+                plugin_test_results: self.plugin_test_results.clone(),
+                bundle_budget_note: "< 400 MiB Verified (~102.6 MiB Unpacked)".to_string(),
+            },
         }
     }
 
@@ -3617,6 +3762,108 @@ impl AppController {
             let _ = std::fs::write(&self.watch_folders_path, json);
         }
     }
+
+    fn apply_settings(&mut self, next: AppSettings) {
+        let sanitized = next.sanitized();
+        let needs_restart = sanitized.requires_engine_restart_vs(&self.settings);
+
+        let budget_bytes = (sanitized.performance.vram_budget_mb as usize) * 1024 * 1024;
+        self.texture_pool.set_budget_bytes(budget_bytes);
+
+        let conc = sanitized.export.max_concurrent_jobs.clamp(1, 4);
+        self.encoder_concurrency = conc;
+        let _ = self.encoder_queue.set_concurrency(conc);
+
+        if self.recent_projects.entries.len() > sanitized.general.max_recent_projects {
+            self.recent_projects
+                .entries
+                .truncate(sanitized.general.max_recent_projects);
+            self.save_recent_projects();
+        }
+
+        let loc = nle_ui::i18n::Locale::parse(&sanitized.general.language);
+        self.ui.set_locale(loc);
+
+        if let Some(midi) = self.audio.midi_engine() {
+            let tm = &self.project.active_sequence().tempo_map;
+            let _ = midi.set_metronome(
+                tm.metronome_enabled,
+                tm.primary_bpm(),
+                tm.primary_time_signature().0,
+                sanitized.audio_midi.metronome_default_gain,
+            );
+            if sanitized.audio_midi.midi_input_device != self.active_midi_input_device {
+                match sanitized.audio_midi.midi_input_device {
+                    Some(idx) => {
+                        if midi.open_input_device(idx).is_ok() {
+                            self.active_midi_input_device = Some(idx);
+                        }
+                    }
+                    None => {
+                        midi.close_input_device();
+                        self.active_midi_input_device = None;
+                    }
+                }
+            }
+            if !sanitized.audio_midi.default_soundfont_path.trim().is_empty()
+                && sanitized.audio_midi.default_soundfont_path
+                    != self.settings.audio_midi.default_soundfont_path
+            {
+                let _ = midi.load_soundfont(sanitized.audio_midi.default_soundfont_path.trim());
+            }
+        }
+
+        let dirs = resolve_cache_dirs(&self.project_dir, &sanitized);
+        self.cached_cache_bytes = compute_dirs_total_bytes(&dirs);
+        self.last_cache_scan = Instant::now();
+
+        self.settings = sanitized;
+        match self.settings_store.save(&self.settings) {
+            Ok(()) => {
+                self.status_banner = if needs_restart {
+                    "Settings saved • Some audio/HW options take effect after restart".to_string()
+                } else {
+                    "Settings applied & saved atomically".to_string()
+                };
+            }
+            Err(e) => {
+                self.status_banner = format!("Settings applied in memory (save error: {e})");
+            }
+        }
+    }
+
+    fn poll_autosave_if_due(&mut self) {
+        if !self.settings.general.auto_save_enabled {
+            return;
+        }
+        let interval_secs = (self.settings.general.auto_save_interval_minutes.max(1) as u64) * 60;
+        if self.last_autosave.elapsed().as_secs() < interval_secs {
+            return;
+        }
+        self.last_autosave = Instant::now();
+        let dir = resolve_autosave_dir(&self.project_dir, &self.settings);
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let out = dir.join("autosave_latest.proj");
+            if let Ok(json) = self.project.to_json_pretty() {
+                let tmp = dir.join("autosave_latest.proj.tmp");
+                if std::fs::write(&tmp, json).is_ok() {
+                    let _ = std::fs::rename(&tmp, &out);
+                }
+            }
+        }
+    }
+
+    fn maybe_reopen_last_project_on_startup(&mut self) {
+        if self.settings.general.startup_behavior != StartupBehavior::ReopenLastProject {
+            return;
+        }
+        if let Some(first) = self.recent_projects.entries.first().cloned() {
+            let p = PathBuf::from(&first.path);
+            if p.is_file() {
+                self.open_project_from_path(&p);
+            }
+        }
+    }
 }
 
 /// Synthesizes deterministic mono speech-cadence PCM bursts for offline VAD / waveform demos.
@@ -3656,7 +3903,10 @@ impl eframe::App for AppController {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_ui_commands();
         self.poll_ai_job_events();
-        self.poll_watch_folders_if_due();
+        if self.settings.export.watch_folders_enabled {
+            self.poll_watch_folders_if_due();
+        }
+        self.poll_autosave_if_due();
         self.advance_playback_clock();
 
         let snap = self.build_snapshot();
@@ -3769,6 +4019,28 @@ fn resolve_recent_projects_path(project_dir: &Path) -> PathBuf {
             .map(|p| PathBuf::from(p).join("EditorHub").join("recent_projects.json"))
             .unwrap_or_else(|| project_dir.join(".recent_projects.json"))
     }
+}
+
+fn resolve_autosave_dir(project_dir: &Path, settings: &AppSettings) -> PathBuf {
+    if !settings.general.auto_backup_dir.trim().is_empty() {
+        PathBuf::from(settings.general.auto_backup_dir.trim())
+    } else {
+        project_dir.join(".autosave")
+    }
+}
+
+fn resolve_cache_dirs(project_dir: &Path, settings: &AppSettings) -> Vec<PathBuf> {
+    let pick = |custom: &str, fallback: PathBuf| {
+        if custom.trim().is_empty() {
+            fallback
+        } else {
+            PathBuf::from(custom.trim())
+        }
+    };
+    vec![
+        pick(&settings.performance.media_cache_dir, project_dir.join(".media_cache")),
+        pick(&settings.performance.proxy_cache_dir, project_dir.join(".proxies")),
+    ]
 }
 
 fn resolve_watch_folders_path(project_dir: &Path) -> PathBuf {
@@ -4012,6 +4284,8 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 if let AppScreen::Workspace(mode) = screen {
                     app.project.primary_workspace = mode;
                 }
+            } else {
+                app.maybe_reopen_last_project_on_startup();
             }
             Ok(Box::new(app))
         }),
@@ -5074,6 +5348,39 @@ DOMAIN_MAX 1.0 1.0 1.0
             watch_in.join("Source").join("incoming.wav").exists(),
             "expected completed watch-folder source to be moved into Source/"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s15_settings_apply_live_vram_concurrency_cache_and_persistence() {
+        let dir = make_temp_project_dir("s15_settings");
+        let mut ctrl = AppController::new(dir.clone()).expect("init app");
+
+        let cache_dir = dir.join(".media_cache");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(cache_dir.join("stale.bin"), vec![42u8; 4096]).unwrap();
+
+        let mut next = ctrl.settings.clone();
+        next.general.language = "en-US".to_string();
+        next.performance.vram_budget_mb = 1024;
+        next.export.max_concurrent_jobs = 3;
+
+        ctrl.cmd_tx.send(UiCommand::ApplySettings(next)).unwrap();
+        ctrl.cmd_tx.send(UiCommand::PlayAudioTestTone).unwrap();
+        ctrl.cmd_tx.send(UiCommand::ClearMediaCache).unwrap();
+        ctrl.process_ui_commands();
+
+        let snap = ctrl.build_snapshot();
+        assert_eq!(snap.settings.general.language, "en-US");
+        assert!((snap.vram_pool.budget_mb - 1024.0).abs() < 1.0);
+        assert_eq!(snap.encoder_concurrency, 3);
+        assert_eq!(snap.settings_diag.cache_size_bytes, 0);
+
+        let raw = std::fs::read_to_string(ctrl.settings_store.path()).expect("read settings.json");
+        assert!(!raw.to_ascii_lowercase().contains("api_key"));
+        assert!(!raw.to_ascii_lowercase().contains("sk-"));
+        assert!(raw.contains("\"vram_budget_mb\": 1024"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

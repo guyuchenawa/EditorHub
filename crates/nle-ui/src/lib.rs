@@ -10,17 +10,20 @@ pub mod home;
 pub mod i18n;
 pub mod icons;
 pub mod piano_roll;
+pub mod settings_view;
 pub mod studio_views;
 pub mod theme;
 pub mod widgets;
 pub mod workspace;
 
 pub use commands::{
-    AiFrameSlot, AppScreen, AudioMeterView, EncoderQueueJobView, EncoderQueueSummaryView,
-    LoudnessMetricsView, MidiDeviceView, ModelEntryView, ParamFieldView, ParamKindView,
-    PluginSummaryView, PreviewFrame, RasterLayerView, ScriptEffectView, TimelineTool, UiCommand,
-    UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
+    AiFrameSlot, AppScreen, AudioMeterView, EncoderCodecInfoView, EncoderQueueJobView,
+    EncoderQueueSummaryView, LoudnessMetricsView, MidiDeviceView, ModelEntryView, ParamFieldView,
+    ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView, ScriptEffectView,
+    SettingsDiagnosticsView, TimelineTool, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
+    WorkspacePreset,
 };
+pub use settings_view::{SettingsCategory, SettingsDialogState};
 pub use icons::Icon;
 pub use nle_core::WorkspaceMode;
 pub use theme::{
@@ -152,6 +155,23 @@ mod tests {
             encoder_concurrency: 1,
             encoder_watch_folders: vec![],
             encoder_hw_summary: "HW/SW Ready".into(),
+            settings: nle_core::AppSettings::default(),
+            settings_diag: SettingsDiagnosticsView {
+                config_dir: "C:\\Users\\Test\\AppData\\Roaming\\EditorHub".into(),
+                autosave_dir: "C:\\Users\\Test\\AppData\\Roaming\\EditorHub\\autosave".into(),
+                cache_size_bytes: 1024 * 512,
+                font_status: "Segoe UI + Microsoft YaHei UI".into(),
+                miniaudio_enabled: true,
+                audio_output_devices: vec!["System Default".into()],
+                encoder_codecs: vec![EncoderCodecInfoView {
+                    codec_name: "h264_amf".into(),
+                    family: "h264".into(),
+                    is_hardware: true,
+                    available: true,
+                }],
+                plugin_test_results: Default::default(),
+                bundle_budget_note: "102.5 MiB / 400 MiB (PASS)".into(),
+            },
         }
     }
 
@@ -1007,5 +1027,38 @@ mod tests {
         let out_closed = ctx.run(make_in(), |ctx| ui_state.render(ctx, &snap));
         assert!(find_text_center(&out_closed.shapes, "PROJECT MEDIA").is_none());
         assert!(find_text_center(&out_closed.shapes, "AI VIDEO GENERATION").is_none());
+    }
+
+    #[test]
+    fn s15_settings_ctrl_comma_opens_all_7_categories_and_emits_apply() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let project = Project::new("Settings UI");
+        let mut snap = base_snapshot(&project);
+        snap.settings.general.language = "en-US".to_string();
+        let ctx = egui::Context::default();
+
+        // 1. Ctrl + , opens Settings modal
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::Comma, egui::Modifiers::CTRL);
+        assert!(ui_state.is_settings_open());
+
+        // 2. Click through Audio & MIDI and Shortcuts categories, then click Apply & Save
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::SetCatAudioMidi));
+        assert_eq!(ui_state.settings_category(), SettingsCategory::AudioMidi);
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::SetCatShortcuts));
+        assert_eq!(ui_state.settings_category(), SettingsCategory::Shortcuts);
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::SetApplySave));
+        assert!(!ui_state.is_settings_open());
+        assert!(matches!(
+            rx.try_recv().expect("expected ApplySettings"),
+            UiCommand::ApplySettings(_)
+        ));
+
+        // 3. Reopen via Ctrl+, and close via Esc
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::Comma, egui::Modifiers::CTRL);
+        assert!(ui_state.is_settings_open());
+        press_key(&ctx, &mut ui_state, &snap, egui::Key::Escape);
+        assert!(!ui_state.is_settings_open());
     }
 }

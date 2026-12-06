@@ -95,6 +95,12 @@ impl GpuTexturePool {
         }
     }
 
+    /// Updates the VRAM budget live and evicts free pooled textures if currently over budget.
+    pub fn set_budget_bytes(&mut self, budget_bytes: usize) {
+        self.budget_bytes = budget_bytes.max(16 * 1024 * 1024);
+        self.evict_until_fits(0);
+    }
+
     /// Acquires a texture matching `desc`, reusing a free pooled allocation whenever possible.
     pub fn acquire(&mut self, desc: TextureDescriptor) -> PooledTextureId {
         if let Some(bucket) = self.free_buckets.get_mut(&desc) {

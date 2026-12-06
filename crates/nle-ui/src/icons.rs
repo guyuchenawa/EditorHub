@@ -59,6 +59,7 @@ pub enum Icon {
     Close,
     PanelLeft,
     PanelRight,
+    Settings,
 }
 
 /// Draws a crisp minimalist vector icon centered inside `rect` using a uniform 1.5px stroke.
@@ -361,6 +362,19 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             let r = Rect::from_min_max(p(2.2, 3.0), p(13.8, 13.0));
             painter.rect_stroke(r, CornerRadius::same(2), stroke, StrokeKind::Inside);
             painter.line_segment([p(9.8, 3.2), p(9.8, 12.8)], thin);
+        }
+        Icon::Settings => {
+            // Minimalist 8-tooth vector gear + inner ring
+            let center = p(8.0, 8.0);
+            painter.circle_stroke(center, 2.3 * s, stroke);
+            painter.circle_stroke(center, 4.7 * s, thin);
+            for i in 0..8 {
+                let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let (sin_a, cos_a) = ang.sin_cos();
+                let a = Pos2::new(center.x + cos_a * 4.7 * s, center.y + sin_a * 4.7 * s);
+                let b = Pos2::new(center.x + cos_a * 6.4 * s, center.y + sin_a * 6.4 * s);
+                painter.line_segment([a, b], stroke);
+            }
         }
     }
 }

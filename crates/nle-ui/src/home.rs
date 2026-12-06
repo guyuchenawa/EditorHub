@@ -157,6 +157,7 @@ impl HomeHubState {
         snap: &UiSnapshot,
         cmd_tx: &Sender<UiCommand>,
         locale: &mut Locale,
+        open_settings_requested: &mut bool,
     ) {
         self.handle_file_drop(ctx, cmd_tx);
 
@@ -192,6 +193,18 @@ impl HomeHubState {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         window_chrome_controls(ui);
                         ui.add_space(6.0);
+                        if ghost_icon_button(
+                            ui,
+                            Icon::Settings,
+                            false,
+                            true,
+                            t(I18nKey::SettingsTip),
+                        )
+                        .clicked()
+                        {
+                            *open_settings_requested = true;
+                        }
+                        ui.add_space(4.0);
                         let _ = i18n::locale_toggle(ui, locale);
                         ui.add_space(8.0);
                         if ghost_icon_text_button(

@@ -22,6 +22,7 @@ use crate::encoder_view::EncoderWorkspaceState;
 use crate::home::HomeHubState;
 use crate::icons::Icon;
 use crate::piano_roll::PianoRollState;
+use crate::settings_view::SettingsDialogState;
 use crate::studio_views::{AudioWorkspaceState, PhotoWorkspaceState};
 use crate::i18n::{self, t, Key as I18nKey, Locale};
 use crate::theme::{apply_windows_fluent_theme, FluentPalette, LayoutMetrics};
@@ -73,7 +74,9 @@ pub struct NleWorkspaceUi {
     photo_ws: PhotoWorkspaceState,
     encoder_ws: EncoderWorkspaceState,
     home_hub: HomeHubState,
+    settings_dialog: SettingsDialogState,
     locale: Locale,
+    last_zoom_pct: u32,
     #[cfg(test)]
     pub tool_button_rects: HashMap<TimelineTool, Rect>,
 }
@@ -110,7 +113,9 @@ impl NleWorkspaceUi {
             photo_ws: PhotoWorkspaceState::default(),
             encoder_ws: EncoderWorkspaceState::default(),
             home_hub: HomeHubState::default(),
+            settings_dialog: SettingsDialogState::default(),
             locale: i18n::load_persisted_locale(),
+            last_zoom_pct: 100,
             #[cfg(test)]
             tool_button_rects: HashMap::new(),
         }
@@ -146,6 +151,18 @@ impl NleWorkspaceUi {
         self.encoder_ws.show_left_panel = left;
     }
 
+    pub fn is_settings_open(&self) -> bool {
+        self.settings_dialog.open
+    }
+
+    pub fn settings_category(&self) -> crate::settings_view::SettingsCategory {
+        self.settings_dialog.active_category
+    }
+
+    pub fn open_settings(&mut self, current: &nle_core::AppSettings) {
+        self.settings_dialog.open_with(current);
+    }
+
     pub fn set_right_tab(&mut self, tab: RightPanelTab) {
         self.right_tab = tab;
     }
@@ -178,9 +195,38 @@ impl NleWorkspaceUi {
             self.theme_applied = true;
         }
 
+        // Apply live UI zoom scale from AppSettings (clamped 90%..=125%)
+        let target_zoom = snap.settings.general.ui_scale_pct.clamp(90, 125);
+        if self.last_zoom_pct != target_zoom {
+            ctx.set_zoom_factor(target_zoom as f32 / 100.0);
+            self.last_zoom_pct = target_zoom;
+        }
+
+        // Global Ctrl+, / Cmd+, shortcut toggles Settings from Home Hub or any workspace
+        if !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| {
+                i.consume_key(Modifiers::CTRL, Key::Comma)
+                    || i.consume_key(Modifiers::COMMAND, Key::Comma)
+            })
+        {
+            self.settings_dialog.toggle_with(&snap.settings);
+        }
+
         match snap.app_screen {
             AppScreen::Home => {
-                self.home_hub.render(ctx, snap, &self.cmd_tx, &mut self.locale);
+                let mut open_settings_req = false;
+                self.home_hub.render(
+                    ctx,
+                    snap,
+                    &self.cmd_tx,
+                    &mut self.locale,
+                    &mut open_settings_req,
+                );
+                if open_settings_req {
+                    self.settings_dialog.open_with(&snap.settings);
+                }
+                self.settings_dialog
+                    .render(ctx, snap, &self.cmd_tx, &mut self.locale);
                 return;
             }
             AppScreen::Workspace(mode) => {
@@ -188,7 +234,9 @@ impl NleWorkspaceUi {
             }
         }
 
-        self.handle_keyboard_shortcuts(ctx, snap);
+        if !self.settings_dialog.open {
+            self.handle_keyboard_shortcuts(ctx, snap);
+        }
         self.sync_preview_texture(ctx, snap.preview_frame.as_ref());
 
         self.render_top_menu_and_toolbar(ctx, snap);
@@ -231,6 +279,9 @@ impl NleWorkspaceUi {
                 self.encoder_ws.render(ctx, snap, &self.cmd_tx);
             }
         }
+
+        self.settings_dialog
+            .render(ctx, snap, &self.cmd_tx, &mut self.locale);
 
         if self.show_shortcuts_modal {
             egui::Window::new(t(I18nKey::ShortcutsTitle))
@@ -553,6 +604,18 @@ impl NleWorkspaceUi {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         window_chrome_controls(ui);
                         ui.add_space(6.0);
+                        if ghost_icon_button(
+                            ui,
+                            Icon::Settings,
+                            self.settings_dialog.open,
+                            true,
+                            t(I18nKey::SettingsTip),
+                        )
+                        .clicked()
+                        {
+                            self.settings_dialog.toggle_with(&snap.settings);
+                        }
+                        ui.add_space(4.0);
                         let _ = i18n::locale_toggle(ui, &mut self.locale);
                         ui.add_space(8.0);
                         let q = snap.encoder_summary;
