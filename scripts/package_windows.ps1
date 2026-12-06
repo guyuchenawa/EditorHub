@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-  Packages EditorHub for Windows (x86_64):
-    1. Standalone portable folder: dist/EditorHub/EditorHub.exe (+ 5 FFmpeg DLLs + plugins/)
-    2. Portable ZIP archive: dist/EditorHub-1.0.1-win64-portable.zip
-    3. Single-file Windows Setup EXE: dist/EditorHub-1.0.1-win64-Setup.exe (native Win32 GUI setup wizard with Desktop/Start Menu shortcuts & Uninstall)
-    4. Checksums manifest: dist/SHA256SUMS.txt
+  Packages EditorHub for Windows (x86_64) into per-version folders with automatic backups:
+    1. Standalone portable folder: dist/v<Version>/EditorHub/EditorHub.exe (+ 5 FFmpeg DLLs + plugins/ + assets/luts/ + presets/encoder/)
+    2. Portable ZIP archive: dist/v<Version>/EditorHub-<Version>-win64-portable.zip
+    3. Single-file Windows Setup EXE: dist/v<Version>/EditorHub-<Version>-win64-Setup.exe (native Win32 GUI setup wizard)
+    4. Checksums manifest: dist/v<Version>/SHA256SUMS.txt
+    5. Timestamped archive backup: dist/backups/v<Version>/<yyyyMMdd-HHmmss>/
 #>
 param(
     [switch]$SkipBuild,
@@ -24,11 +25,30 @@ try {
     }
 
     $distRoot = Join-Path $repoRoot "dist"
-    $stageDir = Join-Path $distRoot "EditorHub"
+    $versionDir = Join-Path $distRoot "v$Version"
+    $backupRoot = Join-Path $distRoot "backups\v$Version"
+    $stageDir = Join-Path $versionDir "EditorHub"
     $stagePlugins = Join-Path $stageDir "plugins"
     $stageEffects = Join-Path $stagePlugins "effects"
 
+    # Auto-backup existing release archives for this version before rebuilding
+    if (Test-Path $versionDir) {
+        $prevArtifacts = Get-ChildItem -File $versionDir -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -like "*.exe" -or $_.Name -like "*.zip" -or $_.Name -eq "SHA256SUMS.txt"
+        }
+        if ($prevArtifacts) {
+            $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
+            $prevBackupDir = Join-Path $backupRoot "prev-$stamp"
+            New-Item -ItemType Directory -Force -Path $prevBackupDir | Out-Null
+            foreach ($pa in $prevArtifacts) {
+                Copy-Item -Force $pa.FullName (Join-Path $prevBackupDir $pa.Name)
+            }
+            Write-Host "      Backed up previous v$Version artifacts to $prevBackupDir"
+        }
+    }
+
     Write-Host "[2/4] Staging standalone portable folder: $stageDir"
+    New-Item -ItemType Directory -Force -Path $versionDir | Out-Null
     if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
     New-Item -ItemType Directory -Force -Path $stageEffects | Out-Null
 
@@ -109,7 +129,7 @@ try {
 
     # Build single-file Setup EXE via native C++20 SFX stub + appended payload.zip
     Write-Host "[4/4] Building single-file Windows Setup EXE..."
-    $sfxTmp = Join-Path $distRoot "_sfx_tmp"
+    $sfxTmp = Join-Path $versionDir "_sfx_tmp"
     if (Test-Path $sfxTmp) { Remove-Item -Recurse -Force $sfxTmp }
     New-Item -ItemType Directory -Force -Path $sfxTmp | Out-Null
 
@@ -125,7 +145,7 @@ try {
         throw "Failed to compile C++20 SFX stub"
     }
 
-    $setupExe = Join-Path $distRoot "EditorHub-$Version-win64-Setup.exe"
+    $setupExe = Join-Path $versionDir "EditorHub-$Version-win64-Setup.exe"
     if (Test-Path $setupExe) { Remove-Item -Force $setupExe }
 
     # Concatenate [sfx_stub.exe][payload.zip][uint64 payload_size]["NLESFX01"]
@@ -151,9 +171,9 @@ try {
     Remove-Item -Recurse -Force $sfxTmp
 
     # Also create portable ZIP archive
-    $portableZip = Join-Path $distRoot "EditorHub-$Version-win64-portable.zip"
+    $portableZip = Join-Path $versionDir "EditorHub-$Version-win64-portable.zip"
     if (Test-Path $portableZip) { Remove-Item -Force $portableZip }
-    tar.exe -a -cf $portableZip -C $distRoot "EditorHub"
+    tar.exe -a -cf $portableZip -C $versionDir "EditorHub"
     if ($LASTEXITCODE -ne 0) { throw "tar.exe failed to create $portableZip" }
 
     # End-to-end test the single-file Setup EXE into a temp directory
@@ -192,7 +212,7 @@ try {
     $setupHash = (Get-FileHash $setupExe -Algorithm SHA256).Hash.ToLower()
     $zipHash = (Get-FileHash $portableZip -Algorithm SHA256).Hash.ToLower()
 
-    $sumsPath = Join-Path $distRoot "SHA256SUMS.txt"
+    $sumsPath = Join-Path $versionDir "SHA256SUMS.txt"
     $sumsLines = @(
         "# EditorHub v$Version (Windows x64) SHA-256 Checksums"
         "# Unpacked Portable Footprint: $unpackedBytes bytes ($([math]::Round($unpackedBytes / 1MB, 2)) MiB, budget < 400 MiB)"
@@ -203,13 +223,21 @@ try {
     )
     [System.IO.File]::WriteAllText($sumsPath, ($sumsLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
+    # Archive clean cold backup snapshot for this build
+    $buildStamp = Get-Date -Format "yyyyMMdd-HHmmss"
+    $buildBackupDir = Join-Path $backupRoot $buildStamp
+    New-Item -ItemType Directory -Force -Path $buildBackupDir | Out-Null
+    Copy-Item -Force $setupExe, $portableZip, $sumsPath $buildBackupDir
+
     Write-Host ""
     Write-Host "=== WINDOWS PACKAGE READY (v$Version) ==="
+    Write-Host "Version Dir   : $versionDir"
     Write-Host "Portable EXE  : $(Join-Path $stageDir 'EditorHub.exe') ($([math]::Round($exeBytes / 1MB, 2)) MiB)"
     Write-Host "Portable Dir  : $stageDir ($([math]::Round($unpackedBytes / 1MB, 2)) MiB total, budget < 400 MiB)"
     Write-Host "Portable ZIP  : $portableZip ($([math]::Round($zipBytes / 1MB, 2)) MiB) | SHA256: $zipHash"
     Write-Host "Single Setup  : $setupExe ($([math]::Round($setupBytes / 1MB, 2)) MiB) | SHA256: $setupHash"
     Write-Host "Checksums     : $sumsPath"
+    Write-Host "Backup Dir    : $buildBackupDir"
 } finally {
     Pop-Location
 }
