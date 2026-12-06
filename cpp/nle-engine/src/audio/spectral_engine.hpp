@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nle_engine_c_api.h"
+#include "audio/spectral_processor.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -8,13 +9,11 @@
 
 namespace nle::audio {
 
-bool has_pocketfft() noexcept;
+inline bool has_pocketfft() noexcept {
+    return processor_has_pocketfft();
+}
 
-/**
- * Computes STFT log-magnitude spectrogram (in dB, [-96, 0]) from mono or interleaved stereo PCM.
- * Output layout: `out_num_frames * out_num_bins` floats (row = time frame, col = freq bin).
- */
-NleStatus compute_spectrogram_db(
+inline NleStatus compute_spectrogram_db(
     const float* interleaved_pcm,
     size_t frame_count,
     uint32_t channels,
@@ -23,13 +22,13 @@ NleStatus compute_spectrogram_db(
     std::vector<float>& out_db,
     size_t& out_num_frames,
     size_t& out_num_bins
-);
+) {
+    return compute_stft_spectrogram_db(
+        interleaved_pcm, frame_count, channels, fft_size, hop_size, out_db, out_num_frames, out_num_bins
+    );
+}
 
-/**
- * Renders a time-frequency spectrogram heatmap directly into an RGBA8 image buffer
- * (width = time axis, height = frequency axis with low freq at bottom, high freq at top).
- */
-NleStatus render_spectrogram_rgba8(
+inline NleStatus render_spectrogram_rgba8(
     const float* interleaved_pcm,
     size_t frame_count,
     uint32_t channels,
@@ -38,7 +37,11 @@ NleStatus render_spectrogram_rgba8(
     uint32_t out_width,
     uint32_t out_height,
     uint8_t* out_rgba
-);
+) {
+    return render_stft_spectrogram_rgba8(
+        interleaved_pcm, frame_count, channels, fft_size, hop_size, out_width, out_height, out_rgba
+    );
+}
 
 /** Captures an average linear magnitude noise print profile of length `(fft_size / 2 + 1)`. */
 NleStatus capture_noise_print(

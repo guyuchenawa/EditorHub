@@ -97,6 +97,7 @@ add_library(nle_engine STATIC
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
     src/audio/loudness_meter.cpp
+    src/audio/spectral_processor.cpp
     src/audio/spectral_engine.cpp
     src/audio/vst3_host.cpp
     src/midi/midi_engine.cpp
@@ -162,7 +163,7 @@ if(NLE_POCKETFFT_FOUND)
     target_compile_definitions(nle_engine PRIVATE NLE_HAS_POCKETFFT=1)
     target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_POCKETFFT_INCLUDE_DIR})
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        set_source_files_properties(src/audio/spectral_engine.cpp PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized")
+        set_source_files_properties(src/audio/spectral_processor.cpp PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized")
     endif()
 endif()
 

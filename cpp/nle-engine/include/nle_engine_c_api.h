@@ -870,8 +870,14 @@ NleStatus nle_midi_bounce_clip_wav(
 
 /* ==================== Phase 6.1: AU Spectral View, Repair & EBU R128 LUFS ==================== */
 
+/** 1 when PocketFFT was detected at build time (else radix-2 STFT fallback). */
 uint32_t nle_audio_has_pocketfft(void);
 
+/**
+ * STFT Hann-window spectrogram heatmap (spectral_processor).
+ * hop_size 0 defaults to fft_size/4 (75% overlap / Hann COLA).
+ * out_rgba: width×height RGBA8, low frequency at bottom.
+ */
 NleStatus nle_audio_render_spectrogram_rgba8(
     const float* interleaved_pcm,
     size_t frame_count,
