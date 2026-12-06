@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -49,13 +50,20 @@ public:
         const NleProxyConfig& config,
         std::string& out_proxy_uri
     );
+    /**
+     * Muxes RGBA8 frames + interleaved PCM. Optional cooperative cancel flag is
+     * checked between video frames / audio chunks; optional progress callback is
+     * invoked after each processed video frame (done, total).
+     */
     NleStatus export_video_audio(
         const std::string& output_path,
         const NleMediaExportConfig& config,
         const uint8_t* const* video_frames_rgba8,
         size_t video_frame_count,
         const float* interleaved_audio_pcm,
-        size_t audio_frame_count
+        size_t audio_frame_count,
+        std::atomic<bool>* cancel_flag = nullptr,
+        const std::function<void(uint32_t frames_done, uint32_t frames_total)>& on_progress = {}
     );
 
     uint64_t cache_hits() const noexcept;

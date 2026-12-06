@@ -2,6 +2,7 @@
 #include "raster/raster_engine.hpp"
 #include "raster/tile_store.hpp"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -952,6 +953,121 @@ void test_encoder_watch_folder_size_stable_enqueue() {
     std::filesystem::remove_all(watch_dir, ec);
 }
 
+void test_encoder_synthetic_av_encode_and_cancel() {
+    NLE_EXPECT(nle_encoder_create(nullptr, nullptr) == NLE_ERR_INVALID_ARG);
+
+    NleEngineConfig cfg{};
+    cfg.frame_cache_max_bytes = 64 * 1024;
+    cfg.decode_threads = 1;
+    cfg.prefer_hw_decode = 0;
+
+    NleEngineHandle* engine = nullptr;
+    NLE_EXPECT(nle_engine_create(&cfg, &engine) == NLE_OK && engine != nullptr);
+
+    NleEncoderHandle* enc = nullptr;
+    NLE_EXPECT(nle_encoder_create(engine, &enc) == NLE_OK && enc != nullptr);
+
+    NleEncoderProgress idle{};
+    NLE_EXPECT(nle_encoder_get_progress(enc, &idle) == NLE_OK);
+    NLE_EXPECT(idle.state == NLE_ENCODER_IDLE);
+
+    constexpr uint32_t kWidth = 64;
+    constexpr uint32_t kHeight = 36;
+    constexpr size_t kFrameCount = 24;
+    constexpr size_t kAudioFrames = 4800; // 100ms @ 48kHz
+
+    std::vector<std::vector<uint8_t>> frames(kFrameCount, std::vector<uint8_t>(kWidth * kHeight * 4, 0));
+    std::vector<const uint8_t*> frame_ptrs(kFrameCount, nullptr);
+    for (size_t i = 0; i < kFrameCount; ++i) {
+        // Synthetic color bars: shifting solid fill per frame (deterministic AV source).
+        const uint8_t v = static_cast<uint8_t>(40 + (i * 7) % 180);
+        for (size_t p = 0; p < frames[i].size(); p += 4) {
+            frames[i][p + 0] = v;
+            frames[i][p + 1] = static_cast<uint8_t>(255 - v);
+            frames[i][p + 2] = 128;
+            frames[i][p + 3] = 255;
+        }
+        frame_ptrs[i] = frames[i].data();
+    }
+
+    std::vector<float> pcm(kAudioFrames * 2, 0.0f);
+    for (size_t i = 0; i < kAudioFrames; ++i) {
+        const float s = 0.2f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
+        pcm[i * 2 + 0] = s;
+        pcm[i * 2 + 1] = s;
+    }
+
+    NleMediaExportConfig xcfg{kWidth, kHeight, 30, 1, 800, 48000, 2, 128};
+    const auto ok_path = std::filesystem::temp_directory_path() / "nle_test_encoder_ok.mkv";
+    std::error_code ec;
+    std::filesystem::remove(ok_path, ec);
+
+    // 1) Full synthetic AV encode to completion
+    NLE_EXPECT(nle_encoder_start(
+        enc, ok_path.string().c_str(), &xcfg, frame_ptrs.data(), kFrameCount, pcm.data(), kAudioFrames
+    ) == NLE_OK);
+    NLE_EXPECT(nle_encoder_wait(enc, 0) == NLE_OK);
+
+    NleEncoderProgress done{};
+    NLE_EXPECT(nle_encoder_get_progress(enc, &done) == NLE_OK);
+    NLE_EXPECT(done.state == NLE_ENCODER_COMPLETED);
+    NLE_EXPECT(done.last_status == NLE_OK);
+    NLE_EXPECT(done.frames_encoded == kFrameCount);
+    NLE_EXPECT(done.frames_total == kFrameCount);
+    NLE_EXPECT(done.progress_01 >= 0.999f);
+    NLE_EXPECT(std::filesystem::exists(ok_path) && std::filesystem::file_size(ok_path) > 16);
+    std::filesystem::remove(ok_path, ec);
+
+    // 2) Deterministic cancel from progress callback after the first encoded frame
+    const auto cancel_path = std::filesystem::temp_directory_path() / "nle_test_encoder_cancel.mkv";
+    std::filesystem::remove(cancel_path, ec);
+
+    struct CancelCtx {
+        NleEncoderHandle* enc = nullptr;
+        std::atomic<uint32_t> callbacks{0};
+        std::atomic<uint32_t> cancel_at_frame{0};
+    } cancel_ctx;
+    cancel_ctx.enc = enc;
+
+    auto on_progress = [](void* user, const NleEncoderProgress* progress) {
+        auto* ctx = static_cast<CancelCtx*>(user);
+        if (!ctx || !progress) {
+            return;
+        }
+        ctx->callbacks.fetch_add(1, std::memory_order_relaxed);
+        if (progress->state == NLE_ENCODER_RUNNING && progress->frames_encoded >= 1) {
+            ctx->cancel_at_frame.store(progress->frames_encoded, std::memory_order_relaxed);
+            nle_encoder_cancel(ctx->enc);
+        }
+    };
+    NLE_EXPECT(nle_encoder_set_progress_callback(enc, on_progress, &cancel_ctx) == NLE_OK);
+
+    NLE_EXPECT(nle_encoder_start(
+        enc, cancel_path.string().c_str(), &xcfg, frame_ptrs.data(), kFrameCount, pcm.data(), kAudioFrames
+    ) == NLE_OK);
+    NLE_EXPECT(nle_encoder_wait(enc, 0) == NLE_OK);
+
+    NleEncoderProgress cancelled{};
+    NLE_EXPECT(nle_encoder_get_progress(enc, &cancelled) == NLE_OK);
+    NLE_EXPECT(cancelled.state == NLE_ENCODER_CANCELLED);
+    NLE_EXPECT(cancelled.last_status == NLE_ERR_CANCELLED);
+    NLE_EXPECT(cancelled.frames_encoded >= 1);
+    NLE_EXPECT(cancelled.frames_encoded < kFrameCount);
+    NLE_EXPECT(cancel_ctx.callbacks.load() >= 1);
+    NLE_EXPECT(cancel_ctx.cancel_at_frame.load() >= 1);
+    NLE_EXPECT(!std::filesystem::exists(cancel_path));
+
+    // Clear callback and verify null guards
+    NLE_EXPECT(nle_encoder_set_progress_callback(enc, nullptr, nullptr) == NLE_OK);
+    NLE_EXPECT(nle_encoder_cancel(nullptr) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_encoder_wait(nullptr, 0) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_encoder_get_progress(enc, nullptr) == NLE_ERR_INVALID_ARG);
+
+    nle_encoder_destroy(enc);
+    nle_encoder_destroy(nullptr);
+    nle_engine_destroy(engine);
+}
+
 } // namespace
 
 int main() {
@@ -969,6 +1085,7 @@ int main() {
     test_tilestore_rasterlayer_cow_256();
     test_phase6_spectral_lufs_and_sparse_raster();
     test_encoder_watch_folder_size_stable_enqueue();
+    test_encoder_synthetic_av_encode_and_cancel();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "

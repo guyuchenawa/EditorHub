@@ -93,6 +93,7 @@ endif()
 add_library(nle_engine STATIC
     src/eval/timeline_eval.cpp
     src/media/media_engine.cpp
+    src/encoder/encoder_job.cpp
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
     src/audio/spectral_engine.cpp
@@ -137,6 +138,9 @@ if(NLE_MINIAUDIO_FOUND)
         target_link_libraries(nle_engine PUBLIC pthread dl m)
     endif()
 endif()
+
+find_package(Threads REQUIRED)
+target_link_libraries(nle_engine PUBLIC Threads::Threads)
 
 if(WIN32)
     # Hardware MIDI I/O (midiInGetNumDevs / midiInOpen) uses system winmm
