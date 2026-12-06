@@ -740,7 +740,7 @@ void test_tilestore_rasterlayer_cow_256() {
     // RasterDocument: paint allocates only the touched 256x256 tile; undo is CoW-safe
     RasterDocument doc(512, 512);
     const size_t before = doc.allocated_tile_count();
-    NleBrushStroke stroke{10.0f, 10.0f, 20.0f, 20.0f, 8.0f, 1.0f, 200, 10, 10, 255, 0, 0};
+    NleBrushStroke stroke{10.0f, 10.0f, 20.0f, 20.0f, 8.0f, 1.0f, 200, 10, 10, 255, 0, 0, 1.0f, 4.0f};
     NLE_EXPECT(doc.paint_stroke(1, stroke) == NLE_OK);
     NLE_EXPECT(doc.allocated_tile_count() == before + 1);
     const auto* paint_layer = doc.layer_at(1);
@@ -813,7 +813,7 @@ void test_phase6_spectral_lufs_and_sparse_raster() {
     NLE_EXPECT(nle_raster_layer_count(doc) == 2);
     const size_t tiles_before = nle_raster_allocated_tiles(doc);
 
-    NleBrushStroke stroke{40.0f, 40.0f, 120.0f, 120.0f, 18.0f, 0.7f, 240, 80, 40, 255, 0, 0};
+    NleBrushStroke stroke{40.0f, 40.0f, 120.0f, 120.0f, 18.0f, 0.7f, 240, 80, 40, 255, 0, 0, 1.0f, 4.0f};
     NLE_EXPECT(nle_raster_paint_stroke(doc, 1, &stroke) == NLE_OK);
     NLE_EXPECT(nle_raster_allocated_tiles(doc) == tiles_before + 1); // sparse: only tile (0,0) allocated!
     NLE_EXPECT(nle_raster_composite(doc) == NLE_OK);
@@ -832,7 +832,7 @@ void test_phase6_spectral_lufs_and_sparse_raster() {
     NLE_EXPECT(comp[px_off + 0] > 200);
 
     // Paint layer mask (erase center of stroke via mask)
-    NleBrushStroke mask_stroke{80.0f, 80.0f, 80.0f, 80.0f, 12.0f, 1.0f, 0, 0, 0, 255, 1, 1};
+    NleBrushStroke mask_stroke{80.0f, 80.0f, 80.0f, 80.0f, 12.0f, 1.0f, 0, 0, 0, 255, 1, 1, 1.0f, 1.0f};
     NLE_EXPECT(nle_raster_paint_stroke(doc, 1, &mask_stroke) == NLE_OK);
     NLE_EXPECT(nle_raster_composite(doc) == NLE_OK);
     NLE_EXPECT(comp[px_off + 0] < 60);

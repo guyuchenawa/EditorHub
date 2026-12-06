@@ -2090,6 +2090,8 @@ LUT_3D_SIZE 2
                 a: 255,
                 eraser: 0,
                 paint_mask: 0,
+                flow: 0.0,
+                spacing: 0.0,
             },
         )
         .expect("stroke");

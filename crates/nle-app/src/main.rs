@@ -1337,6 +1337,8 @@ impl AppController {
                         a: rgba[3],
                         eraser: u32::from(eraser),
                         paint_mask: u32::from(paint_mask),
+                        flow: 0.0,
+                        spacing: 0.0,
                     };
                     if self.raster_doc.paint_stroke(layer_index as u32, stroke).is_ok() {
                         self.refresh_photo_canvas();

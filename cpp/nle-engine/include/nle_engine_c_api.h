@@ -325,9 +325,11 @@ typedef struct NleBrushStroke {
     uint8_t r;
     uint8_t g;
     uint8_t b;
-    uint8_t a;
+    uint8_t a; /* opacity 0..255 when flow <= 0 */
     uint32_t eraser;
     uint32_t paint_mask;
+    float flow;    /* 0 => derive from a/255; else clamp to (0,1] */
+    float spacing; /* 0 => 0.25 * radius; dab spacing in pixels */
 } NleBrushStroke;
 
 /** Metadata for a single sparse tile raster layer. */

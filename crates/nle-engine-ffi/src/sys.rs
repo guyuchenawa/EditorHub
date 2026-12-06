@@ -344,6 +344,8 @@ pub struct NleBrushStroke {
     pub a: u8,
     pub eraser: u32,
     pub paint_mask: u32,
+    pub flow: f32,
+    pub spacing: f32,
 }
 
 #[repr(C)]

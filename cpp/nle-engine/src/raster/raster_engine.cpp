@@ -63,12 +63,11 @@ uint32_t read_be32(const uint8_t* p) noexcept {
 
 RasterDocument::RasterDocument(uint32_t width, uint32_t height)
     : width_(std::clamp<uint32_t>(width, 16, 8192)),
-      height_(std::clamp<uint32_t>(height, 16, 8192)),
-      composite_rgba_(static_cast<size_t>(width_) * height_ * 4, 0) {
+      height_(std::clamp<uint32_t>(height, 16, 8192)) {
+    // Solid canvas background — no tiles allocated for an empty 8192² world.
     add_layer("Background");
-    fill_layer_solid(0, 32, 34, 40, 255);
     add_layer("Paint Layer 1");
-    (void)composite();
+    mark_dirty_full();
 }
 
 size_t RasterDocument::allocated_tile_count() const noexcept {
@@ -77,6 +76,53 @@ size_t RasterDocument::allocated_tile_count() const noexcept {
         total += layer.allocated_tile_count();
     }
     return total;
+}
+
+size_t RasterDocument::estimated_sparse_bytes() const noexcept {
+    size_t bytes = 0;
+    for (const auto& layer : layers_) {
+        bytes += layer.color.size() * kTileRgbaBytes;
+        bytes += layer.mask.size() * kTileMaskBytes;
+    }
+    bytes += composite_rgba_.size();
+    return bytes;
+}
+
+void RasterDocument::ensure_composite_buffer() {
+    const size_t need = static_cast<size_t>(width_) * height_ * 4;
+    if (composite_rgba_.size() != need) {
+        composite_rgba_.assign(need, 0);
+        mark_dirty_full();
+    }
+}
+
+void RasterDocument::mark_dirty_full() noexcept {
+    dirty_.mark_full(width_, height_);
+}
+
+void RasterDocument::mark_dirty_rect(int32_t min_x, int32_t min_y, int32_t max_x, int32_t max_y) noexcept {
+    if (min_x > max_x || min_y > max_y) {
+        return;
+    }
+    dirty_.include_rect(
+        std::max<int32_t>(0, min_x),
+        std::max<int32_t>(0, min_y),
+        std::min<int32_t>(static_cast<int32_t>(width_) - 1, max_x),
+        std::min<int32_t>(static_cast<int32_t>(height_) - 1, max_y)
+    );
+}
+
+void RasterDocument::fill_canvas_bg_rect(int32_t min_x, int32_t min_y, int32_t max_x, int32_t max_y) noexcept {
+    for (int32_t y = min_y; y <= max_y; ++y) {
+        uint8_t* row = composite_rgba_.data() + (static_cast<size_t>(y) * width_ + static_cast<size_t>(min_x)) * 4;
+        for (int32_t x = min_x; x <= max_x; ++x) {
+            row[0] = bg_r_;
+            row[1] = bg_g_;
+            row[2] = bg_b_;
+            row[3] = bg_a_;
+            row += 4;
+        }
+    }
 }
 
 uint32_t RasterDocument::add_layer(const std::string& name) {
@@ -93,6 +139,7 @@ NleStatus RasterDocument::remove_layer(uint32_t layer_index) {
     }
     push_undo_snapshot();
     layers_.erase(layers_.begin() + static_cast<std::ptrdiff_t>(layer_index));
+    mark_dirty_full();
     return NLE_OK;
 }
 
@@ -109,6 +156,7 @@ NleStatus RasterDocument::set_layer_props(
     l.visible = visible;
     l.opacity = std::clamp(opacity, 0.0f, 1.0f);
     l.blend_mode = blend_mode;
+    mark_dirty_full();
     return NLE_OK;
 }
 
@@ -145,6 +193,7 @@ NleStatus RasterDocument::fill_layer_solid(uint32_t layer_index, uint8_t r, uint
             }
         }
     }
+    mark_dirty_full();
     return NLE_OK;
 }
 
@@ -163,6 +212,7 @@ bool RasterDocument::undo() {
     redo_stack_.push_back(std::move(layers_));
     layers_ = std::move(undo_stack_.back());
     undo_stack_.pop_back();
+    mark_dirty_full();
     return true;
 }
 
@@ -173,12 +223,14 @@ bool RasterDocument::redo() {
     undo_stack_.push_back(std::move(layers_));
     layers_ = std::move(redo_stack_.back());
     redo_stack_.pop_back();
+    mark_dirty_full();
     return true;
 }
 
 NleStatus RasterDocument::paint_stroke(uint32_t layer_index, const NleBrushStroke& stroke) {
     if (layer_index >= layers_.size() || !std::isfinite(stroke.x0) || !std::isfinite(stroke.y0) ||
-        !std::isfinite(stroke.x1) || !std::isfinite(stroke.y1) || !std::isfinite(stroke.radius_px)) {
+        !std::isfinite(stroke.x1) || !std::isfinite(stroke.y1) || !std::isfinite(stroke.radius_px) ||
+        !std::isfinite(stroke.hardness) || !std::isfinite(stroke.flow) || !std::isfinite(stroke.spacing)) {
         return NLE_ERR_INVALID_ARG;
     }
 
@@ -187,13 +239,22 @@ NleStatus RasterDocument::paint_stroke(uint32_t layer_index, const NleBrushStrok
 
     const float radius = std::clamp(stroke.radius_px, 1.0f, 256.0f);
     const float hardness = std::clamp(stroke.hardness, 0.0f, 1.0f);
-    const float flow = std::clamp(static_cast<float>(stroke.a) / 255.0f, 0.01f, 1.0f);
+    const float opacity = std::clamp(static_cast<float>(stroke.a) / 255.0f, 0.0f, 1.0f);
+    const float flow = (stroke.flow > 0.0f)
+        ? std::clamp(stroke.flow, 0.01f, 1.0f)
+        : std::max(0.01f, opacity);
+    const float spacing = (stroke.spacing > 0.0f)
+        ? std::max(0.5f, stroke.spacing)
+        : std::max(1.0f, radius * 0.25f);
 
     const float dx = stroke.x1 - stroke.x0;
     const float dy = stroke.y1 - stroke.y0;
     const float dist = std::hypot(dx, dy);
-    const float spacing = std::max(1.0f, radius * 0.25f);
     const int steps = std::max(1, static_cast<int>(std::ceil(dist / spacing)));
+    int32_t dirty_min_x = static_cast<int32_t>(width_);
+    int32_t dirty_min_y = static_cast<int32_t>(height_);
+    int32_t dirty_max_x = -1;
+    int32_t dirty_max_y = -1;
 
     for (int s = 0; s <= steps; ++s) {
         const float t = (steps == 0) ? 0.0f : (static_cast<float>(s) / static_cast<float>(steps));
@@ -208,6 +269,10 @@ NleStatus RasterDocument::paint_stroke(uint32_t layer_index, const NleBrushStrok
         if (min_x > max_x || min_y > max_y) {
             continue;
         }
+        dirty_min_x = std::min(dirty_min_x, min_x);
+        dirty_min_y = std::min(dirty_min_y, min_y);
+        dirty_max_x = std::max(dirty_max_x, max_x);
+        dirty_max_y = std::max(dirty_max_y, max_y);
 
         const int32_t min_tx = min_x / static_cast<int32_t>(kTileSize);
         const int32_t max_tx = max_x / static_cast<int32_t>(kTileSize);
@@ -276,11 +341,23 @@ NleStatus RasterDocument::paint_stroke(uint32_t layer_index, const NleBrushStrok
             }
         }
     }
+    if (dirty_max_x >= dirty_min_x && dirty_max_y >= dirty_min_y) {
+        mark_dirty_rect(dirty_min_x, dirty_min_y, dirty_max_x, dirty_max_y);
+    }
     return NLE_OK;
 }
 
 NleStatus RasterDocument::composite() {
-    std::memset(composite_rgba_.data(), 0, composite_rgba_.size());
+    ensure_composite_buffer();
+    if (dirty_.empty()) {
+        dirty_.mark_full(width_, height_);
+    }
+
+    const int32_t dx0 = dirty_.x0;
+    const int32_t dy0 = dirty_.y0;
+    const int32_t dx1 = dirty_.x1;
+    const int32_t dy1 = dirty_.y1;
+    fill_canvas_bg_rect(dx0, dy0, dx1, dy1);
 
     for (const auto& layer : layers_) {
         if (!layer.visible || layer.opacity <= 1e-4f || layer.color.empty()) {
@@ -292,16 +369,25 @@ NleStatus RasterDocument::composite() {
             if (base_x >= static_cast<int32_t>(width_) || base_y >= static_cast<int32_t>(height_)) {
                 continue;
             }
+            const int32_t tile_x1 = std::min(base_x + static_cast<int32_t>(kTileSize) - 1, static_cast<int32_t>(width_) - 1);
+            const int32_t tile_y1 = std::min(base_y + static_cast<int32_t>(kTileSize) - 1, static_cast<int32_t>(height_) - 1);
+            if (tile_x1 < dx0 || tile_y1 < dy0 || base_x > dx1 || base_y > dy1) {
+                continue;
+            }
+
             const auto mask_it = layer.has_mask ? layer.mask.find(coord) : layer.mask.end();
             const MaskTile* mask_tile = (mask_it != layer.mask.end()) ? mask_it->second.get() : nullptr;
 
-            const uint32_t max_ly = std::min<uint32_t>(kTileSize, height_ - static_cast<uint32_t>(base_y));
-            const uint32_t max_lx = std::min<uint32_t>(kTileSize, width_ - static_cast<uint32_t>(base_x));
+            const int32_t x_lo = std::max(base_x, dx0);
+            const int32_t x_hi = std::min(tile_x1, dx1);
+            const int32_t y_lo = std::max(base_y, dy0);
+            const int32_t y_hi = std::min(tile_y1, dy1);
 
-            for (uint32_t ly = 0; ly < max_ly; ++ly) {
-                const size_t dst_row = static_cast<size_t>(base_y + static_cast<int32_t>(ly)) * width_;
-                const size_t src_row = static_cast<size_t>(ly) * kTileSize;
-                for (uint32_t lx = 0; lx < max_lx; ++lx) {
+            for (int32_t y = y_lo; y <= y_hi; ++y) {
+                const size_t dst_row = static_cast<size_t>(y) * width_;
+                const size_t src_row = static_cast<size_t>(y - base_y) * kTileSize;
+                for (int32_t x = x_lo; x <= x_hi; ++x) {
+                    const size_t lx = static_cast<size_t>(x - base_x);
                     const size_t sidx = (src_row + lx) * 4;
                     uint8_t sa_u8 = tile_ptr->pixels[sidx + 3];
                     if (sa_u8 == 0) {
@@ -315,7 +401,7 @@ NleStatus RasterDocument::composite() {
                         continue;
                     }
 
-                    const size_t didx = (dst_row + static_cast<size_t>(base_x) + lx) * 4;
+                    const size_t didx = (dst_row + static_cast<size_t>(x)) * 4;
                     const float sr = static_cast<float>(tile_ptr->pixels[sidx + 0]) / 255.0f;
                     const float sg = static_cast<float>(tile_ptr->pixels[sidx + 1]) / 255.0f;
                     const float sb = static_cast<float>(tile_ptr->pixels[sidx + 2]) / 255.0f;
@@ -343,6 +429,7 @@ NleStatus RasterDocument::composite() {
             }
         }
     }
+    dirty_.reset();
     return NLE_OK;
 }
 
