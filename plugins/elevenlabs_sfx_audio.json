@@ -1,0 +1,85 @@
+{
+  "schema_version": "1.0",
+  "id": "elevenlabs_sfx_audio",
+  "name": "ElevenLabs Sound Effects",
+  "version": "1.0.0",
+  "description": "Text-to-SFX generation for Audio workspace beds and hits.",
+  "capabilities": [],
+  "default_base_url": "https://api.elevenlabs.io/v1",
+  "auth": {
+    "type": "header",
+    "header_name": "xi-api-key",
+    "value_template": "{{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/sound-generation",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body_template": {
+        "text": "{{param.prompt}}",
+        "duration_seconds": "{{param.duration_seconds}}",
+        "prompt_influence": "{{param.prompt_influence}}"
+      },
+      "response_mapping": {
+        "job_id": "$.job_id",
+        "status": "$.status",
+        "video_url": "$.audio_url",
+        "error_message": "$.detail"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/sound-generation/{{job_id}}",
+      "interval_ms": 2000,
+      "timeout_secs": 120,
+      "response_mapping": {
+        "status": "$.status",
+        "progress": "$.progress",
+        "video_url": "$.audio_url",
+        "error_message": "$.detail"
+      },
+      "status_values": {
+        "pending": [
+          "queued",
+          "processing"
+        ],
+        "succeeded": [
+          "completed",
+          "done"
+        ],
+        "failed": [
+          "failed",
+          "error"
+        ]
+      }
+    }
+  },
+  "parameters": [
+    {
+      "key": "prompt",
+      "label": "SFX Prompt",
+      "type": "multiline_text",
+      "required": true
+    },
+    {
+      "key": "duration_seconds",
+      "label": "Duration (s)",
+      "type": "slider_float",
+      "default": 2.5,
+      "min": 0.5,
+      "max": 22
+    },
+    {
+      "key": "prompt_influence",
+      "label": "Prompt Influence",
+      "type": "slider_float",
+      "default": 0.3,
+      "min": 0,
+      "max": 1
+    }
+  ]
+}

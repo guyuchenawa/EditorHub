@@ -1,0 +1,193 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**", "cursor/**"]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
+jobs:
+  rust-and-cpp:
+    name: Rust + C++ engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libasound2-dev libdbus-1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+
+      - name: Verify C11 toolchain
+        run: |
+          gcc -std=c11 -x c -c /dev/null -o /tmp/c11check.o
+          echo "gcc C11 OK"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: CMake configure + CTest (nle-engine)
+        working-directory: cpp/nle-engine
+        env:
+          CC: gcc
+          CXX: g++
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNLE_BUILD_TESTS=ON \
+            -DNLE_ENABLE_FFMPEG=OFF
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+      - name: cargo check (libs; exclude GUI app)
+        env:
+          CC: gcc
+          CXX: g++
+        # nle-app pulls eframe/winit without x11/wayland features (Windows-first
+        # packaging via scripts/package_windows.ps1). Lib crates still cover Task 4.
+        run: cargo check --workspace --exclude nle-app
+
+      - name: cargo test (libs + edge suites)
+        env:
+          CC: gcc
+          CXX: g++
+        run: |
+          cargo test --workspace --exclude nle-app -- --nocapture
+          cargo test -p nle-core --test edge_cases_core -- --nocapture
+          cargo test -p nle-engine-ffi --test edge_cases_ffi --test edge_cases_luts -- --nocapture
+          cargo test -p nle-render --test edge_cases_vram -- --nocapture
+          cargo test -p nle-plugin --test edge_cases_manifests -- --nocapture
+
+      - name: Guard — openssl-sys must be absent
+        run: |
+          set +e
+          out=$(cargo tree -i openssl-sys 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          if echo "$out" | grep -qiE 'openssl-sys v'; then
+            echo "::error::openssl-sys is present in the dependency graph"
+            exit 1
+          fi
+          # cargo tree exits non-zero when the package is not found — that is success.
+          if [ $code -eq 0 ]; then
+            echo "::error::openssl-sys unexpectedly resolved"
+            exit 1
+          fi
+          echo "openssl-sys absent (OK)"
+
+      - name: LUT pack budget (<1 MiB)
+        run: |
+          bytes=$(du -sb assets/luts | awk '{print $1}')
+          echo "assets/luts = $bytes bytes"
+          test "$bytes" -lt 1048576
+
+      - name: Plugin manifests validate
+        run: cargo test -p nle-plugin --test edge_cases_manifests -- --nocapture
+
+  windows-mingw:
+    name: Windows MinGW engine + edge suites
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-rust
+
+      - name: Verify C11 MinGW toolchain
+        run: |
+          gcc -std=c11 -x c -c /dev/null -o /tmp/c11check.o
+          echo "MinGW gcc C11 OK"
+          gcc --version | head -1
+
+      - name: CMake + CTest (nle-engine, MinGW)
+        working-directory: cpp/nle-engine
+        run: |
+          export CC=gcc CXX=g++
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNLE_BUILD_TESTS=ON \
+            -DNLE_ENABLE_FFMPEG=OFF
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+
+      - name: cargo test (libs + Task-4 edge suites)
+        env:
+          RUSTFLAGS: -Dwarnings
+        run: |
+          export CC=gcc CXX=g++
+          # GUI packaging stays on scripts/package_windows.ps1 (needs FFmpeg DLLs).
+          cargo test --workspace --exclude nle-app -- --nocapture
+          cargo test -p nle-core --test edge_cases_core -- --nocapture
+          cargo test -p nle-engine-ffi --test edge_cases_ffi --test edge_cases_luts -- --nocapture
+          cargo test -p nle-render --test edge_cases_vram -- --nocapture
+          cargo test -p nle-plugin --test edge_cases_manifests -- --nocapture
+
+      - name: Guard — openssl-sys must be absent
+        run: |
+          set +e
+          out=$(cargo tree -i openssl-sys 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          if echo "$out" | grep -qiE 'openssl-sys v'; then
+            echo "::error::openssl-sys is present in the dependency graph"
+            exit 1
+          fi
+          if [ $code -eq 0 ]; then
+            echo "::error::openssl-sys unexpectedly resolved"
+            exit 1
+          fi
+          echo "openssl-sys absent (OK)"
+
+      - name: LUT pack budget (<1 MiB)
+        shell: pwsh
+        run: |
+          $bytes = (Get-ChildItem -Recurse assets/luts | Measure-Object -Property Length -Sum).Sum
+          Write-Host "assets/luts = $bytes bytes"
+          if ($bytes -ge 1048576) { throw "LUT pack exceeds 1 MiB" }
+
+  size-audit:
+    name: Pack footprint smoke
+    runs-on: ubuntu-latest
+    needs: [rust-and-cpp, windows-mingw]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assert LUT + plugin pack under budget
+        run: |
+          lut_bytes=$(du -sb assets/luts | awk '{print $1}')
+          plug_bytes=$(du -sb plugins | awk '{print $1}')
+          total=$((lut_bytes + plug_bytes))
+          echo "luts=$lut_bytes plugins=$plug_bytes total=$total"
+          test "$lut_bytes" -lt 1048576
+          # Combined declarative packs must remain negligible vs 400 MiB envelope.
+          test "$total" -lt 10485760

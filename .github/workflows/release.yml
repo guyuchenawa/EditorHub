@@ -1,0 +1,159 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create assets for (e.g. v1.0.2)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux release artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libasound2-dev libdbus-1-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build C++ engine (Release)
+        working-directory: cpp/nle-engine
+        env:
+          CC: gcc
+          CXX: g++
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNLE_BUILD_TESTS=OFF \
+            -DNLE_ENABLE_FFMPEG=OFF
+          cmake --build build --parallel
+
+      - name: Build Rust release libs
+        env:
+          CC: gcc
+          CXX: g++
+        # GUI binary (nle-app) is Windows-primary; ship LUT/plugin packs + docs on Linux tags.
+        run: cargo build --release -p nle-core -p nle-engine-ffi -p nle-render -p nle-plugin -p nle-ui
+
+      - name: Stage package
+        run: |
+          STAGE=dist/EditorHub-linux-x86_64
+          mkdir -p "$STAGE"/{assets/luts,plugins,docs,lib}
+          cp -a assets/luts/. "$STAGE/assets/luts/"
+          cp -a plugins/. "$STAGE/plugins/"
+          cp README.md RULES.md ARCHITECTURE.md "$STAGE/"
+          if [ -f docs/AUDIT_REPORT.md ]; then cp docs/AUDIT_REPORT.md "$STAGE/docs/"; fi
+          # Optional: copy static engine if present from cmake step.
+          if [ -f cpp/nle-engine/build/libnle_engine.a ]; then
+            cp cpp/nle-engine/build/libnle_engine.a "$STAGE/lib/"
+          fi
+          # Size budget: staged tree must stay under 400 MiB (1 MiB = 1,048,576 B).
+          bytes=$(du -sb "$STAGE" | awk '{print $1}')
+          echo "staged package = $bytes bytes"
+          test "$bytes" -lt 419430400
+          tar -C dist -czf EditorHub-linux-x86_64.tar.gz EditorHub-linux-x86_64
+          ls -lh EditorHub-linux-x86_64.tar.gz
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EditorHub-linux-x86_64
+          path: EditorHub-linux-x86_64.tar.gz
+
+  build-windows-mingw:
+    name: Build Windows MinGW release artifacts
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 MinGW64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-rust
+
+      - name: Build C++ engine (Release, MinGW)
+        working-directory: cpp/nle-engine
+        run: |
+          export CC=gcc CXX=g++
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNLE_BUILD_TESTS=OFF \
+            -DNLE_ENABLE_FFMPEG=OFF
+          cmake --build build --parallel
+
+      - name: Build Rust release libs (MinGW)
+        run: |
+          export CC=gcc CXX=g++
+          cargo build --release -p nle-core -p nle-engine-ffi -p nle-render -p nle-plugin -p nle-ui
+
+      - name: Stage package (no FFmpeg GUI exe — use package_windows.ps1 locally)
+        shell: pwsh
+        run: |
+          $STAGE = "dist/EditorHub-windows-x86_64-mingw"
+          New-Item -ItemType Directory -Force -Path "$STAGE/assets/luts","$STAGE/plugins","$STAGE/docs","$STAGE/lib" | Out-Null
+          Copy-Item -Recurse -Force assets/luts/* "$STAGE/assets/luts/"
+          Copy-Item -Force plugins/*.json "$STAGE/plugins/"
+          Copy-Item -Force README.md,RULES.md,ARCHITECTURE.md "$STAGE/"
+          if (Test-Path docs/AUDIT_REPORT.md) { Copy-Item docs/AUDIT_REPORT.md "$STAGE/docs/" }
+          if (Test-Path cpp/nle-engine/build/libnle_engine.a) {
+            Copy-Item cpp/nle-engine/build/libnle_engine.a "$STAGE/lib/"
+          }
+          $bytes = (Get-ChildItem -Recurse $STAGE | Measure-Object -Property Length -Sum).Sum
+          Write-Host "staged package = $bytes bytes"
+          if ($bytes -ge 419430400) { throw "staged package exceeds 400 MiB" }
+          Compress-Archive -Path $STAGE -DestinationPath dist/EditorHub-windows-x86_64-mingw.zip -Force
+          Get-Item dist/EditorHub-windows-x86_64-mingw.zip | Format-List Name,Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EditorHub-windows-x86_64-mingw
+          path: dist/EditorHub-windows-x86_64-mingw.zip
+
+  publish:
+    name: Attach assets to GitHub Release
+    needs: [build-linux, build-windows-mingw]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: EditorHub-*
+          merge-multiple: true
+      - name: Create / update release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            EditorHub-linux-x86_64.tar.gz
+            EditorHub-windows-x86_64-mingw.zip
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

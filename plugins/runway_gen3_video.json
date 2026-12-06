@@ -1,0 +1,101 @@
+{
+  "schema_version": "1.0",
+  "id": "runway_gen3_video",
+  "name": "Runway Gen-3 Alpha Turbo",
+  "version": "1.0.0",
+  "description": "Runway Gen-3 text-to-video and image-to-video generation for EditorHub timelines.",
+  "capabilities": [
+    "text_to_video",
+    "image_to_video"
+  ],
+  "default_base_url": "https://api.runwayml.com/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/image_to_video",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body_template": {
+        "model": "gen3a_turbo",
+        "promptText": "{{param.prompt}}",
+        "ratio": "{{param.ratio}}",
+        "duration": "{{param.duration}}",
+        "seed": "{{param.seed}}",
+        "promptImage": "{{input.first_frame_base64}}"
+      },
+      "response_mapping": {
+        "job_id": "$.id",
+        "status": "$.status",
+        "video_url": "$.output[0]",
+        "error_message": "$.error"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/tasks/{{job_id}}",
+      "interval_ms": 3000,
+      "timeout_secs": 420,
+      "response_mapping": {
+        "status": "$.status",
+        "progress": "$.progressRatio",
+        "video_url": "$.output[0]",
+        "error_message": "$.failure"
+      },
+      "status_values": {
+        "pending": [
+          "PENDING",
+          "THROTTLED",
+          "RUNNING"
+        ],
+        "succeeded": [
+          "SUCCEEDED"
+        ],
+        "failed": [
+          "FAILED",
+          "CANCELLED"
+        ]
+      }
+    }
+  },
+  "parameters": [
+    {
+      "key": "prompt",
+      "label": "Prompt",
+      "type": "multiline_text",
+      "placeholder": "Camera move, lighting, subject...",
+      "required": true
+    },
+    {
+      "key": "ratio",
+      "label": "Ratio",
+      "type": "select",
+      "default": "16:9",
+      "options": [
+        "16:9",
+        "9:16",
+        "1:1"
+      ]
+    },
+    {
+      "key": "duration",
+      "label": "Duration (s)",
+      "type": "slider_int",
+      "default": 5,
+      "min": 2,
+      "max": 10
+    },
+    {
+      "key": "seed",
+      "label": "Seed",
+      "type": "slider_int",
+      "default": 0
+    }
+  ]
+}
