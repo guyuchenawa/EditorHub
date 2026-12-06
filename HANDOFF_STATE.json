@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "RUNNING",
-    "current_spec":  "specs/S10_cpp_encoder_engine_and_c11_abi.md",
-    "current_step":  "Implement C++20 Media Encoder worker pool, LGPL HW prober, and pure C11 nle_encoder_* ABI",
+    "current_spec":  "specs/S12_encoder_ffi_watch_folders_and_ui.md",
+    "current_step":  "Implement nle-core EncoderPreset/WatchFolder, nle-engine-ffi EncoderQueue, Home Hub 4th card, and Encoder studio UI",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "a1a1c132664becf64ca212acfd9f4272b973008e",
-    "last_heartbeat_utc":  "2026-12-06T01:20:42Z",
+    "last_checkpoint_commit":  "d8753d4d9d76490a2771acb914f1fe039ddbec83",
+    "last_heartbeat_utc":  "2026-12-06T01:30:11Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Create cpp/nle-engine/src/encoder/encoder_engine.{hpp,cpp}, bind C11 ABI, add CTest E2E real encode test"
+    "next_exact_action":  "Add nle-core encoder types, bind nle_encoder_* FFI, build encoder_view.rs, wire Watch Folders \u0026 Send-to-Encoder in nle-app"
 }
