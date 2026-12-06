@@ -36,6 +36,7 @@ Enforce strict separation between the C++20 engine and Rust application crates. 
 - **`src/midi/`**: 960 PPQ sequencer, SMF `.mid` Format 0/1 read/write, note quantization, metronome, 64-voice virtual-analog PolySynth, optional `TinySoundFont` (`.sf2`), MIDI bounce to PCM/WAV, and `winmm` (Windows) / CoreMIDI / ALSA lock-free hardware MIDI input.
 - **`src/processing/`**: 3D `.cube` LUT parser & trilinear evaluator, YUV/NV12 -> RGBA8 pixel conversion, HSL secondary, Bezier mask rasterizer, SAD tracker, and `whisper.cpp` / ONNX Runtime local inference wrappers.
 - **`src/raster/`**: `256x256` Copy-on-Write (CoW) sparse tile layer tree, brush & layer mask engine, PNG/PSD read/write, and zero-copy composite buffer export for Video timeline layers.
+- **`src/encoder/`**: Non-blocking `std::jthread` Media Encoder batch transcoding pool (`1..4` workers), LGPL-safe HW-first encoder probing & runtime fallback (`nvenc -> qsv -> amf -> mf -> libopenh264 -> mpeg4`), multi-output fan-out, Watch Folder poller, aspect scaling, 3D LUT/watermark/timecode burn-in, and atomic lock-free telemetry.
 - **`include/nle_engine_c_api.h`**: Pure C11 ABI (`gcc -std=c11 -Wall -Wextra -Wpedantic -Werror`) with opaque handles and contiguous buffer pointers.
   - *Constraint*: **NEVER** pass C++ STL types across FFI. **NEVER** let C++ exceptions escape `extern "C"` functions (catch all exceptions at the boundary and return explicit `NleStatus` error codes).
 
@@ -85,3 +86,37 @@ Enforce strict separation between the C++20 engine and Rust application crates. 
    - C++20 unit tests (`ctest --output-on-failure` via CMake)
    - Rust workspace verification (`cargo check --workspace` and `cargo test --workspace`)
 4. **Size Audit**: Whenever adding new dependencies or native libraries, check release artifact sizes to verify compliance with the `< 400MB` budget.
+
+---
+
+## 6. Multi-Agent Collaboration & Failover Rules (Antigravity <-> Cursor)
+
+This repository permanently enforces a dual-IDE collaborative engineering model between **`antigravity-lead`** (Antigravity IDE) and **`cursor-partner`** (Cursor IDE) coordinated over **`gilbarbara/agent-hub-mcp`** (`http://127.0.0.1:3737/mcp`, persistent storage `C:\Users\Administrator\.agent-hub`). Every future session MUST obey the following 4 clauses:
+
+### 6.1 Physical Isolation & Environment Reuse (Zero Build-Lock Contention)
+- **`antigravity-lead`** MUST work exclusively in the primary repository root (`d:\editor`, branch `main`).
+- **`cursor-partner`** MUST work exclusively in its isolated Git Worktree (`..\editorhub-cursor` / `d:\editorhub-cursor`, branch `feat/cursor-collab` during parallel collaboration, or `feat/cursor-takeover` during failover).
+- **NEVER share `target/` or `cpp/nle-engine/build/`** between the two Agents (prevents Cargo `.cargo-lock` and Ninja `.ninja_log` deadlocks).
+- Keep NTFS directory junctions for `.ffmpeg` and `cpp/nle-engine/third_party` synced in `..\editorhub-cursor` so both Agents can independently compile and run full native FFmpeg / `miniaudio` / `PocketFFT` / `TSF` / `stb` CTest and `cargo test` suites.
+
+### 6.2 Exclusive File Write-Permission Matrix (Zero-Conflict Scope)
+- Every task dispatched to `cursor-partner` MUST be backed by a self-contained spec file under `specs/CURSOR_*.md` that explicitly lists Cursor's **Exclusive File Whitelist**.
+- During parallel execution (`status: "RUNNING"`), neither Agent may edit files belonging to the other Agent's active write whitelist.
+- Root **`PROGRESS.md`** and **`HANDOFF_STATE.json`** are owned exclusively by the current **`active_lead`**. When `cursor-partner` finishes a spec, it commits on `feat/cursor-collab` and reports via structured Agent Hub message; `active_lead` merges, verifies all dual-language gates, and checks off `PROGRESS.md`.
+
+### 6.3 Cross-Agent Communication Protocol & 4-Round Circuit Breaker
+- All coordination MUST go through **`gilbarbara/agent-hub-mcp`** (no small talk, no fabricated peer replies).
+- Every structured message MUST include:
+  - `task_id`
+  - `type`: `ASSIGN | HANDOFF | DEFECT | APPROVED | FAILOVER_HANDOFF | ESCALATE`
+  - `branch`
+  - `changed_files`
+  - `verification_evidence` (real CTest / `cargo test` / `--headless-smoke` exit codes and output summary)
+  - `action_required`
+- **Maximum 4-Round Circuit Breaker**: Back-and-forth negotiation or rework on the same sub-task is strictly capped at **4 rounds**. If unresolved after 4 rounds, immediately send `ESCALATE`, pause that sub-task, and hand the decision to the human user.
+
+### 6.4 High-Frequency Checkpoint & Quota-Exhaustion Auto-Failover
+- The `active_lead` MUST commit a verifiable checkpoint (`wip(checkpoint)` or clean atomic feature commit) every **5–10 minutes** (or after each compilable sub-step) and refresh root **`HANDOFF_STATE.json`** (`last_checkpoint_commit`, `last_heartbeat_utc`, `next_exact_action`) via `scripts/update_handoff_state.ps1` (which simultaneously broadcasts to Agent Hub).
+- **Automatic Failover Trigger**: If `antigravity-lead` hits a quota warning, gets stuck fixing the same error **3 consecutive times**, or its `last_heartbeat_utc` exceeds **`lease_timeout_minutes` (10 minutes)** while `status` is `RUNNING` / `QUOTA_LOW` / `HANDOFF_READY`:
+  1. `cursor-partner` automatically promotes to **`acting-lead`**, creates/checks out **`feat/cursor-takeover`** from `last_checkpoint_commit`, unlocks full-repository write permissions, and continues from `next_exact_action`.
+  2. When `antigravity-lead` recovers, it sends `RECLAIM_REQUEST`; `cursor-partner` commits its clean checkpoint and returns control smoothly per [docs/AGENT_HUB_PROTOCOL.md](../../docs/AGENT_HUB_PROTOCOL.md).

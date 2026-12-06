@@ -226,3 +226,11 @@
 | **Total Unpacked Portable Footprint** | `dist/EditorHub/` | **107,204,164** | **102.24 MiB** | **`< 400 MB` (PASS; ~297.76 MiB headroom)** |
 | **Single-File Windows Setup EXE** (`SHA256: 65d0a831...8850fc`) | `dist/EditorHub-1.0.1-win64-Setup.exe` | 46,548,121 | 44.39 MiB | E2E Isolated Smoke PASS |
 | **Portable ZIP Archive** (`SHA256: 261234d7...bed35c`) | `dist/EditorHub-1.0.1-win64-portable.zip` | 45,405,305 | 43.30 MiB | Isolated Smoke PASS |
+
+## Wave-4: Dual-Agent Parallel Hardening & UX Polish (`specs/CURSOR_01`–`CURSOR_04` + `S14`)
+
+- [ ] **CURSOR_01** ([specs/CURSOR_01_media_encoder.md](specs/CURSOR_01_media_encoder.md)) — `cursor-partner`: C++20 `WatchFolderPoller` + `FanOutBatch` (`src/encoder/`), 8 additional broadcast/proxy presets (`presets/encoder/`), and standalone `nle_encoder_batch_tests` CTest.
+- [ ] **CURSOR_02** ([specs/CURSOR_02_spectral_and_loudness.md](specs/CURSOR_02_spectral_and_loudness.md)) — `cursor-partner`: C++20 high-precision COLA Wiener `SpectralProcessor` & ITU-R BS.1770-4 / EBU R128 reference loudness meter (`src/audio/spectral_processor.{hpp,cpp}`) + quantitative SNR/LUFS `nle_spectral_processor_tests` CTest.
+- [ ] **CURSOR_03** ([specs/CURSOR_03_security_realtime_audit_and_fuzz.md](specs/CURSOR_03_security_realtime_audit_and_fuzz.md)) — `cursor-partner`: Wave-3 four-redline line-by-line audit (`docs/AUDIT_REPORT.md`) + 500-step Undo/Redo fuzz (`edge_cases_core.rs`), malformed `.cube`/`.mid`/`nle_encoder_*` stress (`edge_cases_ffi.rs`), and 4K/8K `GpuTexturePool` VRAM extreme cap test (`edge_cases_vram.rs`).
+- [ ] **CURSOR_04** ([specs/CURSOR_04_ci_release_and_presets.md](specs/CURSOR_04_ci_release_and_presets.md)) — `cursor-partner`: Upgraded `.github/workflows/ci.yml` + automated `.github/workflows/release.yml` (`< 400 MB` gate & GitHub Release upload), 4 curated AI Video/Image/Audio manifests (`plugins/`), 10 lightweight `9^3` `.cube` LUTs (`assets/luts/`), and validation tests.
+- [ ] **S14** (Main-Line Parallel UX Polish) — `antigravity-lead`: Global keyboard shortcuts (`Ctrl+1..4` workspaces, `Ctrl+0` Home Hub, `Ctrl+Shift+M` Send to Encoder), Encoder Preset Inspector card & queue throughput metrics in `nle-ui`, plus headless E2E tests (zero overlap with `CURSOR_01`–`CURSOR_04`).
