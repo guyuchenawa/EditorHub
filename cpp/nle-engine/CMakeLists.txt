@@ -96,6 +96,8 @@ add_library(nle_engine STATIC
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
     src/audio/spectral_engine.cpp
+    src/audio/loudness_meter.cpp
+    src/audio/spectral_processor.cpp
     src/audio/vst3_host.cpp
     src/midi/midi_engine.cpp
     src/midi/tsf_bridge.cpp
@@ -156,7 +158,11 @@ if(NLE_POCKETFFT_FOUND)
     target_compile_definitions(nle_engine PRIVATE NLE_HAS_POCKETFFT=1)
     target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_POCKETFFT_INCLUDE_DIR})
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        set_source_files_properties(src/audio/spectral_engine.cpp PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized")
+        set_source_files_properties(
+            src/audio/spectral_engine.cpp
+            src/audio/spectral_processor.cpp
+            PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized"
+        )
     endif()
 endif()
 
@@ -193,6 +199,20 @@ if(NLE_BUILD_TESTS)
         endif()
     endif()
     add_test(NAME nle_engine_unit_tests COMMAND nle_engine_tests)
+
+    add_executable(nle_spectral_processor_tests tests/test_spectral_processor.cpp)
+    target_link_libraries(nle_spectral_processor_tests PRIVATE nle_engine)
+    target_include_directories(nle_spectral_processor_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(nle_spectral_processor_tests PRIVATE /std:c++20 /W4 /EHsc)
+    else()
+        target_compile_options(nle_spectral_processor_tests PRIVATE -Wall -Wextra -Wpedantic)
+        if(MINGW)
+            target_link_options(nle_spectral_processor_tests PRIVATE -static-libgcc -static-libstdc++)
+        endif()
+    endif()
+    add_test(NAME nle_spectral_processor_tests COMMAND nle_spectral_processor_tests)
+
     if(WIN32 AND NLE_FFMPEG_FOUND AND NOT "${NLE_FFMPEG_BIN_DIR}" STREQUAL "")
         target_compile_definitions(nle_engine_tests PRIVATE NLE_FFMPEG_BIN_DIR="${NLE_FFMPEG_BIN_DIR}")
         file(GLOB _ffmpeg_runtime_dlls
@@ -205,6 +225,9 @@ if(NLE_BUILD_TESTS)
         foreach(_dll ${_ffmpeg_runtime_dlls})
             add_custom_command(TARGET nle_engine_tests POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_engine_tests>"
+            )
+            add_custom_command(TARGET nle_spectral_processor_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_spectral_processor_tests>"
             )
         endforeach()
     endif()

@@ -1,6 +1,7 @@
 #include "nle_engine_c_api.h"
 
 #include "audio/audio_engine.hpp"
+#include "audio/loudness_meter.hpp"
 #include "audio/spectral_engine.hpp"
 #include "audio/vst3_host.hpp"
 #include "eval/timeline_eval.hpp"
@@ -1224,7 +1225,7 @@ NleStatus nle_audio_measure_loudness(
         return NLE_ERR_INVALID_ARG;
     }
     return ffi_guard([&]() -> NleStatus {
-        return nle::audio::measure_ebu_r128_loudness(
+        return nle::audio::measure_ebu_r128_metrics(
             interleaved_pcm, frame_count, sample_rate, channels, *out_metrics
         );
     });
