@@ -104,6 +104,7 @@ add_library(nle_engine STATIC
     src/processing/matting_engine.cpp
     src/processing/subtitle_engine.cpp
     src/raster/raster_engine.cpp
+    src/encoder/watch_folder.cpp
     src/c_api.cpp
 )
 
