@@ -805,6 +805,96 @@ void test_stft_hann_ola_heatmap() {
     ) == NLE_ERR_INVALID_ARG);
 }
 
+/** Reference SNR vs clean mono signal (left channel of interleaved buffers). */
+double measure_snr_db(
+    const float* clean,
+    const float* estimate,
+    size_t frame_count,
+    uint32_t channels,
+    size_t i0,
+    size_t i1
+) {
+    double signal_e = 0.0;
+    double error_e = 0.0;
+    for (size_t i = i0; i < i1 && i < frame_count; ++i) {
+        const float s = clean[i * channels];
+        const float e = estimate[i * channels] - s;
+        signal_e += static_cast<double>(s) * static_cast<double>(s);
+        error_e += static_cast<double>(e) * static_cast<double>(e);
+    }
+    return 10.0 * std::log10(signal_e / std::max(error_e, 1e-18));
+}
+
+/**
+ * Hard SNR gates for noise-print denoise + soft TF-region repair (no UI).
+ * Synthetic 1s @ 48kHz: clean voice harmonics + hum + light broadband noise.
+ */
+void test_spectral_snr_noise_print_and_tf_region() {
+    const uint32_t sr = 48000;
+    const size_t n = 48000; // 1.0s mono-as-stereo
+    const uint32_t ch = 2;
+    const uint32_t fft = 512;
+    std::vector<float> clean(n * ch, 0.0f);
+    std::vector<float> noise(n * ch, 0.0f);
+    std::vector<float> mix(n * ch, 0.0f);
+    uint32_t rng = 0xC0FFEEu;
+    auto urand = [&]() -> float {
+        rng = rng * 1664525u + 1013904223u;
+        return static_cast<float>((rng >> 8) & 0xFFFFFFu) / 16777216.0f * 2.0f - 1.0f;
+    };
+
+    for (size_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(sr);
+        const float voice = 0.35f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * t))
+            + 0.12f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 880.0 * t));
+        const float hum = 0.22f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 3000.0 * t));
+        const float hiss = 0.06f * urand();
+        for (uint32_t c = 0; c < ch; ++c) {
+            clean[i * ch + c] = voice;
+            noise[i * ch + c] = hum + hiss;
+            mix[i * ch + c] = voice + hum + hiss;
+        }
+    }
+
+    const size_t i0 = 4096;
+    const size_t i1 = n - 4096;
+    const double snr_in = measure_snr_db(clean.data(), mix.data(), n, ch, i0, i1);
+    NLE_EXPECT(std::isfinite(snr_in));
+
+    // --- Noise-print denoise SNR ---
+    std::vector<float> noise_prof(fft / 2 + 1, 0.0f);
+    NLE_EXPECT(nle_audio_capture_noise_print(noise.data(), n, ch, fft, noise_prof.data(), noise_prof.size()) == NLE_OK);
+    std::vector<float> denoised(n * ch, 0.0f);
+    NLE_EXPECT(nle_audio_spectral_denoise(
+        mix.data(), denoised.data(), n, ch, fft, noise_prof.data(), noise_prof.size(), 1.0f
+    ) == NLE_OK);
+    const double snr_denoise = measure_snr_db(clean.data(), denoised.data(), n, ch, i0, i1);
+    const double denoise_gain = snr_denoise - snr_in;
+    std::cout << "[SNR] noise-print denoise: in=" << snr_in << " dB out=" << snr_denoise
+              << " dB gain=" << denoise_gain << " dB\n";
+    NLE_EXPECT(snr_denoise > snr_in);
+    NLE_EXPECT(denoise_gain >= 10.0); // >= +10 dB SNR improvement required
+
+    // --- Soft TF-region repair SNR (kill ~3 kHz hum band) ---
+    std::vector<float> repaired(n * ch, 0.0f);
+    NleSpectralRegion reg{0, n, 2500.0f, 3500.0f, -60.0f};
+    NLE_EXPECT(nle_audio_spectral_attenuate_region(
+        mix.data(), repaired.data(), n, sr, ch, fft, &reg
+    ) == NLE_OK);
+    const double snr_repair = measure_snr_db(clean.data(), repaired.data(), n, ch, i0, i1);
+    const double repair_gain = snr_repair - snr_in;
+    std::cout << "[SNR] TF-region repair: in=" << snr_in << " dB out=" << snr_repair
+              << " dB gain=" << repair_gain << " dB\n";
+    NLE_EXPECT(snr_repair > snr_in);
+    NLE_EXPECT(repair_gain >= 6.0); // >= +6 dB SNR improvement required
+
+    // Invalid TF region rejected
+    NleSpectralRegion bad{0, n, 4000.0f, 1000.0f, -12.0f};
+    NLE_EXPECT(nle_audio_spectral_attenuate_region(
+        mix.data(), repaired.data(), n, sr, ch, fft, &bad
+    ) == NLE_ERR_INVALID_ARG);
+}
+
 void test_phase6_spectral_lufs_and_sparse_raster() {
     // 1. AU Spectral Spectrogram + Noise Print Denoise + Region Attenuation + EBU R128 LUFS
     const uint32_t sr = 48000;
@@ -1196,6 +1286,7 @@ int main() {
     test_phase5_eval_png_midi_synth_smf_bounce_and_export();
     test_tilestore_rasterlayer_cow_256();
     test_stft_hann_ola_heatmap();
+    test_spectral_snr_noise_print_and_tf_region();
     test_phase6_spectral_lufs_and_sparse_raster();
     test_encoder_watch_folder_size_stable_enqueue();
     test_encoder_synthetic_av_encode_and_cancel();
