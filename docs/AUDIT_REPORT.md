@@ -45,7 +45,8 @@ cargo tree -i openssl-sys
 
 - `include/nle_engine_c_api.h` is the sole FFI surface for Rust.
 - CMake: C11 + C++20, extensions off. GHA verifies `gcc -std=c11` before building.
-- Note: Cloud CI runs on Ubuntu/GCC; Windows MinGW packaging remains via `scripts/package_windows.ps1` (not executed in this Linux runner).
+- Cloud CI: Ubuntu/GCC job + **Windows MinGW64** job (`msys2/setup-msys2`, CMake/CTest + cargo edge suites).
+- Full GUI portable/Setup packaging remains via `scripts/package_windows.ps1` (needs FFmpeg DLLs; not run in GHA).
 
 ### 2.4 Real-time audio zero-alloc
 
@@ -113,7 +114,8 @@ Parameter types normalized to schema enums (`slider_int` / `slider_float` / `boo
 
 | Workflow | Purpose |
 |----------|---------|
-| `.github/workflows/ci.yml` | C11 check → CMake+CTest → `cargo check/test --workspace --exclude nle-app` → openssl-sys guard → LUT budget → Task-4 edge suites (`nle-app` excluded: eframe lacks Linux x11/wayland features; Windows packaging remains via `package_windows.ps1`) |
+| `.github/workflows/ci.yml` | Ubuntu: C11 → CMake+CTest → cargo libs/edge → openssl-sys → LUT budget. **Windows MinGW64:** same engine CTest + edge suites. `nle-app` excluded (Linux eframe features; Windows GUI via `package_windows.ps1`). |
+| `.github/workflows/release.yml` | Linux + Windows MinGW staged packs (<400 MiB); GUI Setup EXE still local `package_windows.ps1` |
 | `.github/workflows/release.yml` | Tag `v*` / manual: Release lib/engine + LUT/plugin pack `<400 MiB`, upload artifact; attach to GitHub Release on tags |
 
 ---
