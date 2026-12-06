@@ -214,6 +214,13 @@ NleRasterBlendMode psd_blend_key_to_enum(const char key[4], bool& out_supported)
     if (std::memcmp(key, "scrn", 4) == 0) return NLE_RASTER_BLEND_SCREEN;
     if (std::memcmp(key, "over", 4) == 0) return NLE_RASTER_BLEND_OVERLAY;
     if (std::memcmp(key, "lddg", 4) == 0 || std::memcmp(key, "add ", 4) == 0) return NLE_RASTER_BLEND_ADD;
+    if (std::memcmp(key, "sLit", 4) == 0) return NLE_RASTER_BLEND_SOFT_LIGHT;
+    if (std::memcmp(key, "hLit", 4) == 0) return NLE_RASTER_BLEND_HARD_LIGHT;
+    if (std::memcmp(key, "dark", 4) == 0) return NLE_RASTER_BLEND_DARKEN;
+    if (std::memcmp(key, "lite", 4) == 0) return NLE_RASTER_BLEND_LIGHTEN;
+    if (std::memcmp(key, "div ", 4) == 0) return NLE_RASTER_BLEND_COLOR_DODGE;
+    if (std::memcmp(key, "idiv", 4) == 0) return NLE_RASTER_BLEND_COLOR_BURN;
+    if (std::memcmp(key, "diff", 4) == 0) return NLE_RASTER_BLEND_DIFFERENCE;
     out_supported = false;
     return NLE_RASTER_BLEND_NORMAL;
 }
@@ -224,6 +231,13 @@ const char* enum_to_psd_blend_key(NleRasterBlendMode mode) {
         case NLE_RASTER_BLEND_SCREEN: return "scrn";
         case NLE_RASTER_BLEND_OVERLAY: return "over";
         case NLE_RASTER_BLEND_ADD: return "lddg";
+        case NLE_RASTER_BLEND_SOFT_LIGHT: return "sLit";
+        case NLE_RASTER_BLEND_HARD_LIGHT: return "hLit";
+        case NLE_RASTER_BLEND_DARKEN: return "dark";
+        case NLE_RASTER_BLEND_LIGHTEN: return "lite";
+        case NLE_RASTER_BLEND_COLOR_DODGE: return "div ";
+        case NLE_RASTER_BLEND_COLOR_BURN: return "idiv";
+        case NLE_RASTER_BLEND_DIFFERENCE: return "diff";
         default: return "norm";
     }
 }

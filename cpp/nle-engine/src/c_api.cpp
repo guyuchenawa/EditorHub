@@ -12,6 +12,7 @@
 #include "processing/matting_engine.hpp"
 #include "processing/subtitle_engine.hpp"
 #include "raster/raster_engine.hpp"
+#include "raster/image_io.hpp"
 #include "encoder/encoder_engine.hpp"
 #include "interop/interop_common.hpp"
 #include "interop/psd_codec.hpp"
@@ -2004,6 +2005,212 @@ NleStatus nle_interop_epr_import(
         }
         if (st != NLE_OK) return st;
         return nle::interop::copy_string_to_c_buf(preset_json, preset_json_buf, preset_json_cap);
+    });
+}
+
+/* ==================== S_ps_01: Extended Sparse Tile & Non-Destructive Layer ABI ==================== */
+
+NleStatus nle_raster_add_layer_ex(
+    NleRasterDocHandle* handle,
+    const char* name_utf8,
+    NleRasterLayerKind kind,
+    uint32_t parent_id,
+    uint32_t* out_layer_index
+) {
+    if (!handle || !handle->doc || !out_layer_index) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->add_layer_ex(name_utf8 ? name_utf8 : "", kind, parent_id, *out_layer_index);
+    });
+}
+
+NleStatus nle_raster_set_layer_ext(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t visible,
+    float opacity,
+    float fill_opacity,
+    NleRasterBlendMode blend_mode,
+    uint32_t clip_to_below,
+    uint32_t lock_transparent,
+    uint32_t lock_position,
+    uint32_t lock_all
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->set_layer_ext(
+            layer_index,
+            visible != 0,
+            opacity,
+            fill_opacity,
+            blend_mode,
+            clip_to_below != 0,
+            lock_transparent != 0,
+            lock_position != 0,
+            lock_all != 0
+        );
+    });
+}
+
+NleStatus nle_raster_get_layer_ext_info(
+    const NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    NleRasterLayerExtInfo* out_info
+) {
+    if (!handle || !handle->doc || !out_info) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->get_layer_ext_info(layer_index, *out_info);
+    });
+}
+
+NleStatus nle_raster_set_adjustment(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    NleRasterAdjustmentKind kind,
+    const NleRasterAdjustmentParams* params
+) {
+    if (!handle || !handle->doc || !params) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->set_adjustment(layer_index, kind, *params);
+    });
+}
+
+NleStatus nle_raster_set_solid_fill(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->set_solid_fill(layer_index, r, g, b, a);
+    });
+}
+
+NleStatus nle_raster_set_gradient_fill(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint8_t r0,
+    uint8_t g0,
+    uint8_t b0,
+    uint8_t a0,
+    uint8_t r1,
+    uint8_t g1,
+    uint8_t b1,
+    uint8_t a1,
+    uint32_t radial
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->set_gradient_fill(layer_index, r0, g0, b0, a0, r1, g1, b1, a1, radial != 0);
+    });
+}
+
+NleStatus nle_raster_set_text_layer(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    const char* text_utf8,
+    float font_size_px,
+    float pos_x,
+    float pos_y,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+) {
+    if (!handle || !handle->doc || !text_utf8) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->set_text_layer(layer_index, text_utf8, font_size_px, pos_x, pos_y, r, g, b, a);
+    });
+}
+
+NleStatus nle_raster_add_mask(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t default_white
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->add_mask(layer_index, default_white != 0);
+    });
+}
+
+NleStatus nle_raster_remove_mask(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->remove_mask(layer_index);
+    });
+}
+
+NleStatus nle_raster_get_dirty_rect(
+    const NleRasterDocHandle* handle,
+    NleDirtyRect* out_rect
+) {
+    if (!handle || !handle->doc || !out_rect) return NLE_ERR_INVALID_ARG;
+    *out_rect = handle->doc->dirty_rect();
+    return NLE_OK;
+}
+
+NleStatus nle_raster_composite_dirty(
+    NleRasterDocHandle* handle,
+    NleDirtyRect* out_composed_rect
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->composite_dirty(out_composed_rect);
+    });
+}
+
+NleStatus nle_raster_compute_histogram(
+    NleRasterDocHandle* handle,
+    NleRasterHistogram* out_hist
+) {
+    if (!handle || !handle->doc || !out_hist) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->compute_histogram(*out_hist);
+    });
+}
+
+NleStatus nle_raster_export_image_format(
+    NleRasterDocHandle* handle,
+    const char* output_path_utf8,
+    NleRasterImageFormat format,
+    int quality_1_to_100
+) {
+    if (!handle || !handle->doc || !output_path_utf8) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::export_raster_image_format(*handle->doc, output_path_utf8, format, quality_1_to_100);
+    });
+}
+
+size_t nle_raster_history_count(const NleRasterDocHandle* handle) {
+    if (!handle || !handle->doc) return 0;
+    return handle->doc->history_count();
+}
+
+NleStatus nle_raster_history_label(
+    const NleRasterDocHandle* handle,
+    size_t index,
+    char* out_buf,
+    size_t buf_cap
+) {
+    if (!handle || !handle->doc || !out_buf || buf_cap == 0) return NLE_ERR_INVALID_ARG;
+    const std::string lbl = handle->doc->history_label(index);
+    if (lbl.empty() && index >= handle->doc->history_count()) return NLE_ERR_INVALID_ARG;
+    return nle::interop::copy_string_to_c_buf(lbl, out_buf, buf_cap);
+}
+
+NleStatus nle_raster_history_jump(
+    NleRasterDocHandle* handle,
+    size_t target_index
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return handle->doc->jump_to_history(target_index);
     });
 }
 

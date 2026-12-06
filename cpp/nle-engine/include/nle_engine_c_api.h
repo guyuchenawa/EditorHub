@@ -277,14 +277,102 @@ typedef struct NleSpectralRegion {
     float attenuation_db;
 } NleSpectralRegion;
 
-/** PS Sparse Tile Layer blend modes. */
+/** PS Sparse Tile Layer blend modes (12 Photoshop standard modes). */
 typedef enum NleRasterBlendMode {
     NLE_RASTER_BLEND_NORMAL = 0,
     NLE_RASTER_BLEND_MULTIPLY = 1,
     NLE_RASTER_BLEND_SCREEN = 2,
     NLE_RASTER_BLEND_OVERLAY = 3,
-    NLE_RASTER_BLEND_ADD = 4
+    NLE_RASTER_BLEND_ADD = 4,
+    NLE_RASTER_BLEND_SOFT_LIGHT = 5,
+    NLE_RASTER_BLEND_HARD_LIGHT = 6,
+    NLE_RASTER_BLEND_DARKEN = 7,
+    NLE_RASTER_BLEND_LIGHTEN = 8,
+    NLE_RASTER_BLEND_COLOR_DODGE = 9,
+    NLE_RASTER_BLEND_COLOR_BURN = 10,
+    NLE_RASTER_BLEND_DIFFERENCE = 11
 } NleRasterBlendMode;
+
+typedef enum NleRasterLayerKind {
+    NLE_RASTER_LAYER_RASTER = 0,
+    NLE_RASTER_LAYER_GROUP = 1,
+    NLE_RASTER_LAYER_SOLID_FILL = 2,
+    NLE_RASTER_LAYER_GRADIENT_FILL = 3,
+    NLE_RASTER_LAYER_TEXT = 4,
+    NLE_RASTER_LAYER_ADJUSTMENT = 5
+} NleRasterLayerKind;
+
+typedef enum NleRasterAdjustmentKind {
+    NLE_RASTER_ADJ_BRIGHTNESS_CONTRAST = 0,
+    NLE_RASTER_ADJ_LEVELS = 1,
+    NLE_RASTER_ADJ_CURVES = 2,
+    NLE_RASTER_ADJ_HUE_SATURATION = 3,
+    NLE_RASTER_ADJ_COLOR_BALANCE = 4,
+    NLE_RASTER_ADJ_BLACK_WHITE = 5,
+    NLE_RASTER_ADJ_LUT3D = 6
+} NleRasterAdjustmentKind;
+
+typedef enum NleRasterImageFormat {
+    NLE_RASTER_IMG_PNG = 0,
+    NLE_RASTER_IMG_JPEG = 1,
+    NLE_RASTER_IMG_BMP = 2,
+    NLE_RASTER_IMG_TGA = 3
+} NleRasterImageFormat;
+
+typedef struct NleRasterAdjustmentParams {
+    float brightness;      /* -1.0 .. 1.0 */
+    float contrast;        /* -1.0 .. 1.0 */
+    float levels_black;    /* 0.0 .. 0.95 */
+    float levels_gamma;    /* 0.1 .. 4.0 */
+    float levels_white;    /* 0.05 .. 1.0 */
+    float hue_shift_deg;   /* -180.0 .. 180.0 */
+    float saturation;      /* -1.0 .. 1.0 */
+    float lightness;       /* -1.0 .. 1.0 */
+    float balance_rgb[3];  /* -1.0 .. 1.0 */
+    float curve_midtone;   /* -0.5 .. 0.5 */
+    float lut_intensity;   /* 0.0 .. 1.0 */
+    char lut_cube_path[256];
+} NleRasterAdjustmentParams;
+
+typedef struct NleDirtyRect {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t valid;
+} NleDirtyRect;
+
+typedef struct NleRasterLayerExtInfo {
+    uint32_t id;
+    uint32_t parent_id;
+    char name[128];
+    NleRasterLayerKind kind;
+    uint32_t visible;
+    float opacity;
+    float fill_opacity;
+    NleRasterBlendMode blend_mode;
+    uint32_t has_mask;
+    uint32_t clip_to_below;
+    uint32_t lock_transparent;
+    uint32_t lock_position;
+    uint32_t lock_all;
+    uint32_t allocated_tiles;
+    NleRasterAdjustmentKind adjustment_kind;
+    char text_utf8[256];
+    float font_size_px;
+    float text_pos_x;
+    float text_pos_y;
+    uint8_t fill_rgba[4];
+    uint8_t grad_rgba2[4];
+    uint32_t grad_radial;
+} NleRasterLayerExtInfo;
+
+typedef struct NleRasterHistogram {
+    uint32_t r[256];
+    uint32_t g[256];
+    uint32_t b[256];
+    uint32_t luma[256];
+} NleRasterHistogram;
 
 /** Brush / mask stroke descriptor for the 256x256 CoW sparse tile engine. */
 typedef struct NleBrushStroke {
@@ -1218,6 +1306,125 @@ NleStatus nle_interop_epr_import(
     size_t preset_json_cap,
     char* report_json_buf,
     size_t report_json_cap
+);
+
+/* ==================== S_ps_01: Extended Sparse Tile & Non-Destructive Layer ABI ==================== */
+
+NleStatus nle_raster_add_layer_ex(
+    NleRasterDocHandle* handle,
+    const char* name_utf8,
+    NleRasterLayerKind kind,
+    uint32_t parent_id,
+    uint32_t* out_layer_index
+);
+
+NleStatus nle_raster_set_layer_ext(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t visible,
+    float opacity,
+    float fill_opacity,
+    NleRasterBlendMode blend_mode,
+    uint32_t clip_to_below,
+    uint32_t lock_transparent,
+    uint32_t lock_position,
+    uint32_t lock_all
+);
+
+NleStatus nle_raster_get_layer_ext_info(
+    const NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    NleRasterLayerExtInfo* out_info
+);
+
+NleStatus nle_raster_set_adjustment(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    NleRasterAdjustmentKind kind,
+    const NleRasterAdjustmentParams* params
+);
+
+NleStatus nle_raster_set_solid_fill(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+);
+
+NleStatus nle_raster_set_gradient_fill(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint8_t r0,
+    uint8_t g0,
+    uint8_t b0,
+    uint8_t a0,
+    uint8_t r1,
+    uint8_t g1,
+    uint8_t b1,
+    uint8_t a1,
+    uint32_t radial
+);
+
+NleStatus nle_raster_set_text_layer(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    const char* text_utf8,
+    float font_size_px,
+    float pos_x,
+    float pos_y,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a
+);
+
+NleStatus nle_raster_add_mask(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t default_white
+);
+
+NleStatus nle_raster_remove_mask(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index
+);
+
+NleStatus nle_raster_get_dirty_rect(
+    const NleRasterDocHandle* handle,
+    NleDirtyRect* out_rect
+);
+
+NleStatus nle_raster_composite_dirty(
+    NleRasterDocHandle* handle,
+    NleDirtyRect* out_composed_rect
+);
+
+NleStatus nle_raster_compute_histogram(
+    NleRasterDocHandle* handle,
+    NleRasterHistogram* out_hist
+);
+
+NleStatus nle_raster_export_image_format(
+    NleRasterDocHandle* handle,
+    const char* output_path_utf8,
+    NleRasterImageFormat format,
+    int quality_1_to_100
+);
+
+size_t nle_raster_history_count(const NleRasterDocHandle* handle);
+
+NleStatus nle_raster_history_label(
+    const NleRasterDocHandle* handle,
+    size_t index,
+    char* out_buf,
+    size_t buf_cap
+);
+
+NleStatus nle_raster_history_jump(
+    NleRasterDocHandle* handle,
+    size_t target_index
 );
 
 #ifdef __cplusplus

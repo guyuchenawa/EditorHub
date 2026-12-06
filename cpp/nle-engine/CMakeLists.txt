@@ -128,6 +128,8 @@ add_library(nle_engine STATIC
     src/processing/image_encode.cpp
     src/processing/matting_engine.cpp
     src/processing/subtitle_engine.cpp
+    src/raster/tile_store.cpp
+    src/raster/image_io.cpp
     src/raster/raster_engine.cpp
     src/encoder/encoder_engine.cpp
     src/encoder/fanout_batch.cpp
@@ -325,6 +327,26 @@ if(NLE_BUILD_TESTS)
         foreach(_dll ${_ffmpeg_runtime_dlls})
             add_custom_command(TARGET nle_interop_tests POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_interop_tests>"
+            )
+        endforeach()
+    endif()
+
+    add_executable(nle_ps_core_tests tests/test_ps_core.cpp)
+    target_link_libraries(nle_ps_core_tests PRIVATE nle_engine)
+    target_include_directories(nle_ps_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(nle_ps_core_tests PRIVATE /std:c++20 /W4 /EHsc)
+    else()
+        target_compile_options(nle_ps_core_tests PRIVATE -Wall -Wextra -Wpedantic)
+        if(MINGW)
+            target_link_options(nle_ps_core_tests PRIVATE -static-libgcc -static-libstdc++)
+        endif()
+    endif()
+    add_test(NAME nle_ps_core_tests COMMAND nle_ps_core_tests)
+    if(WIN32 AND NLE_FFMPEG_FOUND AND NOT "${NLE_FFMPEG_BIN_DIR}" STREQUAL "")
+        foreach(_dll ${_ffmpeg_runtime_dlls})
+            add_custom_command(TARGET nle_ps_core_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_ps_core_tests>"
             )
         endforeach()
     endif()
