@@ -26,6 +26,7 @@ pub struct AudioWorkspaceState {
     sel_max_hz: f32,
     attenuation_db: f32,
     drag_origin: Option<Pos2>,
+    pub show_right_panel: bool,
 }
 
 impl Default for AudioWorkspaceState {
@@ -40,6 +41,7 @@ impl Default for AudioWorkspaceState {
             sel_max_hz: 3800.0,
             attenuation_db: -24.0,
             drag_origin: None,
+            show_right_panel: true,
         }
     }
 }
@@ -74,7 +76,8 @@ impl AudioWorkspaceState {
     ) {
         self.sync_texture(ctx, snap.spectrogram_frame.as_ref());
 
-        // Right Panel: EBU R128 Loudness & Spectral Repair Controls (280px default)
+        // Right Panel: EBU R128 Loudness & Spectral Repair Controls (280px default, closeable)
+        if self.show_right_panel {
         egui::SidePanel::right("au_mastering_panel")
             .resizable(true)
             .default_width(280.0)
@@ -86,7 +89,15 @@ impl AudioWorkspaceState {
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
-                panel_section_header(ui, "EBU R128 Loudness");
+                ui.horizontal(|ui| {
+                    panel_section_header(ui, "EBU R128 Loudness");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_icon_button(ui, Icon::Close, false, true, "Close Panel").clicked()
+                        {
+                            self.show_right_panel = false;
+                        }
+                    });
+                });
                 ui.label(
                     RichText::new(if snap.pocketfft_enabled {
                         "C++20 PocketFFT · BS.1770-4"
@@ -194,6 +205,7 @@ impl AudioWorkspaceState {
                     });
                 }
             });
+        }
 
         // Bottom Panel: Embedded Piano Roll for seamless Audio + MIDI work
         egui::TopBottomPanel::bottom("au_bottom_piano_roll")
@@ -370,6 +382,8 @@ pub struct PhotoWorkspaceState {
     adj_brightness: f32,
     adj_contrast: f32,
     adj_saturation: f32,
+    pub show_left_panel: bool,
+    pub show_right_panel: bool,
 }
 
 impl Default for PhotoWorkspaceState {
@@ -390,6 +404,8 @@ impl Default for PhotoWorkspaceState {
             adj_brightness: 0.0,
             adj_contrast: 0.0,
             adj_saturation: 1.0,
+            show_left_panel: true,
+            show_right_panel: true,
         }
     }
 }
@@ -420,7 +436,8 @@ impl PhotoWorkspaceState {
             self.active_layer = snap.photo_layers.len() - 1;
         }
 
-        // Left Panel: Brush, Mask & Export Controls (240px default)
+        // Left Panel: Brush, Mask & Export Controls (240px default, closeable)
+        if self.show_left_panel {
         egui::SidePanel::left("ps_tools_panel")
             .resizable(true)
             .default_width(240.0)
@@ -432,7 +449,16 @@ impl PhotoWorkspaceState {
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
-                panel_section_header(ui, "Brush & Mask");
+                ui.horizontal(|ui| {
+                    panel_section_header(ui, "Brush & Mask");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_icon_button(ui, Icon::Close, false, true, "Close Left Panel")
+                            .clicked()
+                        {
+                            self.show_left_panel = false;
+                        }
+                    });
+                });
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
@@ -657,8 +683,10 @@ impl PhotoWorkspaceState {
                     });
                 }
             });
+        }
 
-        // Right Panel: 256×256 Sparse Tile Layer Tree (280px default)
+        // Right Panel: 256×256 Sparse Tile Layer Tree (280px default, closeable)
+        if self.show_right_panel {
         egui::SidePanel::right("ps_layers_panel")
             .resizable(true)
             .default_width(280.0)
@@ -670,7 +698,16 @@ impl PhotoWorkspaceState {
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
-                panel_section_header(ui, "Sparse 256×256 Layers");
+                ui.horizontal(|ui| {
+                    panel_section_header(ui, "Sparse 256×256 Layers");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ghost_icon_button(ui, Icon::Close, false, true, "Close Right Panel")
+                            .clicked()
+                        {
+                            self.show_right_panel = false;
+                        }
+                    });
+                });
                 ui.label(
                     RichText::new(format!(
                         "{} tiles allocated · {:.2} MiB",
@@ -853,6 +890,7 @@ impl PhotoWorkspaceState {
                     }
                 });
             });
+        }
 
         // Center Panel: Interactive Sparse Tile Painting Viewport
         egui::CentralPanel::default()

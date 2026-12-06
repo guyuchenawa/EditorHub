@@ -939,4 +939,50 @@ mod tests {
             UiCommand::EncoderSendPictureCanvas { .. }
         ));
     }
+
+    #[test]
+    fn monitor_header_removed_compact_timecode_and_closeable_side_panels() {
+        let (tx, _rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("Monitor Polish");
+        let snap = base_snapshot(&project);
+        let ctx = egui::Context::default();
+
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1440.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| ui_state.render(ctx, &snap),
+        );
+        // 1. "PROGRAM MONITOR" header text must be gone
+        assert!(
+            find_text_center(&out.shapes, "PROGRAM MONITOR").is_none(),
+            "PROGRAM MONITOR header should be removed"
+        );
+        // 2. Compact timecode (00:00:00:00 / duration) should still render
+        assert!(
+            find_text_center(&out.shapes, "00:00:00:00").is_some(),
+            "compact playhead timecode should render in transport bar"
+        );
+        // 3. Left & Right panels can be closed cleanly (verified via rendered content disappearance)
+        assert!(find_text_center(&out.shapes, "PROJECT MEDIA").is_some());
+        assert!(find_text_center(&out.shapes, "AI VIDEO GENERATION").is_some());
+        ui_state.set_panels_visible(false, false);
+        let out_closed = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1440.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| ui_state.render(ctx, &snap),
+        );
+        assert!(find_text_center(&out_closed.shapes, "PROJECT MEDIA").is_none());
+        assert!(find_text_center(&out_closed.shapes, "AI VIDEO GENERATION").is_none());
+    }
 }

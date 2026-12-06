@@ -3977,7 +3977,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let native_options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
-            .with_title("EditorHub — C++20 Engine + AI Plugin Studio")
+            .with_title("EditorHub")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1024.0, 680.0]),
         ..Default::default()

@@ -56,6 +56,9 @@ pub enum Icon {
     Sparkles,
     Brush,
     Eraser,
+    Close,
+    PanelLeft,
+    PanelRight,
 }
 
 /// Draws a crisp minimalist vector icon centered inside `rect` using a uniform 1.5px stroke.
@@ -344,6 +347,20 @@ pub fn draw_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.line_segment([p(2.2, 8.0), p(8.6, 8.0)], stroke);
             painter.line_segment([p(2.2, 11.8), p(10.0, 11.8)], stroke);
             poly(&[p(10.8, 5.4), p(13.8, 8.0), p(10.8, 10.6)], false);
+        }
+        Icon::Close => {
+            painter.line_segment([p(4.0, 4.0), p(12.0, 12.0)], stroke);
+            painter.line_segment([p(12.0, 4.0), p(4.0, 12.0)], stroke);
+        }
+        Icon::PanelLeft => {
+            let r = Rect::from_min_max(p(2.2, 3.0), p(13.8, 13.0));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.line_segment([p(6.2, 3.2), p(6.2, 12.8)], thin);
+        }
+        Icon::PanelRight => {
+            let r = Rect::from_min_max(p(2.2, 3.0), p(13.8, 13.0));
+            painter.rect_stroke(r, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.line_segment([p(9.8, 3.2), p(9.8, 12.8)], thin);
         }
     }
 }

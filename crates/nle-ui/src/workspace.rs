@@ -61,6 +61,8 @@ pub struct NleWorkspaceUi {
     ripple_all_unlocked_tracks: bool,
     snap_enabled: bool,
     show_shortcuts_modal: bool,
+    show_left_panel: bool,
+    show_right_panel: bool,
     right_tab: RightPanelTab,
     workspace_mode: WorkspaceMode,
     show_piano_roll: bool,
@@ -95,6 +97,8 @@ impl NleWorkspaceUi {
             ripple_all_unlocked_tracks: false,
             snap_enabled: true,
             show_shortcuts_modal: false,
+            show_left_panel: true,
+            show_right_panel: true,
             right_tab: RightPanelTab::AiPlugins,
             workspace_mode: WorkspaceMode::Video,
             show_piano_roll: false,
@@ -118,6 +122,15 @@ impl NleWorkspaceUi {
 
     pub fn set_show_piano_roll(&mut self, show: bool) {
         self.show_piano_roll = show;
+    }
+
+    pub fn set_panels_visible(&mut self, left: bool, right: bool) {
+        self.show_left_panel = left;
+        self.show_right_panel = right;
+        self.audio_ws.show_right_panel = right;
+        self.photo_ws.show_left_panel = left;
+        self.photo_ws.show_right_panel = right;
+        self.encoder_ws.show_left_panel = left;
     }
 
     pub fn set_right_tab(&mut self, tab: RightPanelTab) {
@@ -474,6 +487,25 @@ impl NleWorkspaceUi {
                         });
 
                         ui.menu_button("View", |ui| {
+                            let left_vis = match self.workspace_mode {
+                                WorkspaceMode::Video => Some(&mut self.show_left_panel),
+                                WorkspaceMode::Picture => Some(&mut self.photo_ws.show_left_panel),
+                                WorkspaceMode::Encoder => Some(&mut self.encoder_ws.show_left_panel),
+                                WorkspaceMode::Audio => None,
+                            };
+                            if let Some(v) = left_vis {
+                                ui.checkbox(v, "Show Left Panel");
+                            }
+                            let right_vis = match self.workspace_mode {
+                                WorkspaceMode::Video => Some(&mut self.show_right_panel),
+                                WorkspaceMode::Audio => Some(&mut self.audio_ws.show_right_panel),
+                                WorkspaceMode::Picture => Some(&mut self.photo_ws.show_right_panel),
+                                WorkspaceMode::Encoder => None,
+                            };
+                            if let Some(v) = right_vis {
+                                ui.checkbox(v, "Show Right Panel");
+                            }
+                            ui.separator();
                             let mut lut_on = snap.lut_enabled;
                             if ui.checkbox(&mut lut_on, "C++20 3D .cube LUT Grade").changed() {
                                 self.emit(UiCommand::SetLutPreview {
@@ -500,6 +532,86 @@ impl NleWorkspaceUi {
                     });
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Compact Left/Right Sidebar Toggle Buttons (re-open closed panels with 1 click)
+                        match self.workspace_mode {
+                            WorkspaceMode::Video => {
+                                if ghost_icon_button(
+                                    ui,
+                                    Icon::PanelRight,
+                                    self.show_right_panel,
+                                    true,
+                                    "Toggle Right Panel (AI / Mixer / Captions / Ecosystem)",
+                                )
+                                .clicked()
+                                {
+                                    self.show_right_panel = !self.show_right_panel;
+                                }
+                                if ghost_icon_button(
+                                    ui,
+                                    Icon::PanelLeft,
+                                    self.show_left_panel,
+                                    true,
+                                    "Toggle Left Panel (Project Media / Inspector)",
+                                )
+                                .clicked()
+                                {
+                                    self.show_left_panel = !self.show_left_panel;
+                                }
+                            }
+                            WorkspaceMode::Audio => {
+                                if ghost_icon_button(
+                                    ui,
+                                    Icon::PanelRight,
+                                    self.audio_ws.show_right_panel,
+                                    true,
+                                    "Toggle EBU R128 / Spectral Panel",
+                                )
+                                .clicked()
+                                {
+                                    self.audio_ws.show_right_panel = !self.audio_ws.show_right_panel;
+                                }
+                            }
+                            WorkspaceMode::Picture => {
+                                if ghost_icon_button(
+                                    ui,
+                                    Icon::PanelRight,
+                                    self.photo_ws.show_right_panel,
+                                    true,
+                                    "Toggle Layers Panel",
+                                )
+                                .clicked()
+                                {
+                                    self.photo_ws.show_right_panel = !self.photo_ws.show_right_panel;
+                                }
+                                if ghost_icon_button(
+                                    ui,
+                                    Icon::PanelLeft,
+                                    self.photo_ws.show_left_panel,
+                                    true,
+                                    "Toggle Brush & Mask Panel",
+                                )
+                                .clicked()
+                                {
+                                    self.photo_ws.show_left_panel = !self.photo_ws.show_left_panel;
+                                }
+                            }
+                            WorkspaceMode::Encoder => {
+                                if ghost_icon_button(
+                                    ui,
+                                    Icon::PanelLeft,
+                                    self.encoder_ws.show_left_panel,
+                                    true,
+                                    "Toggle Preset Browser & Watch Folders Panel",
+                                )
+                                .clicked()
+                                {
+                                    self.encoder_ws.show_left_panel =
+                                        !self.encoder_ws.show_left_panel;
+                                }
+                            }
+                        }
+
+                        ui.add_space(4.0);
                         let q = snap.encoder_summary;
                         let q_text = if q.total == 0 {
                             "Queue: Idle".to_string()
@@ -803,17 +915,25 @@ impl NleWorkspaceUi {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(&snap.status_banner)
-                                .size(LayoutMetrics::CAPTION_SIZE)
-                                .color(FluentPalette::TEXT_MUTED),
-                        );
+                        if ui.available_width() > 90.0 {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&snap.status_banner)
+                                        .size(LayoutMetrics::CAPTION_SIZE)
+                                        .color(FluentPalette::TEXT_MUTED),
+                                )
+                                .truncate(),
+                            );
+                        }
                     });
                 });
             });
     }
 
     fn render_left_media_bin(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
+        if !self.show_left_panel {
+            return;
+        }
         egui::SidePanel::left("nle_media_bin")
             .resizable(true)
             .default_width(264.0)
@@ -825,7 +945,16 @@ impl NleWorkspaceUi {
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
-                panel_section_header(ui, "Project Media");
+                ui.horizontal(|ui| {
+                    panel_section_header(ui, "Project Media");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ghost_icon_button(ui, Icon::Close, false, true, "Close Left Panel")
+                            .clicked()
+                        {
+                            self.show_left_panel = false;
+                        }
+                    });
+                });
                 ui.label(
                     RichText::new(format!(
                         "{} · {}×{} @ {:.0} fps",
@@ -1338,6 +1467,9 @@ impl NleWorkspaceUi {
     }
 
     fn render_right_ai_plugin_panel(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
+        if !self.show_right_panel {
+            return;
+        }
         egui::SidePanel::right("nle_ai_plugin_panel")
             .resizable(true)
             .default_width(328.0)
@@ -1349,18 +1481,27 @@ impl NleWorkspaceUi {
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
-                // Recessed Segmented Control for right-panel tabs
-                segmented_control(
-                    ui,
-                    "right_panel_tabs",
-                    &mut self.right_tab,
-                    &[
-                        (RightPanelTab::AiPlugins, None, "AI"),
-                        (RightPanelTab::AudioMixer, None, "Mixer"),
-                        (RightPanelTab::Subtitles, None, "Captions"),
-                        (RightPanelTab::Ecosystem, None, "Ecosystem"),
-                    ],
-                );
+                // Recessed Segmented Control for right-panel tabs + compact Close button
+                ui.horizontal(|ui| {
+                    segmented_control(
+                        ui,
+                        "right_panel_tabs",
+                        &mut self.right_tab,
+                        &[
+                            (RightPanelTab::AiPlugins, None, "AI"),
+                            (RightPanelTab::AudioMixer, None, "Mixer"),
+                            (RightPanelTab::Subtitles, None, "Captions"),
+                            (RightPanelTab::Ecosystem, None, "Ecosystem"),
+                        ],
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ghost_icon_button(ui, Icon::Close, false, true, "Close Right Panel")
+                            .clicked()
+                        {
+                            self.show_right_panel = false;
+                        }
+                    });
+                });
                 hairline_divider(ui);
 
                 match self.right_tab {
@@ -1985,25 +2126,11 @@ impl NleWorkspaceUi {
             .frame(
                 Frame::new()
                     .fill(FluentPalette::CANVAS_BG)
-                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
+                    .inner_margin(egui::Margin::same(10)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    panel_section_header(ui, "Program Monitor");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let tc = format_timecode(snap.sequence.playhead, snap.sequence.fps);
-                        ui.label(
-                            RichText::new(tc)
-                                .font(FontId::monospace(LayoutMetrics::TIMECODE_SIZE))
-                                .color(FluentPalette::ACCENT_LIGHT),
-                        );
-                    });
-                });
-
-                ui.add_space(8.0);
-
                 // Video Canvas Well (#0B0B0D inside #111113 canvas with single 1px border)
-                let transport_h = LayoutMetrics::TOOLBAR_HEIGHT + 6.0;
+                let transport_h = LayoutMetrics::CONTROL_HEIGHT + 8.0;
                 let avail = ui.available_size();
                 let canvas_h = (avail.y - transport_h).max(160.0);
                 let canvas_rect =
@@ -2106,9 +2233,9 @@ impl NleWorkspaceUi {
                     );
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(6.0);
 
-                // Centered Vector Ghost Transport Bar (zero ASCII "|<<" / ">>|" buttons)
+                // Compact Vector Ghost Transport Bar + Inline Compact Timecode (00:00:00:00 / 00:00:05:00)
                 let frame_step = snap.sequence.fps.frame_duration_ticks();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -2158,14 +2285,25 @@ impl NleWorkspaceUi {
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let dur_tc =
+                            format_timecode(snap.sequence.duration_ticks(), snap.sequence.fps);
+                        let cur_tc = format_timecode(snap.sequence.playhead, snap.sequence.fps);
                         ui.label(
-                            RichText::new(format!(
-                                "DUR {}",
-                                format_timecode(snap.sequence.duration_ticks(), snap.sequence.fps)
-                            ))
-                            .monospace()
-                            .size(LayoutMetrics::CAPTION_SIZE)
-                            .color(FluentPalette::TEXT_SECONDARY),
+                            RichText::new(dur_tc)
+                                .font(FontId::monospace(12.0))
+                                .color(FluentPalette::TEXT_MUTED),
+                        );
+                        ui.label(
+                            RichText::new("/")
+                                .font(FontId::monospace(11.5))
+                                .color(FluentPalette::TEXT_MUTED),
+                        );
+                        ui.label(
+                            RichText::new(cur_tc)
+                                .font(FontId::monospace(12.5))
+                                .strong()
+                                .color(FluentPalette::ACCENT_LIGHT),
                         );
                     });
                 });

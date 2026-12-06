@@ -40,6 +40,7 @@ pub struct EncoderWorkspaceState {
     watch_dir_draft: String,
     watch_out_draft: String,
     watch_move_source: bool,
+    pub show_left_panel: bool,
 }
 
 impl Default for EncoderWorkspaceState {
@@ -61,6 +62,7 @@ impl Default for EncoderWorkspaceState {
             watch_dir_draft: String::new(),
             watch_out_draft: String::new(),
             watch_move_source: true,
+            show_left_panel: true,
         }
     }
 }
@@ -127,7 +129,8 @@ impl EncoderWorkspaceState {
             }
         }
 
-        // Left Panel: Preset Browser & Watch Folders (300px default)
+        // Left Panel: Preset Browser & Watch Folders (300px default, closeable)
+        if self.show_left_panel {
         egui::SidePanel::left("encoder_presets_watch_panel")
             .resizable(true)
             .default_width(300.0)
@@ -145,6 +148,7 @@ impl EncoderWorkspaceState {
                     self.render_watch_folders(ui, snap, cmd_tx);
                 });
             });
+        }
 
         // Bottom Compact Queue Control Bar (44px)
         egui::TopBottomPanel::bottom("encoder_bottom_bar")
@@ -572,7 +576,15 @@ impl EncoderWorkspaceState {
         snap: &UiSnapshot,
         cmd_tx: &Sender<UiCommand>,
     ) {
-        panel_section_header(ui, "Preset Browser");
+        ui.horizontal(|ui| {
+            panel_section_header(ui, "Preset Browser");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ghost_icon_button(ui, Icon::Close, false, true, "Close Preset Panel").clicked()
+                {
+                    self.show_left_panel = false;
+                }
+            });
+        });
         ui.add_space(6.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.preset_search)
