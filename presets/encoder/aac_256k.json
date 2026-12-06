@@ -1,0 +1,23 @@
+{
+  "id": "aac_256k",
+  "name": "AAC 256 kbps",
+  "category": "Audio",
+  "description": "Stereo 48 kHz AAC in M4A at a constant 256 kbps",
+  "container": "m4a",
+  "video_codec": "none",
+  "audio_codec": "aac",
+  "width": 0,
+  "height": 0,
+  "fps_num": 0,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "cbr",
+  "video_bitrate_kbps": 0,
+  "crf": 0,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 256,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

@@ -1,0 +1,23 @@
+{
+  "id": "animated_gif",
+  "name": "Animated GIF",
+  "category": "Video",
+  "description": "640x360 animated GIF at 15 fps with no audio track",
+  "container": "gif",
+  "video_codec": "gif",
+  "audio_codec": "none",
+  "width": 640,
+  "height": 360,
+  "fps_num": 15,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 0,
+  "crf": 0,
+  "audio_sample_rate": 0,
+  "audio_channels": 0,
+  "audio_bitrate_kbps": 0,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

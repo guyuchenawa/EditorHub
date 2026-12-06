@@ -1,0 +1,23 @@
+{
+  "id": "h264_4k_web",
+  "name": "H.264 4K Web",
+  "category": "Video",
+  "description": "3840x2160 H.264 MP4 for web delivery of UHD masters",
+  "container": "mp4",
+  "video_codec": "h264",
+  "audio_codec": "aac",
+  "width": 3840,
+  "height": 2160,
+  "fps_num": 30,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 32000,
+  "crf": 20,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 192,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

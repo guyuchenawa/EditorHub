@@ -1,0 +1,23 @@
+{
+  "id": "png_image_sequence",
+  "name": "PNG Image Sequence",
+  "category": "Video",
+  "description": "1920x1080 PNG sequence at 30 fps with no audio track",
+  "container": "png_seq",
+  "video_codec": "png_sequence",
+  "audio_codec": "none",
+  "width": 1920,
+  "height": 1080,
+  "fps_num": 30,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 0,
+  "crf": 0,
+  "audio_sample_rate": 0,
+  "audio_channels": 0,
+  "audio_bitrate_kbps": 0,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}
