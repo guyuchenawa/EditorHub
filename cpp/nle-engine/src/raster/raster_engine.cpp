@@ -232,6 +232,7 @@ RasterDocument::RasterDocument(uint32_t width, uint32_t height)
     fill_layer_solid(0, 32, 34, 40, 255);
     add_layer("Paint Layer 1");
     current_history_label_ = "Initial Canvas";
+    selection_.resize(width_, height_);
     dirty_.include_all(width_, height_);
     (void)composite();
 }

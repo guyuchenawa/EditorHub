@@ -2,6 +2,8 @@
 
 #include "nle_engine_c_api.h"
 #include "processing/color_processing.hpp"
+#include "raster/brush_engine.hpp"
+#include "raster/selection_engine.hpp"
 #include "raster/tile_store.hpp"
 
 #include <array>
@@ -185,6 +187,9 @@ public:
     );
 
     void resize_storage(uint32_t new_w, uint32_t new_h);
+    const SelectionMask& selection() const noexcept { return selection_; }
+    SelectionMask& mutable_selection() noexcept { return selection_; }
+    StrokeSession& mutable_stroke_session() noexcept { return stroke_session_; }
 
 private:
     NleStatus composite_region(int32_t rx0, int32_t ry0, int32_t rx1, int32_t ry1);
@@ -198,6 +203,8 @@ private:
     std::vector<HistoryEntry> redo_stack_;
     std::string current_history_label_ = "Initial Canvas";
     DirtyRect dirty_;
+    SelectionMask selection_;
+    StrokeSession stroke_session_;
     std::vector<uint8_t> composite_rgba_;
 };
 

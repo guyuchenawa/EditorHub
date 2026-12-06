@@ -13,6 +13,9 @@
 #include "processing/subtitle_engine.hpp"
 #include "raster/raster_engine.hpp"
 #include "raster/image_io.hpp"
+#include "raster/brush_engine.hpp"
+#include "raster/selection_engine.hpp"
+#include "raster/raster_filters.hpp"
 #include "encoder/encoder_engine.hpp"
 #include "interop/interop_common.hpp"
 #include "interop/psd_codec.hpp"
@@ -2211,6 +2214,338 @@ NleStatus nle_raster_history_jump(
     if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
     return ffi_guard([&]() -> NleStatus {
         return handle->doc->jump_to_history(target_index);
+    });
+}
+
+/* ==================== S_ps_02: Brush/Retouch, Selection, Geometry & Filters ABI ==================== */
+
+NleStatus nle_raster_stroke_begin(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float x,
+    float y,
+    const NleRasterToolParams* params
+) {
+    if (!handle || !handle->doc || !params) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        nle::raster::ToolParams tp{};
+        tp.tool = static_cast<nle::raster::RasterToolKind>(params->tool);
+        tp.size_px = params->size_px;
+        tp.roundness = params->roundness;
+        tp.hardness = params->hardness;
+        tp.flow = params->flow;
+        tp.opacity = params->opacity;
+        tp.spacing = params->spacing;
+        tp.pressure = params->pressure;
+        tp.r = params->r;
+        tp.g = params->g;
+        tp.b = params->b;
+        tp.a = params->a;
+        tp.paint_mask = (params->paint_mask != 0);
+        tp.clone_src_x = params->clone_src_x;
+        tp.clone_src_y = params->clone_src_y;
+        tp.clone_aligned = (params->clone_aligned != 0);
+        return nle::raster::stroke_begin(*handle->doc, layer_index, x, y, tp);
+    });
+}
+
+NleStatus nle_raster_stroke_move(
+    NleRasterDocHandle* handle,
+    float x,
+    float y,
+    float pressure
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::stroke_move(*handle->doc, x, y, pressure);
+    });
+}
+
+NleStatus nle_raster_stroke_end(NleRasterDocHandle* handle) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::stroke_end(*handle->doc);
+    });
+}
+
+NleStatus nle_raster_flood_fill(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t x,
+    uint32_t y,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a,
+    uint8_t tolerance,
+    uint32_t contiguous
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::flood_fill(*handle->doc, layer_index, x, y, r, g, b, a, tolerance, contiguous != 0);
+    });
+}
+
+NleStatus nle_raster_apply_gradient(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float x0,
+    float y0,
+    float x1,
+    float y1,
+    uint8_t r0,
+    uint8_t g0,
+    uint8_t b0,
+    uint8_t a0,
+    uint8_t r1,
+    uint8_t g1,
+    uint8_t b1,
+    uint8_t a1,
+    uint32_t radial
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::apply_gradient(
+            *handle->doc, layer_index, x0, y0, x1, y1, r0, g0, b0, a0, r1, g1, b1, a1, radial != 0);
+    });
+}
+
+NleStatus nle_raster_sample_color(
+    const NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t sample_size_1_3_5,
+    uint8_t out_rgba[4]
+) {
+    if (!handle || !handle->doc || !out_rgba) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::sample_eyedropper(*handle->doc, x, y, sample_size_1_3_5, out_rgba);
+    });
+}
+
+NleStatus nle_raster_select_rect(
+    NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    uint32_t op
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    handle->doc->mutable_selection().select_rect(x, y, w, h, static_cast<nle::raster::SelectionOp>(op));
+    return NLE_OK;
+}
+
+NleStatus nle_raster_select_ellipse(
+    NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    uint32_t op
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    handle->doc->mutable_selection().select_ellipse(x, y, w, h, static_cast<nle::raster::SelectionOp>(op));
+    return NLE_OK;
+}
+
+NleStatus nle_raster_select_lasso(
+    NleRasterDocHandle* handle,
+    const float* xy_pts,
+    size_t pt_count,
+    uint32_t op
+) {
+    if (!handle || !handle->doc || !xy_pts) return NLE_ERR_INVALID_ARG;
+    handle->doc->mutable_selection().select_lasso(xy_pts, pt_count, static_cast<nle::raster::SelectionOp>(op));
+    return NLE_OK;
+}
+
+NleStatus nle_raster_select_magic_wand(
+    NleRasterDocHandle* handle,
+    uint32_t seed_x,
+    uint32_t seed_y,
+    uint8_t tolerance,
+    uint32_t contiguous,
+    uint32_t op
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        (void)handle->doc->composite();
+        handle->doc->mutable_selection().select_magic_wand(
+            handle->doc->composite_rgba_data(),
+            handle->doc->width(),
+            handle->doc->height(),
+            seed_x,
+            seed_y,
+            tolerance,
+            contiguous != 0,
+            static_cast<nle::raster::SelectionOp>(op)
+        );
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_raster_select_color_range(
+    NleRasterDocHandle* handle,
+    uint8_t target_r,
+    uint8_t target_g,
+    uint8_t target_b,
+    uint8_t fuzziness,
+    uint32_t op
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        (void)handle->doc->composite();
+        handle->doc->mutable_selection().select_color_range(
+            handle->doc->composite_rgba_data(),
+            handle->doc->width(),
+            handle->doc->height(),
+            target_r,
+            target_g,
+            target_b,
+            fuzziness,
+            static_cast<nle::raster::SelectionOp>(op)
+        );
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_raster_selection_modify(
+    NleRasterDocHandle* handle,
+    float feather_px,
+    int32_t expand_delta_px,
+    uint32_t invert,
+    uint32_t clear
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    auto& sel = handle->doc->mutable_selection();
+    if (clear != 0) {
+        sel.clear();
+        return NLE_OK;
+    }
+    if (expand_delta_px != 0) sel.expand_or_contract(expand_delta_px);
+    if (feather_px >= 0.5f) sel.feather(feather_px);
+    if (invert != 0) sel.invert();
+    return NLE_OK;
+}
+
+uint32_t nle_raster_has_selection(const NleRasterDocHandle* handle) {
+    if (!handle || !handle->doc) return 0;
+    return handle->doc->selection().is_active() ? 1u : 0u;
+}
+
+size_t nle_raster_get_selection_contours(
+    const NleRasterDocHandle* handle,
+    float* out_x0y0x1y1,
+    size_t max_segments
+) {
+    if (!handle || !handle->doc || !out_x0y0x1y1 || max_segments == 0) return 0;
+    return handle->doc->selection().extract_contour_segments(out_x0y0x1y1, max_segments);
+}
+
+NleStatus nle_raster_crop(
+    NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::crop_document(*handle->doc, x, y, w, h);
+    });
+}
+
+NleStatus nle_raster_resize_image(
+    NleRasterDocHandle* handle,
+    uint32_t new_w,
+    uint32_t new_h,
+    uint32_t interp_mode
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::resize_image(
+            *handle->doc, new_w, new_h, static_cast<nle::raster::ResizeInterp>(interp_mode));
+    });
+}
+
+NleStatus nle_raster_resize_canvas(
+    NleRasterDocHandle* handle,
+    uint32_t new_w,
+    uint32_t new_h,
+    uint32_t anchor_x,
+    uint32_t anchor_y
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::resize_canvas(*handle->doc, new_w, new_h, anchor_x, anchor_y);
+    });
+}
+
+NleStatus nle_raster_transform_layer(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float dx,
+    float dy,
+    float scale_x,
+    float scale_y,
+    float angle_deg,
+    uint32_t flip_h,
+    uint32_t flip_v
+) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::transform_layer(
+            *handle->doc, layer_index, dx, dy, scale_x, scale_y, angle_deg, flip_h != 0, flip_v != 0);
+    });
+}
+
+NleStatus nle_raster_filter_gaussian_blur(NleRasterDocHandle* handle, uint32_t layer_index, float radius_px) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::filter_gaussian_blur(*handle->doc, layer_index, radius_px);
+    });
+}
+
+NleStatus nle_raster_filter_motion_blur(NleRasterDocHandle* handle, uint32_t layer_index, float angle_deg, float distance_px) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::filter_motion_blur(*handle->doc, layer_index, angle_deg, distance_px);
+    });
+}
+
+NleStatus nle_raster_filter_usm_sharpen(NleRasterDocHandle* handle, uint32_t layer_index, float amount, float radius_px, float threshold) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::filter_usm_sharpen(*handle->doc, layer_index, amount, radius_px, threshold);
+    });
+}
+
+NleStatus nle_raster_filter_high_pass(NleRasterDocHandle* handle, uint32_t layer_index, float radius_px) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::filter_high_pass(*handle->doc, layer_index, radius_px);
+    });
+}
+
+NleStatus nle_raster_filter_denoise(NleRasterDocHandle* handle, uint32_t layer_index, float strength) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::filter_denoise(*handle->doc, layer_index, strength);
+    });
+}
+
+NleStatus nle_raster_filter_vignette(NleRasterDocHandle* handle, uint32_t layer_index, float amount, float midpoint) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::filter_vignette(*handle->doc, layer_index, amount, midpoint);
+    });
+}
+
+NleStatus nle_raster_auto_subject_mask(NleRasterDocHandle* handle, uint32_t layer_index, float tolerance, float feather_px) {
+    if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::raster::auto_subject_mask(*handle->doc, layer_index, tolerance, feather_px);
     });
 }
 

@@ -1427,6 +1427,173 @@ NleStatus nle_raster_history_jump(
     size_t target_index
 );
 
+/* ==================== S_ps_02: Brush/Retouch, Selection, Geometry & Filters ABI ==================== */
+
+typedef struct NleRasterToolParams {
+    uint32_t tool;          /* 0=Brush, 1=Pencil, 2=Eraser, 3=CloneStamp, 4=SpotHealing */
+    float size_px;
+    float roundness;
+    float hardness;
+    float flow;
+    float opacity;
+    float spacing;
+    float pressure;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t a;
+    uint32_t paint_mask;
+    float clone_src_x;
+    float clone_src_y;
+    uint32_t clone_aligned;
+} NleRasterToolParams;
+
+NleStatus nle_raster_stroke_begin(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float x,
+    float y,
+    const NleRasterToolParams* params
+);
+NleStatus nle_raster_stroke_move(
+    NleRasterDocHandle* handle,
+    float x,
+    float y,
+    float pressure
+);
+NleStatus nle_raster_stroke_end(NleRasterDocHandle* handle);
+
+NleStatus nle_raster_flood_fill(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    uint32_t x,
+    uint32_t y,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a,
+    uint8_t tolerance,
+    uint32_t contiguous
+);
+
+NleStatus nle_raster_apply_gradient(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float x0,
+    float y0,
+    float x1,
+    float y1,
+    uint8_t r0,
+    uint8_t g0,
+    uint8_t b0,
+    uint8_t a0,
+    uint8_t r1,
+    uint8_t g1,
+    uint8_t b1,
+    uint8_t a1,
+    uint32_t radial
+);
+
+NleStatus nle_raster_sample_color(
+    const NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t sample_size_1_3_5,
+    uint8_t out_rgba[4]
+);
+
+NleStatus nle_raster_select_rect(
+    NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    uint32_t op
+);
+NleStatus nle_raster_select_ellipse(
+    NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h,
+    uint32_t op
+);
+NleStatus nle_raster_select_lasso(
+    NleRasterDocHandle* handle,
+    const float* xy_pts,
+    size_t pt_count,
+    uint32_t op
+);
+NleStatus nle_raster_select_magic_wand(
+    NleRasterDocHandle* handle,
+    uint32_t seed_x,
+    uint32_t seed_y,
+    uint8_t tolerance,
+    uint32_t contiguous,
+    uint32_t op
+);
+NleStatus nle_raster_select_color_range(
+    NleRasterDocHandle* handle,
+    uint8_t target_r,
+    uint8_t target_g,
+    uint8_t target_b,
+    uint8_t fuzziness,
+    uint32_t op
+);
+NleStatus nle_raster_selection_modify(
+    NleRasterDocHandle* handle,
+    float feather_px,
+    int32_t expand_delta_px,
+    uint32_t invert,
+    uint32_t clear
+);
+uint32_t nle_raster_has_selection(const NleRasterDocHandle* handle);
+size_t nle_raster_get_selection_contours(
+    const NleRasterDocHandle* handle,
+    float* out_x0y0x1y1,
+    size_t max_segments
+);
+
+NleStatus nle_raster_crop(
+    NleRasterDocHandle* handle,
+    uint32_t x,
+    uint32_t y,
+    uint32_t w,
+    uint32_t h
+);
+NleStatus nle_raster_resize_image(
+    NleRasterDocHandle* handle,
+    uint32_t new_w,
+    uint32_t new_h,
+    uint32_t interp_mode
+);
+NleStatus nle_raster_resize_canvas(
+    NleRasterDocHandle* handle,
+    uint32_t new_w,
+    uint32_t new_h,
+    uint32_t anchor_x,
+    uint32_t anchor_y
+);
+NleStatus nle_raster_transform_layer(
+    NleRasterDocHandle* handle,
+    uint32_t layer_index,
+    float dx,
+    float dy,
+    float scale_x,
+    float scale_y,
+    float angle_deg,
+    uint32_t flip_h,
+    uint32_t flip_v
+);
+
+NleStatus nle_raster_filter_gaussian_blur(NleRasterDocHandle* handle, uint32_t layer_index, float radius_px);
+NleStatus nle_raster_filter_motion_blur(NleRasterDocHandle* handle, uint32_t layer_index, float angle_deg, float distance_px);
+NleStatus nle_raster_filter_usm_sharpen(NleRasterDocHandle* handle, uint32_t layer_index, float amount, float radius_px, float threshold);
+NleStatus nle_raster_filter_high_pass(NleRasterDocHandle* handle, uint32_t layer_index, float radius_px);
+NleStatus nle_raster_filter_denoise(NleRasterDocHandle* handle, uint32_t layer_index, float strength);
+NleStatus nle_raster_filter_vignette(NleRasterDocHandle* handle, uint32_t layer_index, float amount, float midpoint);
+NleStatus nle_raster_auto_subject_mask(NleRasterDocHandle* handle, uint32_t layer_index, float tolerance, float feather_px);
+
 #ifdef __cplusplus
 }
 #endif
