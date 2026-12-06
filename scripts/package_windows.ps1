@@ -70,6 +70,17 @@ try {
             }
         }
     }
+    # Copy declarative Media Encoder presets
+    if (Test-Path (Join-Path $repoRoot "presets\encoder")) {
+        $encPresets = Get-ChildItem (Join-Path $repoRoot "presets\encoder") -Filter "*.json" -File -ErrorAction SilentlyContinue
+        if ($encPresets) {
+            $stagePresets = Join-Path $stageDir "presets\encoder"
+            New-Item -ItemType Directory -Force -Path $stagePresets | Out-Null
+            foreach ($pf in $encPresets) {
+                Copy-Item -Force $pf.FullName (Join-Path $stagePresets $pf.Name)
+            }
+        }
+    }
 
     # Package hygiene audit: forbid debug symbols, logs, temp media, or project secrets
     $forbidden = Get-ChildItem -Recurse -File $stageDir | Where-Object {
