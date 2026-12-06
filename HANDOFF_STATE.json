@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "COMPLETED",
-    "current_spec":  "specs/S13_encoder_packaging_and_final_audit.md",
-    "current_step":  "Wave-3 Media Encoder (S10-S13) verified \u0026 packaged (79/79 Rust tests, 102.24 MiB unpacked \u003c 400 MB)",
+    "status":  "RUNNING",
+    "current_spec":  "specs/CURSOR_01..04 (awaiting Cursor HANDOFF)",
+    "current_step":  "Completed main-line S14 (80/80 Rust tests); CURSOR_01..04 assigned to cursor-partner on Agent Hub (nrz25knkfiw6tvxpzv0q1s5g)",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "152421b339053eaabb6be6398648116ec68dde64",
-    "last_heartbeat_utc":  "2026-12-06T01:51:26Z",
+    "last_checkpoint_commit":  "b107dd2a2c2d135a0232e5f19a44f44c43da5910",
+    "last_heartbeat_utc":  "2026-12-06T02:29:12Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Await next user directive; all Wave 1-3 specs (S01-S13) complete"
+    "next_exact_action":  "Poll Agent Hub for cursor-partner HANDOFF on CURSOR_01..04, merge feat/cursor-collab into main, and re-run dual-language + \u003c400 MB audit"
 }
