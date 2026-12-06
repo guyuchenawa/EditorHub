@@ -15,6 +15,7 @@
 Thumbs.db
 
 # Generated media, caches, and on-demand local AI models (never commit)
+/test_reports/
 /generated_media/
 /models/
 *.gguf

@@ -3,6 +3,7 @@
 
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
+mod auto_test;
 mod file_dialog;
 mod settings_store;
 
@@ -5159,6 +5160,23 @@ fn resolve_project_dir() -> PathBuf {
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--run-automated-tests") {
+        let mut report_path: Option<PathBuf> = None;
+        let mut idx = 0;
+        while idx < args.len() {
+            if args[idx] == "--report" {
+                if let Some(p) = args.get(idx + 1) {
+                    report_path = Some(PathBuf::from(p));
+                }
+            }
+            idx += 1;
+        }
+        let ok = auto_test::run_automated_test_suite(report_path.as_deref())?;
+        if !ok {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--headless-smoke") {
         let mut ctrl = AppController::new(resolve_project_dir())?;
         // 1. Default startup screen is Home Hub (idle, zero decode)
