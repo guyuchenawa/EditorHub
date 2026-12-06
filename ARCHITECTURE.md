@@ -38,7 +38,7 @@ graph TD
         audio["src/audio/ (miniaudio 48kHz, Lock-Free SPSC, DSP, VST3/VSTi, PocketFFT STFT, EBU R128 LUFS)"]
         midi["src/midi/ (960 PPQ Sequencer, SMF .mid I/O, PolySynth, TinySoundFont, winmm Hardware MIDI)"]
         proc["src/processing/ (3D .cube LUT, YUV/NV12->RGBA, Bezier Mask, whisper.cpp / ORT)"]
-        raster["src/raster/ (PS 256x256 CoW Sparse Tile Layer Tree, Brush/Mask, Image/PSD I/O)"]
+        raster["src/raster/ (TileStore + RasterLayer + RasterDocument 256 CoW, Brush/Mask, Image/PSD I/O)"]
     end
 
     app --> ui
@@ -188,5 +188,5 @@ Reference template: [plugins/openai_compat_video.json](./plugins/openai_compat_v
   - Rust `nle-core` MIDI domain + Undo/Redo, `nle-engine-ffi` RAII MIDI bindings, Classic Apple HIG Solid Dark theme (`theme.rs`), and interactive Piano Roll + BPM/Metronome UI in `nle-ui`/`nle-app`.
 - **Phase 6 (AU Spectral Repair & PS Sparse Tile Raster Engine — 3-in-1 Suite)**:
   - **P6.1 (AU Spectral & Mastering)**: `PocketFFT` STFT spectrogram heatmap, Noise Print capture & spectral denoising, spectral region attenuation repair, EBU R128 LUFS / True Peak metering, and dedicated `Audio` workspace in `nle-ui`.
-  - **P6.2 (PS Sparse Tile Engine)**: `256x256` Copy-on-Write (CoW) sparse tile layer tree in `src/raster/`, brush & mask engine, PNG/PSD I/O, `[ Photo | Video | Audio ]` top segmented workspace switcher, and zero-copy Photo canvas -> Video timeline preview integration.
+  - **P6.2 (PS Sparse Tile Engine)**: `TileStore` / `RasterLayer` / `RasterDocument` `256x256` Copy-on-Write (CoW) sparse tile layer tree in `src/raster/`, brush & mask engine, PNG/PSD I/O, `[ Photo | Video | Audio ]` top segmented workspace switcher, and zero-copy Photo canvas -> Video timeline preview integration.
   - **P6.3 (Verification & Size Audit)**: Full CTest + `cargo test --workspace` + `--headless-smoke` + Release packaging & `< 400 MB` footprint audit.

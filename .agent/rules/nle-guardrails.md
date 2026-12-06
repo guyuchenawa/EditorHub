@@ -35,7 +35,7 @@ Enforce strict separation between the C++20 engine and Rust application crates. 
 - **`src/audio/`**: `miniaudio` 48kHz low-latency I/O, lock-free SPSC ring buffers, Master Audio Clock (`std::atomic<uint64_t>`), multi-track mixer, SIMD-friendly `.peak` waveform peak computation, built-in DSP chain (EQ, compressor, limiter, denoiser), VST3/VSTi host interface with sample-accurate MIDI dispatch, `PocketFFT` STFT spectrogram & noise-print/region spectral repair, and EBU R128 LUFS / True Peak metering.
 - **`src/midi/`**: 960 PPQ sequencer, SMF `.mid` Format 0/1 read/write, note quantization, metronome, 64-voice virtual-analog PolySynth, optional `TinySoundFont` (`.sf2`), MIDI bounce to PCM/WAV, and `winmm` (Windows) / CoreMIDI / ALSA lock-free hardware MIDI input.
 - **`src/processing/`**: 3D `.cube` LUT parser & trilinear evaluator, YUV/NV12 -> RGBA8 pixel conversion, HSL secondary, Bezier mask rasterizer, SAD tracker, and `whisper.cpp` / ONNX Runtime local inference wrappers.
-- **`src/raster/`**: `256x256` Copy-on-Write (CoW) sparse tile layer tree, brush & layer mask engine, PNG/PSD read/write, and zero-copy composite buffer export for Video timeline layers.
+- **`src/raster/`**: `TileStore` (`256x256` Copy-on-Write sparse tiles) + `RasterLayer` + `RasterDocument` layer tree, brush & layer mask engine, PNG/PSD read/write, and zero-copy composite buffer export for Video timeline layers.
 - **`include/nle_engine_c_api.h`**: Pure C11 ABI (`gcc -std=c11 -Wall -Wextra -Wpedantic -Werror`) with opaque handles and contiguous buffer pointers.
   - *Constraint*: **NEVER** pass C++ STL types across FFI. **NEVER** let C++ exceptions escape `extern "C"` functions (catch all exceptions at the boundary and return explicit `NleStatus` error codes).
 
