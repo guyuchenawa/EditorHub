@@ -1,0 +1,23 @@
+{
+  "id": "hevc_4k_master",
+  "name": "HEVC 4K Master",
+  "category": "Video",
+  "description": "3840x2160 HEVC MOV master with 24-bit PCM audio",
+  "container": "mov",
+  "video_codec": "hevc",
+  "audio_codec": "pcm_s24le",
+  "width": 3840,
+  "height": 2160,
+  "fps_num": 30,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 35000,
+  "crf": 18,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 2304,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

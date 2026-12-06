@@ -1,0 +1,23 @@
+{
+  "id": "dnxhd_1080p_proxy",
+  "name": "DNxHD 1080p Proxy",
+  "category": "Proxy",
+  "description": "1920x1080 DNxHD MOV proxy with 24-bit PCM audio",
+  "container": "mov",
+  "video_codec": "dnxhd",
+  "audio_codec": "pcm_s24le",
+  "width": 1920,
+  "height": 1080,
+  "fps_num": 30,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 36000,
+  "crf": 0,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 2304,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

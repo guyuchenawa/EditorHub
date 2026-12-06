@@ -1,0 +1,23 @@
+{
+  "id": "hevc_1080p_web",
+  "name": "HEVC 1080p Web",
+  "category": "Video",
+  "description": "1920x1080 HEVC MP4 for efficient web delivery",
+  "container": "mp4",
+  "video_codec": "hevc",
+  "audio_codec": "aac",
+  "width": 1920,
+  "height": 1080,
+  "fps_num": 30,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 8000,
+  "crf": 22,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 192,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

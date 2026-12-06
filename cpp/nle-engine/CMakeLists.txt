@@ -111,6 +111,8 @@ add_library(nle_engine STATIC
     src/processing/subtitle_engine.cpp
     src/raster/raster_engine.cpp
     src/encoder/encoder_engine.cpp
+    src/encoder/fanout_batch.cpp
+    src/encoder/watch_folder_poller.cpp
     src/c_api.cpp
 )
 
@@ -217,6 +219,27 @@ if(NLE_BUILD_TESTS)
         foreach(_dll ${_ffmpeg_runtime_dlls})
             add_custom_command(TARGET nle_engine_tests POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_engine_tests>"
+            )
+        endforeach()
+    endif()
+
+    add_executable(nle_encoder_batch_tests tests/test_encoder_batch.cpp)
+    target_link_libraries(nle_encoder_batch_tests PRIVATE nle_engine)
+    target_include_directories(nle_encoder_batch_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(nle_encoder_batch_tests PRIVATE /std:c++20 /W4 /EHsc)
+    else()
+        target_compile_options(nle_encoder_batch_tests PRIVATE -Wall -Wextra -Wpedantic)
+        if(MINGW)
+            target_link_options(nle_encoder_batch_tests PRIVATE -static-libgcc -static-libstdc++)
+        endif()
+    endif()
+    add_test(NAME nle_encoder_batch_tests COMMAND nle_encoder_batch_tests)
+    if(WIN32 AND NLE_FFMPEG_FOUND AND NOT "${NLE_FFMPEG_BIN_DIR}" STREQUAL "")
+        target_compile_definitions(nle_encoder_batch_tests PRIVATE NLE_FFMPEG_BIN_DIR="${NLE_FFMPEG_BIN_DIR}")
+        foreach(_dll ${_ffmpeg_runtime_dlls})
+            add_custom_command(TARGET nle_encoder_batch_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_encoder_batch_tests>"
             )
         endforeach()
     endif()

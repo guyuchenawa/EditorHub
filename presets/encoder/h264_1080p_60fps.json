@@ -1,0 +1,23 @@
+{
+  "id": "h264_1080p_60fps",
+  "name": "H.264 1080p 60 fps",
+  "category": "Video",
+  "description": "1920x1080 H.264 MP4 at 60 fps for high-motion playback",
+  "container": "mp4",
+  "video_codec": "h264",
+  "audio_codec": "aac",
+  "width": 1920,
+  "height": 1080,
+  "fps_num": 60,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 18000,
+  "crf": 20,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 192,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}
