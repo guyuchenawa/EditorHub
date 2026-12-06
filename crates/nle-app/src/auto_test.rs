@@ -20,6 +20,12 @@ pub(crate) struct AutoTestCaseResult {
     pub detail: String,
 }
 
+fn new_isolated_controller(dir: &Path) -> Result<AppController, String> {
+    let mut ctrl = AppController::new(dir.to_path_buf()).map_err(|e| e.to_string())?;
+    ctrl.recent_projects_path = dir.join(".recent_projects.json");
+    Ok(ctrl)
+}
+
 fn make_auto_dir(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -420,7 +426,7 @@ pub(crate) fn run_automated_test_suite(
 
     // T11: Security & Credential Isolation
     cases.push(run_case("T11", "Project Secret Isolation", |dir| {
-        let ctrl = AppController::new(dir.to_path_buf()).map_err(|e| e.to_string())?;
+        let ctrl = new_isolated_controller(dir)?;
         let json = ctrl.project.to_json_pretty().map_err(|e| e.to_string())?;
         let lower = json.to_ascii_lowercase();
         if lower.contains("api_key") || lower.contains("sk-") || lower.contains("authorization") {

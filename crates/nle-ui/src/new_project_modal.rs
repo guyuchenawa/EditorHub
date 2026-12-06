@@ -119,7 +119,7 @@ impl NewProjectDialogState {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(480.0, 320.0))
+            .fixed_size(Vec2::new(480.0, 285.0))
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
@@ -128,8 +128,14 @@ impl NewProjectDialogState {
                     .inner_margin(egui::Margin::same(18)),
             )
             .show(ctx, |ui| {
+                let mode_lbl = match self.mode {
+                    WorkspaceMode::Video => t(I18nKey::Video),
+                    WorkspaceMode::Audio => t(I18nKey::Audio),
+                    WorkspaceMode::Picture => t(I18nKey::Picture),
+                    WorkspaceMode::Encoder => t(I18nKey::Encoder),
+                };
                 ui.label(
-                    RichText::new(t(I18nKey::NewProjectTitle))
+                    RichText::new(format!("{} · {mode_lbl}", t(I18nKey::NewProjectTitle)))
                         .font(FontId::proportional(17.0))
                         .strong()
                         .color(FluentPalette::TEXT_PRIMARY),
@@ -140,26 +146,6 @@ impl NewProjectDialogState {
                     .num_columns(2)
                     .spacing([12.0, 10.0])
                     .show(ui, |ui| {
-                        // Workspace
-                        ui.label(
-                            RichText::new(t(I18nKey::WorkspaceTypeLabel))
-                                .color(FluentPalette::TEXT_SECONDARY),
-                        );
-                        ui.horizontal(|ui| {
-                            for (m, lbl) in [
-                                (WorkspaceMode::Video, t(I18nKey::Video)),
-                                (WorkspaceMode::Audio, t(I18nKey::Audio)),
-                                (WorkspaceMode::Picture, t(I18nKey::Picture)),
-                            ] {
-                                if ui.selectable_label(self.mode == m, lbl).clicked() {
-                                    self.mode = m;
-                                    self.preset_idx = 0;
-                                    self.format = Self::default_format_for(m).to_string();
-                                }
-                            }
-                        });
-                        ui.end_row();
-
                         // Project / File Name
                         ui.label(
                             RichText::new(t(I18nKey::ProjectNameLabel))

@@ -593,24 +593,6 @@ impl NleWorkspaceUi {
                         self.emit(UiCommand::ReturnHome);
                     }
 
-                    ui.add_space(4.0);
-
-                    let mut mode_now = self.workspace_mode;
-                    if segmented_control(
-                        ui,
-                        "top_workspace_seg",
-                        &mut mode_now,
-                        &[
-                            (WorkspaceMode::Video, Some(Icon::Video), t(I18nKey::Video)),
-                            (WorkspaceMode::Audio, Some(Icon::Audio), t(I18nKey::Audio)),
-                            (WorkspaceMode::Picture, Some(Icon::Picture), t(I18nKey::Picture)),
-                            (WorkspaceMode::Encoder, Some(Icon::Encoder), t(I18nKey::Encoder)),
-                        ],
-                    ) {
-                        self.workspace_mode = mode_now;
-                        self.emit(UiCommand::SwitchWorkspace(mode_now));
-                    }
-
                     ui.add_space(6.0);
 
                     egui::menu::bar(ui, |ui| {
