@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "RUNNING",
-    "current_spec":  "specs/CURSOR_01..04 (awaiting Cursor HANDOFF)",
-    "current_step":  "Completed main-line S14 (80/80 Rust tests); CURSOR_01..04 assigned to cursor-partner on Agent Hub (nrz25knkfiw6tvxpzv0q1s5g)",
+    "status":  "COMPLETED",
+    "current_spec":  "Wave-4 CURSOR_01..04 + CURSOR-I18N-ZH + Frameless UI Polish",
+    "current_step":  "Merged feat/cursor-collab (3/3 CTest, 95/95 Rust tests) and rebuilding dist/v1.0.1",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "b107dd2a2c2d135a0232e5f19a44f44c43da5910",
-    "last_heartbeat_utc":  "2026-12-06T02:29:12Z",
+    "last_checkpoint_commit":  "ed847d5796ac93148106909029d7c525fa4885bc",
+    "last_heartbeat_utc":  "2026-12-06T04:41:53Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Poll Agent Hub for cursor-partner HANDOFF on CURSOR_01..04, merge feat/cursor-collab into main, and re-run dual-language + \u003c400 MB audit"
+    "next_exact_action":  "Await user review of updated frameless zh-CN EditorHub.exe"
 }
