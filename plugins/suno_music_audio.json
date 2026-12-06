@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "id": "suno-music-audio",
+  "name": "Suno Compatible Music",
+  "version": "1.0.0",
+  "description": "Declarative music and stem manifest for a Suno-compatible endpoint. The API key is resolved at request time and is never stored in this file.",
+  "capabilities": [],
+  "default_base_url": "https://api.example.com/suno/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/generate",
+      "headers": { "Content-Type": "application/json" },
+      "body_template": {
+        "prompt": "{{param.prompt}}",
+        "style": "{{param.style}}",
+        "duration": "{{param.duration}}",
+        "make_instrumental": "{{param.instrumental}}"
+      },
+      "response_mapping": {
+        "job_id": "$.id",
+        "status": "$.status",
+        "video_url": "$.audio_url",
+        "error_message": "$.error.message"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/generate/{{job_id}}",
+      "interval_ms": 3000,
+      "timeout_secs": 240,
+      "response_mapping": {
+        "status": "$.status",
+        "progress": "$.progress",
+        "video_url": "$.audio_url",
+        "error_message": "$.error.message"
+      },
+      "status_values": {
+        "pending": ["queued", "streaming", "submitted"],
+        "succeeded": ["complete", "succeeded"],
+        "failed": ["error", "failed"]
+      }
+    }
+  },
+  "parameters": [
+    { "key": "prompt", "label": "Prompt", "type": "multiline_text", "required": true },
+    { "key": "style", "label": "Style", "type": "text", "default": "cinematic ambient" },
+    { "key": "duration", "label": "Duration (sec)", "type": "slider_int", "default": 30, "min": 10, "max": 120 },
+    { "key": "instrumental", "label": "Instrumental", "type": "bool", "default": true }
+  ]
+}

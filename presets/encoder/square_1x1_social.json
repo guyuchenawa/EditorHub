@@ -1,0 +1,23 @@
+{
+  "id": "square_1x1_social",
+  "name": "Square 1:1 Social",
+  "category": "Video",
+  "description": "1080x1080 H.264 MP4 cropped for square social posts",
+  "container": "mp4",
+  "video_codec": "h264",
+  "audio_codec": "aac",
+  "width": 1080,
+  "height": 1080,
+  "fps_num": 30,
+  "fps_den": 1,
+  "scale_mode": "fill_crop",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 8000,
+  "crf": 21,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 192,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

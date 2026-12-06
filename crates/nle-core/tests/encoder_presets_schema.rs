@@ -238,6 +238,14 @@ fn every_builtin_encoder_preset_matches_the_schema() {
         "wav_48k_24bit_master",
         "aac_256k",
         "flac_lossless",
+        "h264_720p_draft",
+        "hevc_1080p_web",
+        "hevc_4k_master",
+        "dnxhd_1080p_proxy",
+        "square_1x1_social",
+        "opus_128k_podcast",
+        "mp2_broadcast_audio",
+        "h264_1080p_60fps",
     ];
     assert_eq!(
         ids,
@@ -255,7 +263,12 @@ fn every_builtin_encoder_preset_matches_the_schema() {
     assert_eq!(by_id("animated_gif").width, 640);
     assert_eq!(by_id("animated_gif").height, 360);
     assert_eq!(by_id("prores_422_proxy").category, "Proxy");
-    for id in ["wav_48k_24bit_master", "aac_256k", "flac_lossless"] {
+    assert_eq!(by_id("h264_720p_draft").width, 1280);
+    assert_eq!(by_id("h264_720p_draft").height, 720);
+    assert_eq!(by_id("square_1x1_social").width, 1080);
+    assert_eq!(by_id("square_1x1_social").height, 1080);
+    assert_eq!(by_id("dnxhd_1080p_proxy").category, "Proxy");
+    for id in ["wav_48k_24bit_master", "aac_256k", "flac_lossless", "opus_128k_podcast", "mp2_broadcast_audio"] {
         let preset = by_id(id);
         assert_eq!(preset.category, "Audio");
         assert_eq!(preset.audio_sample_rate, 48000);

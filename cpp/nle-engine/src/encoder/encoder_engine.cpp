@@ -844,10 +844,15 @@ NleStatus EncoderQueue::submit_frames(
         return st;
     }
     if (frame_count > 0) {
-        if (!rgba_frames || src_width == 0 || src_height == 0) {
+        if (!rgba_frames || src_width == 0 || src_height == 0 ||
+            src_width > 16384 || src_height > 16384) {
             return NLE_ERR_INVALID_ARG;
         }
-        const size_t frame_bytes = static_cast<size_t>(src_width) * src_height * 4;
+        const size_t pixels = static_cast<size_t>(src_width) * static_cast<size_t>(src_height);
+        if (pixels > (std::numeric_limits<size_t>::max() / 4)) {
+            return NLE_ERR_INVALID_ARG;
+        }
+        const size_t frame_bytes = pixels * 4;
         job->direct_src_width = src_width;
         job->direct_src_height = src_height;
         job->direct_frames.reserve(frame_count);
@@ -859,7 +864,7 @@ NleStatus EncoderQueue::submit_frames(
         }
     }
     if (audio_frames > 0) {
-        if (!interleaved_stereo_pcm) {
+        if (!interleaved_stereo_pcm || audio_frames > (std::numeric_limits<size_t>::max() / 2)) {
             return NLE_ERR_INVALID_ARG;
         }
         job->direct_audio_pcm.assign(interleaved_stereo_pcm, interleaved_stereo_pcm + audio_frames * 2);

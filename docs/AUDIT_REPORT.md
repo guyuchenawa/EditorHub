@@ -91,6 +91,38 @@ Local commands use PATH prefixed with `%USERPROFILE%\.cargo\bin`, `C:\ProgramDat
 
 Headless smoke loaded the existing Veo manifest plus the two new manifests (`plugins=3`). The LUT pack on disk is 398,220 bytes.
 
+## Wave-3 Deep Audit (Media Encoder, C11 ABI, Real-Time Audio & Stress Suite)
+
+Auditor: `cursor-partner`. Scope is the Wave-3 encoder surface plus the standing redlines in `.agent/rules/nle-guardrails.md`. No production `src/` file was edited.
+
+| Check | Severity | Result |
+| --- | --- | --- |
+| `nle_encoder_*` in `cpp/nle-engine/src/c_api.cpp` null-checks handles and out-pointers, and fallible bodies sit in `ffi_guard` | REDLINE | Pass |
+| `EncoderQueue` is `Send` + `Sync`. `with_raw_config` keeps every `CString` alive for the FFI call. `submit_frames` rejects a `width * height * 4` overflow with `checked_mul` | REDLINE | Pass |
+| `miniaudio_data_callback` still only calls `render_mix_device`. No heap growth and no mutex in that callback | REDLINE | Pass |
+| Workspace has no `openssl` / `openssl-sys`. `nle-core` runtime dependencies remain `serde`, `serde_json`, `thiserror`, and `uuid` | REDLINE | Pass |
+| Preset and project JSON still have no API-key field. `SecretKey` and header redaction are unchanged | REDLINE | Pass |
+
+MEDIUM: `EncoderQueue::submit_frames` in `cpp/nle-engine/src/encoder/encoder_engine.cpp` computes `static_cast<size_t>(src_width) * src_height * 4` before copying pixels. The Rust wrapper rejects an overflowing product, and normal frame sizes fit in 64-bit `size_t`. A direct C caller passing `src_width` and `src_height` near `2^32` can wrap that product. Suggested guard, for `antigravity-lead` to apply outside this whitelist:
+
+```cpp
+if (src_width == 0 || src_height == 0 ||
+    static_cast<size_t>(src_width) > (std::numeric_limits<size_t>::max() / 4) / src_height) {
+    return NLE_ERR_INVALID_ARG;
+}
+```
+
+LOW: `WatchFolderList` deserializes folder records but has no `validate()` for an empty `folder_path`. `EncoderPreset::validate()` does reject an empty id, a bad codec, and a zero video size. The CURSOR_03 tests cover the preset path and treat corrupt watch-folder JSON as a parse error.
+
+LOW: `Lut3D::parse_cube` uses `std::stof`, which accepts `NaN` and `inf` as sample values. Empty text, a size of 0 or 257, a truncated lattice, and non-numeric garbage already return `NLE_ERR_PARSE`. A non-finite sample should be rejected the same way. Suggested guard after each `stof`:
+
+```cpp
+if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+    return NLE_ERR_PARSE;
+}
+```
+
+
 ## S09 addendum — audit-fix regressions, S08 LUT integration, v1.0.2 gate
 
 `antigravity-lead` merged S03 at `51e8428`, remediated the three observations in `aea06aa`, and fast-forwarded this branch through `f62e479`. This addendum records the regression coverage for those fixes and the packaged LUT/plugin assets. The Windows package rebuild remains on the lead side; this pass does not publish a new unpacked size.

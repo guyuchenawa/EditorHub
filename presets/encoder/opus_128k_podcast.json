@@ -1,0 +1,23 @@
+{
+  "id": "opus_128k_podcast",
+  "name": "Opus 128 kbps Podcast",
+  "category": "Audio",
+  "description": "Stereo 48 kHz Opus in WebM at 128 kbps for speech",
+  "container": "webm",
+  "video_codec": "none",
+  "audio_codec": "opus",
+  "width": 0,
+  "height": 0,
+  "fps_num": 0,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "vbr",
+  "video_bitrate_kbps": 0,
+  "crf": 0,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 128,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}

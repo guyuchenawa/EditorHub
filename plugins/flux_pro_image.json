@@ -1,0 +1,59 @@
+{
+  "schema_version": "1.0",
+  "id": "flux-pro-image",
+  "name": "FLUX.1 Pro Studio Image",
+  "version": "1.0.0",
+  "description": "Declarative still-image manifest for a FLUX.1 Pro compatible endpoint used by the Picture workspace. The API key is resolved at request time and is never stored in this file.",
+  "capabilities": [],
+  "default_base_url": "https://api.example.com/flux/v1",
+  "auth": {
+    "type": "bearer_header",
+    "header_name": "Authorization",
+    "value_template": "Bearer {{api_key}}",
+    "required": true
+  },
+  "endpoints": {
+    "submit": {
+      "method": "POST",
+      "path": "/images/generations",
+      "headers": { "Content-Type": "application/json" },
+      "body_template": {
+        "prompt": "{{param.prompt}}",
+        "width": "{{param.width}}",
+        "height": "{{param.height}}",
+        "steps": "{{param.steps}}",
+        "seed": "{{param.seed}}"
+      },
+      "response_mapping": {
+        "job_id": "$.id",
+        "status": "$.status",
+        "video_url": "$.result.sample",
+        "error_message": "$.error"
+      }
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/get_result?id={{job_id}}",
+      "interval_ms": 1500,
+      "timeout_secs": 180,
+      "response_mapping": {
+        "status": "$.status",
+        "progress": "$.progress",
+        "video_url": "$.result.sample",
+        "error_message": "$.error"
+      },
+      "status_values": {
+        "pending": ["Pending", "Ready"],
+        "succeeded": ["Ready", "succeeded"],
+        "failed": ["Error", "Failed", "Content Moderated"]
+      }
+    }
+  },
+  "parameters": [
+    { "key": "prompt", "label": "Prompt", "type": "multiline_text", "required": true },
+    { "key": "width", "label": "Width", "type": "slider_int", "default": 1024, "min": 256, "max": 1440 },
+    { "key": "height", "label": "Height", "type": "slider_int", "default": 1024, "min": 256, "max": 1440 },
+    { "key": "steps", "label": "Steps", "type": "slider_int", "default": 28, "min": 1, "max": 50 },
+    { "key": "seed", "label": "Seed", "type": "int_optional" }
+  ]
+}

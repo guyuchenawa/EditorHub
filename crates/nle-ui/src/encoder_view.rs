@@ -12,6 +12,7 @@ use egui::{
 use nle_core::{is_supported_encoder_input_ext, EncoderPreset};
 
 use crate::commands::{UiCommand, UiSnapshot};
+use crate::i18n::{t, Key as I18nKey};
 use crate::icons::Icon;
 use crate::theme::{FluentPalette, LayoutMetrics};
 use crate::widgets::{
@@ -62,7 +63,7 @@ impl Default for EncoderWorkspaceState {
             watch_dir_draft: String::new(),
             watch_out_draft: String::new(),
             watch_move_source: true,
-            show_left_panel: true,
+            show_left_panel: false,
         }
     }
 }
@@ -163,24 +164,24 @@ impl EncoderWorkspaceState {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     // Single Primary CTA in Encoder workspace
-                    if primary_cta_button(ui, Some(Icon::Play), "Start Queue", true, false)
+                    if primary_cta_button(ui, Some(Icon::Play), t(I18nKey::StartQueue), true, false)
                         .clicked()
                     {
                         let _ = cmd_tx.send(UiCommand::EncoderStartQueue);
                     }
-                    if secondary_button(ui, Some(Icon::Pause), "Pause All", true).clicked() {
+                    if secondary_button(ui, Some(Icon::Pause), t(I18nKey::PauseAll), true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EncoderPauseAll);
                     }
-                    if secondary_button(ui, Some(Icon::Play), "Resume All", true).clicked() {
+                    if secondary_button(ui, Some(Icon::Play), t(I18nKey::ResumeAll), true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EncoderResumeAll);
                     }
-                    if secondary_button(ui, Some(Icon::Trash), "Clear Completed", true).clicked() {
+                    if secondary_button(ui, Some(Icon::Trash), t(I18nKey::ClearCompleted), true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EncoderClearFinished);
                     }
 
                     ui.separator();
                     ui.label(
-                        RichText::new("Concurrency")
+                        RichText::new(t(I18nKey::Concurrency))
                             .size(LayoutMetrics::CAPTION_SIZE)
                             .color(FluentPalette::TEXT_SECONDARY),
                     );
@@ -227,10 +228,10 @@ impl EncoderWorkspaceState {
                         .inner_margin(egui::Margin::symmetric(12, 8))
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(format!(
-                                    "Release files to enqueue with preset '{}'",
-                                    self.selected_preset_id
-                                ))
+                                RichText::new(
+                                    t(I18nKey::DropToEnqueue)
+                                        .replacen("{}", &self.selected_preset_id, 1),
+                                )
                                 .color(FluentPalette::ACCENT_LIGHT),
                             );
                         });
@@ -240,7 +241,8 @@ impl EncoderWorkspaceState {
                 panel_section_header(
                     ui,
                     &format!(
-                        "Render Queue ({} total · {} active · {} done)",
+                        "{} ({} · {} · {})",
+                        t(I18nKey::RenderQueue),
                         snap.encoder_summary.total,
                         snap.encoder_summary.active,
                         snap.encoder_summary.completed
@@ -257,30 +259,30 @@ impl EncoderWorkspaceState {
                         .show(ui, |ui| {
                             ui.vertical_centered(|ui| {
                                 ui.label(
-                                    RichText::new("Queue is empty")
+                                    RichText::new(t(I18nKey::QueueEmpty))
                                         .size(14.0)
                                         .strong()
                                         .color(FluentPalette::TEXT_PRIMARY),
                                 );
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new("Drop video/audio files here, enter a file path above, or click 'Send to Encoder' from Video / Audio / Picture.")
+                                    RichText::new(t(I18nKey::QueueDropHint))
                                         .size(LayoutMetrics::CAPTION_SIZE)
                                         .color(FluentPalette::TEXT_SECONDARY),
                                 );
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
-                                    if secondary_button(ui, Some(Icon::Video), "Queue Active Timeline", true).clicked() {
+                                    if secondary_button(ui, Some(Icon::Video), t(I18nKey::QueueActiveTimeline), true).clicked() {
                                         let _ = cmd_tx.send(UiCommand::EncoderSendTimeline {
                                             preset_id: self.selected_preset_id.clone(),
                                         });
                                     }
-                                    if secondary_button(ui, Some(Icon::Audio), "Queue Audio Buffer", true).clicked() {
+                                    if secondary_button(ui, Some(Icon::Audio), t(I18nKey::QueueAudio), true).clicked() {
                                         let _ = cmd_tx.send(UiCommand::EncoderSendAudioBuffer {
                                             preset_id: "wav_48k_24bit_master".to_string(),
                                         });
                                     }
-                                    if secondary_button(ui, Some(Icon::Picture), "Queue Picture Canvas", true).clicked() {
+                                    if secondary_button(ui, Some(Icon::Picture), t(I18nKey::QueuePicture), true).clicked() {
                                         let _ = cmd_tx.send(UiCommand::EncoderSendPictureCanvas {
                                             preset_id: "png_image_sequence".to_string(),
                                         });
@@ -347,7 +349,7 @@ impl EncoderWorkspaceState {
                                         }
 
                                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            if ghost_icon_button(ui, Icon::Folder, false, true, "Open output folder").clicked() {
+                                            if ghost_icon_button(ui, Icon::Folder, false, true, t(I18nKey::OpenFolderTip)).clicked() {
                                                 let _ = cmd_tx.send(UiCommand::EncoderOpenOutputFolder(job.output_path.clone()));
                                             }
                                             if idx + 1 < job_count
@@ -364,8 +366,8 @@ impl EncoderWorkspaceState {
                                                     target_index: idx - 1,
                                                 });
                                             }
-                                            if secondary_button(ui, Some(Icon::Plus), "Output", true)
-                                                .on_hover_text("Fan-out: add another output preset for this source")
+                                            if secondary_button(ui, Some(Icon::Plus), t(I18nKey::Output), true)
+                                                .on_hover_text(t(I18nKey::FanoutTip))
                                                 .clicked()
                                             {
                                                 let _ = cmd_tx.send(UiCommand::EncoderAddOutputToJob {
@@ -374,15 +376,15 @@ impl EncoderWorkspaceState {
                                                 });
                                             }
                                             if job.is_finished {
-                                                if secondary_button(ui, None, "Retry", true).clicked() {
+                                                if secondary_button(ui, None, t(I18nKey::Retry), true).clicked() {
                                                     let _ = cmd_tx.send(UiCommand::EncoderRetryJob(job.job_id));
                                                 }
                                             } else {
-                                                if secondary_button(ui, None, "Cancel", true).clicked() {
+                                                if secondary_button(ui, None, t(I18nKey::Cancel), true).clicked() {
                                                     let _ = cmd_tx.send(UiCommand::EncoderCancelJob(job.job_id));
                                                 }
                                                 if job.is_paused {
-                                                    if secondary_button(ui, Some(Icon::Play), "Resume", true).clicked() {
+                                                    if secondary_button(ui, Some(Icon::Play), t(I18nKey::Resume), true).clicked() {
                                                         let _ = cmd_tx.send(UiCommand::EncoderResumeJob(job.job_id));
                                                     }
                                                 } else if job.is_running {
@@ -485,13 +487,13 @@ impl EncoderWorkspaceState {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Source")
+                        RichText::new(t(I18nKey::Source))
                             .size(LayoutMetrics::CAPTION_SIZE)
                             .color(FluentPalette::TEXT_SECONDARY),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut self.source_path_draft)
-                            .hint_text("Path to video/audio file (or drop onto window)...")
+                            .hint_text(t(I18nKey::MediaPathHint))
                             .desired_width(240.0),
                     );
                     let active_name = snap
@@ -512,7 +514,7 @@ impl EncoderWorkspaceState {
                                 );
                             }
                         });
-                    if secondary_button(ui, Some(Icon::Plus), "Enqueue File", true).clicked()
+                    if secondary_button(ui, Some(Icon::Plus), t(I18nKey::EnqueueFile), true).clicked()
                         && !self.source_path_draft.trim().is_empty()
                     {
                         let _ = cmd_tx.send(UiCommand::EncoderAddFileJob {
@@ -537,7 +539,7 @@ impl EncoderWorkspaceState {
                         });
                         self.source_path_draft.clear();
                     }
-                    if secondary_button(ui, Some(Icon::Video), "Add Timeline", true).clicked() {
+                    if secondary_button(ui, Some(Icon::Video), t(I18nKey::AddTimeline), true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EncoderSendTimeline {
                             preset_id: self.selected_preset_id.clone(),
                         });
@@ -546,26 +548,26 @@ impl EncoderWorkspaceState {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Watermark")
+                        RichText::new(t(I18nKey::Watermark))
                             .size(LayoutMetrics::CAPTION_SIZE)
                             .color(FluentPalette::TEXT_SECONDARY),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut self.watermark_draft)
-                            .hint_text("Optional burn-in text")
+                            .hint_text(t(I18nKey::WatermarkHint))
                             .desired_width(130.0),
                     );
                     ui.label(
-                        RichText::new("LUT")
+                        RichText::new(t(I18nKey::Lut))
                             .size(LayoutMetrics::CAPTION_SIZE)
                             .color(FluentPalette::TEXT_SECONDARY),
                     );
                     ui.add(
                         egui::TextEdit::singleline(&mut self.lut_path_draft)
-                            .hint_text("Optional .cube path")
+                            .hint_text(t(I18nKey::CubePathHint))
                             .desired_width(150.0),
                     );
-                    ui.checkbox(&mut self.burn_timecode, "Burn Timecode");
+                    ui.checkbox(&mut self.burn_timecode, t(I18nKey::BurnTc));
                 });
             });
     }
@@ -577,9 +579,9 @@ impl EncoderWorkspaceState {
         cmd_tx: &Sender<UiCommand>,
     ) {
         ui.horizontal(|ui| {
-            panel_section_header(ui, "Preset Browser");
+            panel_section_header(ui, t(I18nKey::PresetBrowser));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ghost_icon_button(ui, Icon::Close, false, true, "Close Preset Panel").clicked()
+                if ghost_icon_button(ui, Icon::Close, false, true, t(I18nKey::ClosePanel)).clicked()
                 {
                     self.show_left_panel = false;
                 }
@@ -588,7 +590,7 @@ impl EncoderWorkspaceState {
         ui.add_space(6.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.preset_search)
-                .hint_text("Search presets (H.264, ProRes, WAV...)")
+                .hint_text(t(I18nKey::SearchPresets))
                 .desired_width(ui.available_width()),
         );
         ui.add_space(6.0);
@@ -609,8 +611,14 @@ impl EncoderWorkspaceState {
             if matching.is_empty() {
                 continue;
             }
+            let cat_label = match cat {
+                "Video" => t(I18nKey::Video),
+                "Proxy" => t(I18nKey::ProxyCat),
+                "Audio" => t(I18nKey::Audio),
+                _ => t(I18nKey::Custom),
+            };
             ui.label(
-                RichText::new(cat.to_uppercase())
+                RichText::new(cat_label)
                     .size(10.5)
                     .strong()
                     .color(FluentPalette::TEXT_MUTED),
@@ -636,6 +644,7 @@ impl EncoderWorkspaceState {
                     .corner_radius(CornerRadius::same(4))
                     .inner_margin(egui::Margin::symmetric(6, 4))
                     .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
                             if ui
                                 .selectable_label(
@@ -673,6 +682,7 @@ impl EncoderWorkspaceState {
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.label(
                         RichText::new(&sel.name)
                             .size(LayoutMetrics::BODY_SIZE)
@@ -680,16 +690,20 @@ impl EncoderWorkspaceState {
                             .color(FluentPalette::TEXT_PRIMARY),
                     );
                     if !sel.description.is_empty() {
-                        ui.label(
-                            RichText::new(&sel.description)
-                                .size(10.5)
-                                .color(FluentPalette::TEXT_SECONDARY),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&sel.description)
+                                    .size(10.5)
+                                    .color(FluentPalette::TEXT_SECONDARY),
+                            )
+                            .wrap(),
                         );
                     }
                     ui.add_space(4.0);
                     let video_line = if sel.video_codec == "none" {
                         format!(
-                            "Audio-Only · {} · {} Hz · {}ch · {}k",
+                            "{} · {} · {} Hz · {}ch · {}k",
+                            t(I18nKey::Audio),
                             sel.audio_codec.to_uppercase(),
                             sel.audio_sample_rate,
                             sel.audio_channels,
@@ -707,32 +721,39 @@ impl EncoderWorkspaceState {
                             sel.video_bitrate_kbps
                         )
                     };
-                    ui.label(
-                        RichText::new(video_line)
-                            .monospace()
-                            .size(10.5)
-                            .color(FluentPalette::ACCENT_LIGHT),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(video_line)
+                                .monospace()
+                                .size(10.5)
+                                .color(FluentPalette::ACCENT_LIGHT),
+                        )
+                        .wrap(),
                     );
                     if sel.video_codec != "none" && sel.audio_codec != "none" {
-                        ui.label(
-                            RichText::new(format!(
-                                "Audio: {} {} Hz {}ch {}k · {}",
-                                sel.audio_codec.to_uppercase(),
-                                sel.audio_sample_rate,
-                                sel.audio_channels,
-                                sel.audio_bitrate_kbps,
-                                sel.scale_mode
-                            ))
-                            .monospace()
-                            .size(10.0)
-                            .color(FluentPalette::TEXT_MUTED),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "{}: {} {} Hz {}ch {}k · {}",
+                                    t(I18nKey::Audio),
+                                    sel.audio_codec.to_uppercase(),
+                                    sel.audio_sample_rate,
+                                    sel.audio_channels,
+                                    sel.audio_bitrate_kbps,
+                                    sel.scale_mode
+                                ))
+                                .monospace()
+                                .size(10.0)
+                                .color(FluentPalette::TEXT_MUTED),
+                            )
+                            .wrap(),
                         );
                     }
                 });
             ui.add_space(6.0);
         }
 
-        if secondary_button(ui, Some(Icon::Plus), "Save Custom Preset", true).clicked() {
+        if secondary_button(ui, Some(Icon::Plus), t(I18nKey::SaveCustom), true).clicked() {
             self.show_custom_preset_form = !self.show_custom_preset_form;
         }
         if self.show_custom_preset_form {
@@ -743,9 +764,10 @@ impl EncoderWorkspaceState {
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.add(
                         egui::TextEdit::singleline(&mut self.custom_preset_name)
-                            .hint_text("Preset name")
+                            .hint_text(t(I18nKey::PresetNameHint))
                             .desired_width(ui.available_width()),
                     );
                     ui.horizontal(|ui| {
@@ -753,7 +775,7 @@ impl EncoderWorkspaceState {
                         ui.add(egui::DragValue::new(&mut self.custom_height).range(90..=2160).prefix("H "));
                         ui.add(egui::DragValue::new(&mut self.custom_bitrate_kbps).range(500..=100_000).suffix("k"));
                     });
-                    if secondary_button(ui, None, "Save Preset JSON", true).clicked() {
+                    if secondary_button(ui, None, t(I18nKey::SavePreset), true).clicked() {
                         let slug: String = self
                             .custom_preset_name
                             .to_ascii_lowercase()
@@ -796,21 +818,21 @@ impl EncoderWorkspaceState {
         snap: &UiSnapshot,
         cmd_tx: &Sender<UiCommand>,
     ) {
-        panel_section_header(ui, "Watch Folders (2s Auto-Scan)");
+        panel_section_header(ui, t(I18nKey::WatchFolders));
         ui.add_space(6.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.watch_dir_draft)
-                .hint_text("Watch folder path...")
+                .hint_text(t(I18nKey::WatchPath))
                 .desired_width(ui.available_width()),
         );
         ui.add_space(4.0);
         ui.add(
             egui::TextEdit::singleline(&mut self.watch_out_draft)
-                .hint_text("Output folder (optional)")
+                .hint_text(t(I18nKey::OutputFolderOpt))
                 .desired_width(ui.available_width()),
         );
-        ui.checkbox(&mut self.watch_move_source, "Move source to Source/ after encode");
-        if secondary_button(ui, Some(Icon::Folder), "Add Watch Folder", true).clicked()
+        ui.checkbox(&mut self.watch_move_source, t(I18nKey::MoveSource));
+        if secondary_button(ui, Some(Icon::Folder), t(I18nKey::AddWatch), true).clicked()
             && !self.watch_dir_draft.trim().is_empty()
         {
             let folder = self.watch_dir_draft.trim().to_string();
@@ -840,6 +862,7 @@ impl EncoderWorkspaceState {
                 .corner_radius(CornerRadius::same(4))
                 .inner_margin(egui::Margin::same(6))
                 .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let mut en = wf.enabled;
                         if ui.checkbox(&mut en, "").changed() {
@@ -852,7 +875,7 @@ impl EncoderWorkspaceState {
                                 .color(FluentPalette::TEXT_PRIMARY),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ghost_icon_button(ui, Icon::Trash, false, true, "Remove watch folder").clicked() {
+                            if ghost_icon_button(ui, Icon::Trash, false, true, t(I18nKey::RemoveWatch)).clicked() {
                                 let _ = cmd_tx.send(UiCommand::EncoderRemoveWatchFolder(wf.id));
                             }
                         });

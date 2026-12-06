@@ -50,6 +50,21 @@ jobs:
           cmake --build cpp/nle-engine/build
           ctest --test-dir cpp/nle-engine/build --output-on-failure
 
+      - name: Dependency guardrails
+        shell: pwsh
+        run: |
+          $tree = cargo tree -p nle-core --depth 1
+          Write-Host $tree
+          foreach ($dep in @("serde ", "serde_json ", "thiserror ", "uuid ")) {
+            if ($tree -notmatch [regex]::Escape($dep.Trim())) { throw "nle-core is missing $dep" }
+          }
+          foreach ($forbidden in @("egui", "wgpu", "tokio", "reqwest")) {
+            if ($tree -match "(?m)^\s*[├└].*\b$forbidden\b") { throw "nle-core must not depend on $forbidden" }
+          }
+          cargo tree -i openssl-sys --prefix none
+          if ($LASTEXITCODE -eq 0) { throw "openssl-sys must be absent" }
+          Write-Host "openssl-sys absent; nle-core dependency guardrail passed"
+
       - name: cargo test --workspace
         shell: pwsh
         run: |
@@ -61,3 +76,20 @@ jobs:
         run: |
           $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
           cargo run -p nle-app --target x86_64-pc-windows-gnu -- --headless-smoke
+
+      - name: Release binary and asset budget
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          cargo build --release -p nle-app --target x86_64-pc-windows-gnu
+          $exe = Get-Item "target\x86_64-pc-windows-gnu\release\nle-app.exe"
+          if ($exe.Length -ge 60MB) { throw "nle-app.exe is $($exe.Length) bytes" }
+          $assetBytes = 0L
+          foreach ($dir in @("plugins", "assets\luts", "presets\encoder")) {
+            if (Test-Path $dir) {
+              $assetBytes += (Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Sum
+            }
+          }
+          if ($assetBytes -ge 50MB) { throw "bundled assets are $assetBytes bytes" }
+          Write-Host "nle-app.exe $($exe.Length) bytes; assets $assetBytes bytes"

@@ -14,17 +14,19 @@ use egui::{
 };
 
 use crate::icons::{draw_icon, Icon};
+use crate::i18n::{t, Key as I18nKey};
 use crate::theme::{FluentPalette, LayoutMetrics};
 
 /// Panel section header (`12px` tracked secondary gray, no noisy box).
 pub fn panel_section_header(ui: &mut Ui, title: &str) {
-    let tracked = title.to_uppercase();
+    let cjk = title.chars().any(|c| !c.is_ascii());
+    let tracked = if cjk { title.to_string() } else { title.to_uppercase() };
     ui.label(
         RichText::new(tracked)
             .font(FontId::proportional(LayoutMetrics::PANEL_TITLE_SIZE))
             .strong()
             .color(FluentPalette::TEXT_SECONDARY)
-            .extra_letter_spacing(0.8),
+            .extra_letter_spacing(if cjk { 0.0 } else { 0.8 }),
     );
 }
 
@@ -518,7 +520,7 @@ pub fn inspector_slider(
     );
 
     if resp.hovered() {
-        resp.on_hover_text("Drag to adjust • Double-click to reset");
+        resp.on_hover_text(t(I18nKey::SliderTip));
     }
 
     changed
@@ -544,4 +546,156 @@ pub fn inline_pill_badge(ui: &mut Ui, text: &str, text_color: Color32) {
 /// Clean right-aligned toolbar group helper.
 pub fn right_aligned_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     ui.with_layout(Layout::right_to_left(Align::Center), add_contents);
+}
+
+/// Minimalist frameless window chrome controls (Close, Maximize/Restore, Minimize).
+/// Call inside a `Layout::right_to_left(Align::Center)` region at the far right of the top bar.
+pub fn window_chrome_controls(ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let btn_size = Vec2::new(34.0, 26.0);
+
+    // 1. Close (far right)
+    let (close_rect, close_resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let (close_bg, close_fg) = if close_resp.hovered() || close_resp.is_pointer_button_down_on() {
+        (Color32::from_rgb(196, 43, 28), Color32::WHITE)
+    } else {
+        (Color32::TRANSPARENT, FluentPalette::TEXT_SECONDARY)
+    };
+    if close_bg != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(close_rect, CornerRadius::same(4), close_bg);
+    }
+    let c = close_rect.center();
+    let d = 4.2_f32;
+    let s = Stroke::new(1.3_f32, close_fg);
+    ui.painter()
+        .line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], s);
+    ui.painter()
+        .line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x - d, c.y + d)], s);
+    if close_resp.on_hover_text(t(I18nKey::WinClose)).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    // 2. Maximize / Restore
+    let (max_rect, max_resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let (max_bg, max_fg) = if max_resp.hovered() || max_resp.is_pointer_button_down_on() {
+        (FluentPalette::SURFACE_HOVER, Color32::WHITE)
+    } else {
+        (Color32::TRANSPARENT, FluentPalette::TEXT_SECONDARY)
+    };
+    if max_bg != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(max_rect, CornerRadius::same(4), max_bg);
+    }
+    let mc = max_rect.center();
+    let ms = Stroke::new(1.25_f32, max_fg);
+    if is_max {
+        let front = Rect::from_center_size(Pos2::new(mc.x - 1.0, mc.y + 1.0), Vec2::splat(7.5));
+        ui.painter()
+            .rect_stroke(front, CornerRadius::same(1), ms, StrokeKind::Inside);
+        ui.painter().line_segment(
+            [
+                Pos2::new(front.left() + 2.0, front.top() - 2.0),
+                Pos2::new(front.right() + 2.0, front.top() - 2.0),
+            ],
+            ms,
+        );
+        ui.painter().line_segment(
+            [
+                Pos2::new(front.right() + 2.0, front.top() - 2.0),
+                Pos2::new(front.right() + 2.0, front.bottom() - 2.0),
+            ],
+            ms,
+        );
+    } else {
+        let box_r = Rect::from_center_size(mc, Vec2::splat(8.5));
+        ui.painter()
+            .rect_stroke(box_r, CornerRadius::same(1), ms, StrokeKind::Inside);
+    }
+    if max_resp.on_hover_text(t(I18nKey::WinMaximize)).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+    }
+
+    // 3. Minimize
+    let (min_rect, min_resp) = ui.allocate_exact_size(btn_size, Sense::click());
+    let (min_bg, min_fg) = if min_resp.hovered() || min_resp.is_pointer_button_down_on() {
+        (FluentPalette::SURFACE_HOVER, Color32::WHITE)
+    } else {
+        (Color32::TRANSPARENT, FluentPalette::TEXT_SECONDARY)
+    };
+    if min_bg != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(min_rect, CornerRadius::same(4), min_bg);
+    }
+    let nc = min_rect.center();
+    ui.painter().line_segment(
+        [Pos2::new(nc.x - 4.5, nc.y + 0.5), Pos2::new(nc.x + 4.5, nc.y + 0.5)],
+        Stroke::new(1.3_f32, min_fg),
+    );
+    if min_resp.on_hover_text(t(I18nKey::WinMinimize)).clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+}
+
+/// Handles frameless window title-bar drag, double-click maximize, and 8-edge outer resize grips.
+pub fn handle_frameless_window_chrome(ctx: &egui::Context, title_bar_rect: Rect) {
+    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let screen = ctx.screen_rect();
+
+    // 1. 8-edge outer resize grips (5px border when not maximized)
+    if !is_max && screen.width() > 64.0 && screen.height() > 64.0 {
+        if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+            let m = 5.0_f32;
+            let left = pos.x <= screen.left() + m;
+            let right = pos.x >= screen.right() - m;
+            let top = pos.y <= screen.top() + m;
+            let bottom = pos.y >= screen.bottom() - m;
+            let dir = match (left, right, top, bottom) {
+                (true, _, true, _) => Some(egui::ResizeDirection::NorthWest),
+                (_, true, true, _) => Some(egui::ResizeDirection::NorthEast),
+                (true, _, _, true) => Some(egui::ResizeDirection::SouthWest),
+                (_, true, _, true) => Some(egui::ResizeDirection::SouthEast),
+                (true, _, _, _) => Some(egui::ResizeDirection::West),
+                (_, true, _, _) => Some(egui::ResizeDirection::East),
+                (_, _, true, _) => Some(egui::ResizeDirection::North),
+                (_, _, _, true) => Some(egui::ResizeDirection::South),
+                _ => None,
+            };
+            if let Some(d) = dir {
+                let cursor = match d {
+                    egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => {
+                        egui::CursorIcon::ResizeNwSe
+                    }
+                    egui::ResizeDirection::NorthEast | egui::ResizeDirection::SouthWest => {
+                        egui::CursorIcon::ResizeNeSw
+                    }
+                    egui::ResizeDirection::West | egui::ResizeDirection::East => {
+                        egui::CursorIcon::ResizeHorizontal
+                    }
+                    egui::ResizeDirection::North | egui::ResizeDirection::South => {
+                        egui::CursorIcon::ResizeVertical
+                    }
+                };
+                ctx.set_cursor_icon(cursor);
+                if ctx.input(|i| i.pointer.primary_pressed()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+                    return;
+                }
+            }
+        }
+    }
+
+    // 2. Title-bar drag & double-click maximize on unoccupied title-bar background
+    if !ctx.is_pointer_over_area() || !ctx.wants_pointer_input() {
+        if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+            if title_bar_rect.contains(pos) && pos.y > screen.top() + 5.0 {
+                if ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                } else if ctx.input(|i| i.pointer.primary_pressed()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+            }
+        }
+    }
 }

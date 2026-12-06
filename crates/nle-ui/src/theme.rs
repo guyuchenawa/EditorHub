@@ -4,10 +4,8 @@
 //! Guardrail: Strictly opaque neutral dark surfaces with restrained 1px hairline dividers.
 //! Liquid Glass, neon glow gradients, and frosted blur chrome are strictly disallowed.
 
-use std::sync::Arc;
-
 use egui::{
-    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, Style,
+    Color32, CornerRadius, FontId, Margin, Stroke, Style,
     TextStyle, Visuals,
 };
 
@@ -85,96 +83,9 @@ impl LayoutMetrics {
     pub const TIMECODE_SIZE: f32 = 14.5;
 }
 
-/// Loads crisp native OS sans-serif, CJK fallback, and monospace fonts into `egui`.
-///
-/// Falls back cleanly to egui's bundled fonts in minimal/headless test environments.
+/// Loads OS Latin, CJK, and monospace faces. See `fonts`.
 pub fn install_system_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let mut loaded_proportional: Vec<String> = Vec::new();
-    let mut loaded_mono: Vec<String> = Vec::new();
-
-    #[cfg(target_os = "windows")]
-    let prop_candidates: &[(&str, &str)] = &[
-        ("sys_segoe_ui", r"C:\Windows\Fonts\segoeui.ttf"),
-        ("sys_msyh_ttf", r"C:\Windows\Fonts\msyh.ttf"),
-        ("sys_simhei", r"C:\Windows\Fonts\simhei.ttf"),
-        ("sys_arial", r"C:\Windows\Fonts\arial.ttf"),
-    ];
-    #[cfg(target_os = "windows")]
-    let mono_candidates: &[(&str, &str)] = &[
-        ("sys_cascadia_mono", r"C:\Windows\Fonts\CascadiaMono.ttf"),
-        ("sys_consolas", r"C:\Windows\Fonts\consola.ttf"),
-    ];
-
-    #[cfg(target_os = "macos")]
-    let prop_candidates: &[(&str, &str)] = &[
-        ("sys_sf_pro", "/System/Library/Fonts/SFNS.ttf"),
-        ("sys_helvetica", "/System/Library/Fonts/Supplemental/Arial.ttf"),
-    ];
-    #[cfg(target_os = "macos")]
-    let mono_candidates: &[(&str, &str)] = &[
-        ("sys_sf_mono", "/System/Library/Fonts/SFNSMono.ttf"),
-        ("sys_courier", "/System/Library/Fonts/Supplemental/Courier New.ttf"),
-    ];
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let prop_candidates: &[(&str, &str)] = &[
-        ("sys_inter", "/usr/share/fonts/truetype/inter/Inter-Regular.ttf"),
-        ("sys_dejavu", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-    ];
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let mono_candidates: &[(&str, &str)] = &[
-        ("sys_dejavu_mono", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"),
-    ];
-
-    for &(name, path) in prop_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            if is_single_ttf_or_otf(&bytes) {
-                fonts
-                    .font_data
-                    .insert(name.to_string(), Arc::new(FontData::from_owned(bytes)));
-                loaded_proportional.push(name.to_string());
-            }
-        }
-    }
-
-    for &(name, path) in mono_candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            if is_single_ttf_or_otf(&bytes) {
-                fonts
-                    .font_data
-                    .insert(name.to_string(), Arc::new(FontData::from_owned(bytes)));
-                loaded_mono.push(name.to_string());
-                break;
-            }
-        }
-    }
-
-    if !loaded_proportional.is_empty() {
-        let fam = fonts.families.entry(FontFamily::Proportional).or_default();
-        for (i, name) in loaded_proportional.into_iter().enumerate() {
-            fam.insert(i, name);
-        }
-    }
-    if !loaded_mono.is_empty() {
-        let fam = fonts.families.entry(FontFamily::Monospace).or_default();
-        for (i, name) in loaded_mono.into_iter().enumerate() {
-            fam.insert(i, name);
-        }
-    }
-
-    ctx.set_fonts(fonts);
-}
-
-fn is_single_ttf_or_otf(bytes: &[u8]) -> bool {
-    if bytes.len() < 4 {
-        return false;
-    }
-    // Reject TrueType Collection ('ttcf') and accept standard SFNT TTF/OTF headers.
-    matches!(
-        &bytes[..4],
-        [0x00, 0x01, 0x00, 0x00] | b"OTTO" | b"true"
-    )
+    crate::fonts::install_system_fonts(ctx);
 }
 
 /// Applies Pro Desktop Solid Dark styling & system fonts to the `egui::Context`.

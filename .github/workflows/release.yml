@@ -1,0 +1,108 @@
+name: EditorHub Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (for example 1.0.2)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    name: Windows x64 package
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: gcc
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 GCC, CMake, and Ninja
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+
+      - name: Install Rust with the gnu target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Provision native dependencies
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_native_deps.ps1
+
+      - name: C11 ABI syntax check
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only cpp/nle-engine/include/nle_engine_c_api.h
+
+      - name: CTest
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          cmake -S cpp/nle-engine -B cpp/nle-engine/build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=gcc `
+            -DCMAKE_CXX_COMPILER=g++ `
+            -DNLE_BUILD_TESTS=ON
+          cmake --build cpp/nle-engine/build
+          ctest --test-dir cpp/nle-engine/build --output-on-failure
+
+      - name: Reject OpenSSL and run workspace tests
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          cargo tree -i openssl-sys --prefix none
+          if ($LASTEXITCODE -eq 0) { throw "openssl-sys must be absent" }
+          cargo test --workspace --target x86_64-pc-windows-gnu
+
+      - name: Package Windows builds
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          $version = "${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}"
+          $version = $version -replace '^v', ''
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "version is empty" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package_windows.ps1 -Version $version
+
+      - name: Enforce unpacked footprint under 400 MB
+        shell: pwsh
+        run: |
+          $sum = (Get-ChildItem -Recurse -File dist/EditorHub | Measure-Object Length -Sum).Sum
+          $limit = 400MB
+          Write-Host "Unpacked EditorHub is $sum bytes (limit $limit)"
+          if ($sum -ge $limit) { throw "unpacked bundle is $sum bytes" }
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: editorhub-windows
+          path: |
+            dist/EditorHub-*-win64-Setup.exe
+            dist/EditorHub-*-win64-portable.zip
+            dist/SHA256SUMS.txt
+
+      - name: Attach GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/EditorHub-*-win64-Setup.exe
+            dist/EditorHub-*-win64-portable.zip
+            dist/SHA256SUMS.txt
