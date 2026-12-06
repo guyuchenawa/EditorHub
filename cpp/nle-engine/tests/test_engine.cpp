@@ -751,6 +751,60 @@ void test_tilestore_rasterlayer_cow_256() {
     NLE_EXPECT(doc.allocated_tile_count() == before);
 }
 
+void test_stft_hann_ola_heatmap() {
+    // PocketFFT (or radix-2 fallback) STFT with Hann window @ 75% overlap → RGBA magma heatmap.
+    const uint32_t sr = 48000;
+    const uint32_t fft = 512;
+    const uint32_t hop = fft / 4; // COLA hop for Hann
+    const size_t n = 8192;
+    const double tone_hz = 3000.0;
+    std::vector<float> tone(n, 0.0f);
+    for (size_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / static_cast<double>(sr);
+        tone[i] = 0.5f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * tone_hz * t));
+    }
+
+    const uint32_t width = 64;
+    const uint32_t height = 128;
+    std::vector<uint8_t> rgba(static_cast<size_t>(width) * height * 4, 0);
+    NLE_EXPECT(nle_audio_render_spectrogram_rgba8(
+        tone.data(), n, 1, fft, hop, width, height, rgba.data()
+    ) == NLE_OK);
+    NLE_EXPECT(rgba[3] == 255);
+
+    // Brightest row should sit near the 3 kHz bin (low freq at bottom of the image).
+    const size_t bins = fft / 2 + 1;
+    const size_t expected_bin = static_cast<size_t>(std::lround(tone_hz * static_cast<double>(fft) / static_cast<double>(sr)));
+    NLE_EXPECT(expected_bin > 0 && expected_bin < bins);
+    size_t best_y = 0;
+    double best_lum = -1.0;
+    for (uint32_t y = 0; y < height; ++y) {
+        double lum = 0.0;
+        for (uint32_t x = 0; x < width; ++x) {
+            const size_t off = (static_cast<size_t>(y) * width + x) * 4;
+            lum += 0.299 * rgba[off] + 0.587 * rgba[off + 1] + 0.114 * rgba[off + 2];
+        }
+        if (lum > best_lum) {
+            best_lum = lum;
+            best_y = y;
+        }
+    }
+    const float fy = static_cast<float>(expected_bin) / static_cast<float>(bins - 1);
+    const size_t expected_y = static_cast<size_t>(
+        std::lround((1.0f - fy) * static_cast<float>(height - 1))
+    );
+    const size_t y_tol = height / 16;
+    NLE_EXPECT(best_y + y_tol >= expected_y && expected_y + y_tol >= best_y);
+
+    // Null / invalid argument guards for the heatmap path.
+    NLE_EXPECT(nle_audio_render_spectrogram_rgba8(
+        nullptr, n, 1, fft, hop, width, height, rgba.data()
+    ) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_audio_render_spectrogram_rgba8(
+        tone.data(), n, 1, fft, hop, width, height, nullptr
+    ) == NLE_ERR_INVALID_ARG);
+}
+
 void test_phase6_spectral_lufs_and_sparse_raster() {
     // 1. AU Spectral Spectrogram + Noise Print Denoise + Region Attenuation + EBU R128 LUFS
     const uint32_t sr = 48000;
@@ -1141,6 +1195,7 @@ int main() {
     test_phase4_proxy_smart_matting_and_vst3_host();
     test_phase5_eval_png_midi_synth_smf_bounce_and_export();
     test_tilestore_rasterlayer_cow_256();
+    test_stft_hann_ola_heatmap();
     test_phase6_spectral_lufs_and_sparse_raster();
     test_encoder_watch_folder_size_stable_enqueue();
     test_encoder_synthetic_av_encode_and_cancel();

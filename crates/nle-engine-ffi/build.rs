@@ -71,6 +71,8 @@ fn main() {
         "src/audio/audio_engine.hpp",
         "src/audio/audio_engine.cpp",
         "src/audio/audio_device_miniaudio.cpp",
+        "src/audio/spectral_processor.hpp",
+        "src/audio/spectral_processor.cpp",
         "src/audio/spectral_engine.hpp",
         "src/audio/spectral_engine.cpp",
         "src/audio/vst3_host.cpp",
