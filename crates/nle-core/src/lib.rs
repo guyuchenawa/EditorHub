@@ -9,6 +9,7 @@ pub mod interop;
 pub mod midi;
 pub mod model;
 pub mod photo;
+pub mod rough_cut;
 pub mod settings;
 pub mod subtitles;
 pub mod time;
@@ -37,6 +38,10 @@ pub use midi::{
 pub use photo::{
     PhotoAdjustmentKind, PhotoAdjustmentParams, PhotoAiEditMode, PhotoBlendMode, PhotoFilterKind,
     PhotoHistoryEntry, PhotoLayerKind, PhotoSelectionOp, PhotoToolKind, PHOTO_LIVE_ASSET_URI,
+};
+pub use rough_cut::{
+    AutoBeatSyncAssembleCommand, BatchRippleDeleteRangesCommand, BeatSyncInterval,
+    DeleteSubtitleCuesCommand,
 };
 pub use model::{
     route_file_extension, AdjustmentClipData, AiGenerationMetadata, AiGenerationMode,
@@ -661,6 +666,8 @@ mod tests {
                 font_size: 32.0,
             }),
             transform: Transform2D::default(),
+            audio_fade_in_ticks: 0,
+            audio_fade_out_ticks: 0,
         };
         let title_id = title_clip.id;
 
@@ -1013,5 +1020,74 @@ mod tests {
         };
         assert_eq!(midi.cc_events.len(), 1);
         assert_eq!(midi.cc_events[0].value, 112);
+    }
+
+    #[test]
+    fn s_smart_rough_cut_batch_ripple_beat_sync_and_undo_redo() {
+        let mut project = Project::new("Smart Rough Cut");
+        let v_track = project.active_sequence().tracks[0].id;
+        let mut undo = UndoStack::default();
+
+        let clip = Clip::new_media("Interview", "interview.mp4", 0, 10 * TICKS_PER_SECOND);
+        undo.execute(
+            &mut project,
+            Box::new(AddClipCommand::new(v_track, clip)),
+        )
+        .unwrap();
+
+        // 1. BatchRippleDeleteRangesCommand removes [2s, 4s) and [6s, 7s) -> 3s removed -> 7s remaining
+        let xf = ticks_from_seconds(0.015);
+        undo.execute(
+            &mut project,
+            Box::new(BatchRippleDeleteRangesCommand::new(
+                vec![
+                    (2 * TICKS_PER_SECOND, 4 * TICKS_PER_SECOND),
+                    (6 * TICKS_PER_SECOND, 7 * TICKS_PER_SECOND),
+                ],
+                xf,
+            )),
+        )
+        .unwrap();
+
+        let total_dur: TimeTicks = project.active_sequence().tracks[0]
+            .clips
+            .iter()
+            .map(|c| c.duration)
+            .sum();
+        assert_eq!(total_dur, 7 * TICKS_PER_SECOND);
+        assert_eq!(project.active_sequence().tracks[0].clips.len(), 3);
+        assert_eq!(project.active_sequence().tracks[0].clips[0].audio_fade_out_ticks, xf);
+
+        undo.undo(&mut project).unwrap();
+        assert_eq!(project.active_sequence().tracks[0].clips.len(), 1);
+        assert_eq!(
+            project.active_sequence().tracks[0].clips[0].duration,
+            10 * TICKS_PER_SECOND
+        );
+
+        // 2. AutoBeatSyncAssembleCommand lays out clips on every beat
+        let beats = vec![
+            (0, true),
+            (TICKS_PER_SECOND / 2, false),
+            (TICKS_PER_SECOND, false),
+            (3 * TICKS_PER_SECOND / 2, false),
+            (2 * TICKS_PER_SECOND, true),
+        ];
+        undo.execute(
+            &mut project,
+            Box::new(AutoBeatSyncAssembleCommand::new(
+                v_track,
+                beats,
+                BeatSyncInterval::Every1Beat,
+                vec![
+                    ("ShotA".into(), "a.mp4".into(), 5 * TICKS_PER_SECOND),
+                    ("ShotB".into(), "b.mp4".into(), 5 * TICKS_PER_SECOND),
+                ],
+            )),
+        )
+        .unwrap();
+        assert_eq!(project.active_sequence().tracks[0].clips.len(), 4);
+        undo.undo(&mut project).unwrap();
+        assert_eq!(project.active_sequence().tracks[0].clips.len(), 1);
     }
 }

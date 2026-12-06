@@ -4,6 +4,93 @@ pub mod interop;
 pub mod raster_ext;
 pub mod sys;
 
+#[derive(Debug, Clone, Copy)]
+pub struct BeatMarker {
+    pub time_sec: f64,
+    pub strength: f32,
+    pub is_downbeat: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SilenceRange {
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+pub fn detect_beats_pcm_f32(
+    interleaved_pcm: &[f32],
+    channels: u32,
+    sample_rate_hz: u32,
+) -> Result<(f32, Vec<BeatMarker>), EngineError> {
+    if channels == 0 || sample_rate_hz == 0 || interleaved_pcm.is_empty() {
+        return Ok((120.0, Vec::new()));
+    }
+    let frames = interleaved_pcm.len() / channels as usize;
+    let mut buf = vec![sys::NleBeatMarker::default(); 2048];
+    let mut count = 0usize;
+    let mut bpm = 120.0f32;
+    check_status(unsafe {
+        sys::nle_audio_detect_beats(
+            interleaved_pcm.as_ptr(),
+            frames,
+            channels,
+            sample_rate_hz,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut count,
+            &mut bpm,
+        )
+    })?;
+    let n = count.min(buf.len());
+    let markers = buf[..n]
+        .iter()
+        .map(|b| BeatMarker {
+            time_sec: b.time_sec,
+            strength: b.strength,
+            is_downbeat: b.is_downbeat != 0,
+        })
+        .collect();
+    Ok((bpm, markers))
+}
+
+pub fn detect_silences_pcm_f32(
+    interleaved_pcm: &[f32],
+    channels: u32,
+    sample_rate_hz: u32,
+    threshold_db: f32,
+    min_silence_ms: f32,
+    padding_ms: f32,
+) -> Result<Vec<SilenceRange>, EngineError> {
+    if channels == 0 || sample_rate_hz == 0 || interleaved_pcm.is_empty() {
+        return Ok(Vec::new());
+    }
+    let frames = interleaved_pcm.len() / channels as usize;
+    let mut buf = vec![sys::NleSilenceRange::default(); 1024];
+    let mut count = 0usize;
+    check_status(unsafe {
+        sys::nle_audio_detect_silences(
+            interleaved_pcm.as_ptr(),
+            frames,
+            channels,
+            sample_rate_hz,
+            threshold_db,
+            min_silence_ms,
+            padding_ms,
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut count,
+        )
+    })?;
+    let n = count.min(buf.len());
+    Ok(buf[..n]
+        .iter()
+        .map(|r| SilenceRange {
+            start_sec: r.start_sec,
+            end_sec: r.end_sec,
+        })
+        .collect())
+}
+
 use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
 use std::ptr::{self, NonNull};

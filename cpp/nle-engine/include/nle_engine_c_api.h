@@ -1594,6 +1594,43 @@ NleStatus nle_raster_filter_denoise(NleRasterDocHandle* handle, uint32_t layer_i
 NleStatus nle_raster_filter_vignette(NleRasterDocHandle* handle, uint32_t layer_index, float amount, float midpoint);
 NleStatus nle_raster_auto_subject_mask(NleRasterDocHandle* handle, uint32_t layer_index, float tolerance, float feather_px);
 
+/* ==================== S_smart_rough_cut: Beat & Silence Detection ABI ==================== */
+
+typedef struct NleBeatMarker {
+    double time_sec;
+    float strength;
+    uint32_t is_downbeat;
+} NleBeatMarker;
+
+typedef struct NleSilenceRange {
+    double start_sec;
+    double end_sec;
+} NleSilenceRange;
+
+NleStatus nle_audio_detect_beats(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    NleBeatMarker* out_beats,
+    size_t max_beats,
+    size_t* out_count,
+    float* out_bpm
+);
+
+NleStatus nle_audio_detect_silences(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    float threshold_db,
+    float min_silence_ms,
+    float padding_ms,
+    NleSilenceRange* out_ranges,
+    size_t max_ranges,
+    size_t* out_count
+);
+
 #ifdef __cplusplus
 }
 #endif

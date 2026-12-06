@@ -1360,6 +1360,47 @@ extern "C" {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
+pub struct NleBeatMarker {
+    pub time_sec: f64,
+    pub strength: f32,
+    pub is_downbeat: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleSilenceRange {
+    pub start_sec: f64,
+    pub end_sec: f64,
+}
+
+extern "C" {
+    pub fn nle_audio_detect_beats(
+        interleaved_pcm: *const f32,
+        frame_count: usize,
+        channels: u32,
+        sample_rate_hz: u32,
+        out_beats: *mut NleBeatMarker,
+        max_beats: usize,
+        out_count: *mut usize,
+        out_bpm: *mut f32,
+    ) -> NleStatus;
+
+    pub fn nle_audio_detect_silences(
+        interleaved_pcm: *const f32,
+        frame_count: usize,
+        channels: u32,
+        sample_rate_hz: u32,
+        threshold_db: f32,
+        min_silence_ms: f32,
+        padding_ms: f32,
+        out_ranges: *mut NleSilenceRange,
+        max_ranges: usize,
+        out_count: *mut usize,
+    ) -> NleStatus;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct NleDirtyRect {
     pub x: u32,
     pub y: u32,

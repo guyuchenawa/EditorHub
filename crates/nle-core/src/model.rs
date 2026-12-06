@@ -619,6 +619,10 @@ pub struct Clip {
     pub duration: TimeTicks,
     pub kind: ClipKind,
     pub transform: Transform2D,
+    #[serde(default)]
+    pub audio_fade_in_ticks: TimeTicks,
+    #[serde(default)]
+    pub audio_fade_out_ticks: TimeTicks,
 }
 
 impl Clip {
@@ -640,6 +644,8 @@ impl Clip {
                 proxy: ProxyMediaState::default(),
             }),
             transform: Transform2D::default(),
+            audio_fade_in_ticks: 0,
+            audio_fade_out_ticks: 0,
         }
     }
 
@@ -662,6 +668,8 @@ impl Clip {
                 ai_metadata,
             }),
             transform: Transform2D::default(),
+            audio_fade_in_ticks: 0,
+            audio_fade_out_ticks: 0,
         }
     }
 
@@ -681,6 +689,8 @@ impl Clip {
                 source_in: 0,
             }),
             transform: Transform2D::default(),
+            audio_fade_in_ticks: 0,
+            audio_fade_out_ticks: 0,
         }
     }
 
@@ -697,6 +707,8 @@ impl Clip {
             duration: duration.max(1),
             kind: ClipKind::Midi(data),
             transform: Transform2D::default(),
+            audio_fade_in_ticks: 0,
+            audio_fade_out_ticks: 0,
         }
     }
 

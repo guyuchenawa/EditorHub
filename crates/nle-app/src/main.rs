@@ -318,6 +318,9 @@ struct AppController {
     default_projects_dir: PathBuf,
     browsed_folder_path: Option<PathBuf>,
     browsed_folder_seq: u64,
+    beat_markers: Vec<(TimeTicks, bool)>,
+    detected_bpm: f32,
+    detected_silences: Vec<(TimeTicks, TimeTicks)>,
     app_screen: AppScreen,
     recent_projects: RecentProjectsList,
     recent_projects_path: PathBuf,
@@ -577,6 +580,9 @@ impl AppController {
                 .unwrap_or_else(|| project_dir.join("projects")),
             browsed_folder_path: None,
             browsed_folder_seq: 0,
+            beat_markers: Vec::new(),
+            detected_bpm: 120.0,
+            detected_silences: Vec::new(),
             app_screen: AppScreen::Home,
             recent_projects,
             recent_projects_path,
@@ -1137,6 +1143,184 @@ impl AppController {
                     self.default_save_format = ext;
                     self.enter_workspace(mode, preset);
                     self.save_to_path(&full_path);
+                }
+                UiCommand::SmartCutAnalyzeBeats { use_midi_track } => {
+                    if use_midi_track {
+                        let mut marks = Vec::new();
+                        let seq = self.project.active_sequence();
+                        for t in &seq.tracks {
+                            if t.kind == TrackKind::Midi {
+                                for c in &t.clips {
+                                    if let ClipKind::Midi(ref m) = c.kind {
+                                        for (idx, n) in m.notes.iter().enumerate() {
+                                            marks.push((c.timeline_start + n.start_tick, idx % 4 == 0));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        marks.sort_by_key(|m| m.0);
+                        self.detected_bpm = seq.tempo_map.primary_bpm() as f32;
+                        self.beat_markers = marks;
+                        self.status_banner = format!(
+                            "Loaded {} MIDI beat markers ({:.1} BPM)",
+                            self.beat_markers.len(),
+                            self.detected_bpm
+                        );
+                    } else {
+                        match nle_engine_ffi::detect_beats_pcm_f32(&self.spectral_pcm, 2, 48_000) {
+                            Ok((bpm, beats)) => {
+                                self.detected_bpm = bpm;
+                                self.beat_markers = beats
+                                    .into_iter()
+                                    .map(|b| (ticks_from_seconds(b.time_sec), b.is_downbeat))
+                                    .collect();
+                                self.status_banner = format!(
+                                    "Detected {} beats ({:.1} BPM)",
+                                    self.beat_markers.len(),
+                                    self.detected_bpm
+                                );
+                            }
+                            Err(e) => self.status_banner = format!("Beat detection failed: {e}"),
+                        }
+                    }
+                }
+                UiCommand::SmartCutAssembleToBeats { interval } => {
+                    let seq = self.project.active_sequence();
+                    let v_track = seq
+                        .tracks
+                        .iter()
+                        .find(|t| t.kind == TrackKind::Video && !t.locked)
+                        .map(|t| t.id);
+                    if let Some(tid) = v_track {
+                        let mut pool: Vec<(String, String, TimeTicks)> = seq
+                            .tracks
+                            .iter()
+                            .filter(|t| t.kind == TrackKind::Video)
+                            .flat_map(|t| t.clips.iter())
+                            .filter_map(|c| match &c.kind {
+                                ClipKind::Media(m) => {
+                                    Some((c.name.clone(), m.asset_path.clone(), c.duration))
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        if pool.is_empty() {
+                            pool.push((
+                                "Beat Shot A".into(),
+                                "builtin://smpte".into(),
+                                4 * TICKS_PER_SECOND,
+                            ));
+                            pool.push((
+                                "Beat Shot B".into(),
+                                "builtin://sweep".into(),
+                                4 * TICKS_PER_SECOND,
+                            ));
+                        }
+                        let cmd = Box::new(nle_core::AutoBeatSyncAssembleCommand::new(
+                            tid,
+                            self.beat_markers.clone(),
+                            interval,
+                            pool,
+                        ));
+                        match self.history.execute(&mut self.project, cmd) {
+                            Ok(()) => {
+                                self.cached_preview_key = None;
+                                self.status_banner = "Assembled clips to detected beats".to_string();
+                            }
+                            Err(e) => self.status_banner = format!("Beat-sync assemble failed: {e}"),
+                        }
+                    }
+                }
+                UiCommand::SmartCutScanSilences {
+                    threshold_db,
+                    min_silence_ms,
+                    padding_ms,
+                } => {
+                    match nle_engine_ffi::detect_silences_pcm_f32(
+                        &self.spectral_pcm,
+                        2,
+                        48_000,
+                        threshold_db,
+                        min_silence_ms,
+                        padding_ms,
+                    ) {
+                        Ok(ranges) => {
+                            self.detected_silences = ranges
+                                .into_iter()
+                                .map(|r| (ticks_from_seconds(r.start_sec), ticks_from_seconds(r.end_sec)))
+                                .collect();
+                            self.status_banner =
+                                format!("Found {} silence ranges", self.detected_silences.len());
+                        }
+                        Err(e) => self.status_banner = format!("Silence scan failed: {e}"),
+                    }
+                }
+                UiCommand::SmartCutApplySilenceRipple => {
+                    if !self.detected_silences.is_empty() {
+                        let cmd = Box::new(nle_core::BatchRippleDeleteRangesCommand::new(
+                            self.detected_silences.clone(),
+                            ticks_from_seconds(0.015),
+                        ));
+                        match self.history.execute(&mut self.project, cmd) {
+                            Ok(()) => {
+                                let n = self.detected_silences.len();
+                                self.detected_silences.clear();
+                                self.cached_preview_key = None;
+                                self.status_banner = format!("Ripple-deleted {n} silence ranges");
+                            }
+                            Err(e) => self.status_banner = format!("Silence ripple failed: {e}"),
+                        }
+                    }
+                }
+                UiCommand::SmartCutDeleteSubtitleCue {
+                    cue_id,
+                    ripple_timeline,
+                } => {
+                    let cmd = Box::new(nle_core::DeleteSubtitleCuesCommand::new(
+                        vec![cue_id],
+                        ripple_timeline,
+                        ticks_from_seconds(0.015),
+                    ));
+                    if let Err(e) = self.history.execute(&mut self.project, cmd) {
+                        self.status_banner = format!("Delete cue failed: {e}");
+                    } else {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::SmartCutBatchDeleteFillerCues {
+                    keywords,
+                    ripple_timeline,
+                } => {
+                    let lower_kws: Vec<String> = keywords
+                        .iter()
+                        .map(|k| k.trim().to_ascii_lowercase())
+                        .filter(|k| !k.is_empty())
+                        .collect();
+                    let ids: Vec<uuid::Uuid> = self
+                        .project
+                        .active_sequence()
+                        .subtitles
+                        .cues
+                        .iter()
+                        .filter(|c| {
+                            let t = c.text.to_ascii_lowercase();
+                            lower_kws.iter().any(|k| t.contains(k))
+                        })
+                        .map(|c| c.id)
+                        .collect();
+                    if !ids.is_empty() {
+                        let n = ids.len();
+                        let cmd = Box::new(nle_core::DeleteSubtitleCuesCommand::new(
+                            ids,
+                            ripple_timeline,
+                            ticks_from_seconds(0.015),
+                        ));
+                        if self.history.execute(&mut self.project, cmd).is_ok() {
+                            self.cached_preview_key = None;
+                            self.status_banner = format!("Removed {n} filler cues");
+                        }
+                    }
                 }
                 UiCommand::ExportCurrentFramePpm => {
                     let seq = self.project.active_sequence();
@@ -3969,6 +4153,9 @@ impl AppController {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             browsed_folder_seq: self.browsed_folder_seq,
+            beat_markers: self.beat_markers.clone(),
+            detected_bpm: self.detected_bpm,
+            detected_silences: self.detected_silences.clone(),
             encoder_presets: self.encoder_presets.clone(),
             encoder_jobs,
             encoder_summary,
@@ -5643,6 +5830,8 @@ mod tests {
                 lut_intensity: 0.6,
             }),
             transform: Transform2D::default(),
+            audio_fade_in_ticks: 0,
+            audio_fade_out_ticks: 0,
         };
         ctrl.project.active_sequence_mut().track_mut(v1).unwrap().clips.push(nested_clip);
         ctrl.project.active_sequence_mut().track_mut(v2).unwrap().clips.push(adj_clip);
@@ -6628,6 +6817,60 @@ DOMAIN_MAX 1.0 1.0 1.0
             .unwrap();
         ctrl.process_ui_commands();
         assert!(custom_dir.join("Poster.psd").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s_smart_rough_cut_beats_silences_and_text_ripple_end_to_end() {
+        let dir = make_temp_project_dir("smart_rough_cut");
+        let mut ctrl = AppController::new(dir.clone()).expect("AppController::new");
+
+        // 1. Beat detection & assemble
+        ctrl.cmd_tx
+            .send(UiCommand::SmartCutAnalyzeBeats {
+                use_midi_track: false,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.detected_bpm >= 60.0);
+
+        ctrl.beat_markers = vec![
+            (0, true),
+            (TICKS_PER_SECOND / 2, false),
+            (TICKS_PER_SECOND, false),
+            (3 * TICKS_PER_SECOND / 2, false),
+        ];
+        ctrl.cmd_tx
+            .send(UiCommand::SmartCutAssembleToBeats {
+                interval: nle_core::BeatSyncInterval::Every1Beat,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.project.active_sequence().tracks[0].clips.len(), 3);
+
+        // 2. Silence scan & ripple delete
+        ctrl.detected_silences = vec![(TICKS_PER_SECOND / 2, TICKS_PER_SECOND)];
+        ctrl.cmd_tx.send(UiCommand::SmartCutApplySilenceRipple).unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.detected_silences.is_empty());
+
+        // 3. Text rough-cut filler deletion with Undo
+        let cue = nle_core::SubtitleCue {
+            id: uuid::Uuid::new_v4(),
+            start_ticks: 0,
+            end_ticks: TICKS_PER_SECOND / 2,
+            text: "um hello".into(),
+        };
+        ctrl.project.active_sequence_mut().subtitles.cues.push(cue);
+        ctrl.cmd_tx
+            .send(UiCommand::SmartCutBatchDeleteFillerCues {
+                keywords: vec!["um".into()],
+                ripple_timeline: true,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.project.active_sequence().subtitles.cues.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

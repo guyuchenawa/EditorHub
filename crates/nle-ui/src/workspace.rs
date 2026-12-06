@@ -39,6 +39,7 @@ pub enum RightPanelTab {
     AiPlugins,
     AudioMixer,
     Subtitles,
+    SmartCut,
     Ecosystem,
 }
 
@@ -78,6 +79,14 @@ pub struct NleWorkspaceUi {
     home_hub: HomeHubState,
     new_project_dialog: NewProjectDialogState,
     settings_dialog: SettingsDialogState,
+    smart_cut_subtab: usize,
+    smart_cut_use_midi: bool,
+    smart_cut_interval: nle_core::BeatSyncInterval,
+    silence_threshold_db: f32,
+    silence_min_ms: f32,
+    silence_padding_ms: f32,
+    filler_keywords_draft: String,
+    text_cut_link_ripple: bool,
     locale: Locale,
     last_zoom_pct: u32,
     #[cfg(test)]
@@ -118,6 +127,14 @@ impl NleWorkspaceUi {
             home_hub: HomeHubState::default(),
             new_project_dialog: NewProjectDialogState::default(),
             settings_dialog: SettingsDialogState::default(),
+            smart_cut_subtab: 0,
+            smart_cut_use_midi: false,
+            smart_cut_interval: nle_core::BeatSyncInterval::Every1Beat,
+            silence_threshold_db: -42.0,
+            silence_min_ms: 350.0,
+            silence_padding_ms: 60.0,
+            filler_keywords_draft: "呃,那个,然后,um,uh".to_string(),
+            text_cut_link_ripple: true,
             locale: i18n::load_persisted_locale(),
             last_zoom_pct: 100,
             #[cfg(test)]
@@ -1097,6 +1114,18 @@ impl NleWorkspaceUi {
                     {
                         self.emit(UiCommand::VideoSendFrameToPicture);
                     }
+                    if ghost_icon_text_button(
+                        ui,
+                        Icon::Razor,
+                        t(I18nKey::SmartCut),
+                        self.show_right_panel && self.right_tab == RightPanelTab::SmartCut,
+                        t(I18nKey::SmartCut),
+                    )
+                    .clicked()
+                    {
+                        self.show_right_panel = true;
+                        self.right_tab = RightPanelTab::SmartCut;
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.available_width() > 90.0 {
@@ -1682,6 +1711,7 @@ impl NleWorkspaceUi {
                             (RightPanelTab::AiPlugins, None, t(I18nKey::AiTab)),
                             (RightPanelTab::AudioMixer, None, t(I18nKey::Mixer)),
                             (RightPanelTab::Subtitles, None, t(I18nKey::CaptionsTab)),
+                            (RightPanelTab::SmartCut, None, t(I18nKey::SmartCut)),
                             (RightPanelTab::Ecosystem, None, t(I18nKey::EcosystemTab)),
                         ],
                     );
@@ -1702,6 +1732,10 @@ impl NleWorkspaceUi {
                     }
                     RightPanelTab::Subtitles => {
                         self.render_subtitles_tab(ui, snap);
+                        return;
+                    }
+                    RightPanelTab::SmartCut => {
+                        self.render_smart_cut_panel(ui, snap);
                         return;
                     }
                     RightPanelTab::Ecosystem => {
@@ -1910,6 +1944,159 @@ impl NleWorkspaceUi {
                     }
                 });
             });
+    }
+
+    fn render_smart_cut_panel(&mut self, ui: &mut Ui, snap: &UiSnapshot) {
+        panel_section_header(ui, t(I18nKey::SmartCut));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.smart_cut_subtab, 0, t(I18nKey::BeatSyncTab));
+            ui.selectable_value(&mut self.smart_cut_subtab, 1, t(I18nKey::SilenceCutTab));
+            ui.selectable_value(&mut self.smart_cut_subtab, 2, t(I18nKey::TextRoughCutTab));
+        });
+        hairline_divider(ui);
+
+        egui::ScrollArea::vertical().show(ui, |ui| match self.smart_cut_subtab {
+            0 => {
+                ui.checkbox(&mut self.smart_cut_use_midi, t(I18nKey::UseMidiTrack));
+                ui.add_space(6.0);
+                if secondary_button(ui, None, t(I18nKey::AnalyzeBeats), true).clicked() {
+                    self.emit(UiCommand::SmartCutAnalyzeBeats {
+                        use_midi_track: self.smart_cut_use_midi,
+                    });
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{:.1} BPM · {} beats",
+                        snap.detected_bpm,
+                        snap.beat_markers.len()
+                    ))
+                    .monospace()
+                    .size(LayoutMetrics::CAPTION_SIZE)
+                    .color(FluentPalette::TEXT_SECONDARY),
+                );
+                ui.add_space(8.0);
+                egui::ComboBox::from_id_salt("smart_cut_beat_interval")
+                    .selected_text(format!("{:?}", self.smart_cut_interval))
+                    .show_ui(ui, |ui| {
+                        for iv in [
+                            nle_core::BeatSyncInterval::Every1Beat,
+                            nle_core::BeatSyncInterval::Every2Beats,
+                            nle_core::BeatSyncInterval::Every4Beats,
+                            nle_core::BeatSyncInterval::DownbeatsOnly,
+                        ] {
+                            ui.selectable_value(&mut self.smart_cut_interval, iv, format!("{iv:?}"));
+                        }
+                    });
+                ui.add_space(8.0);
+                if primary_cta_button(ui, None, t(I18nKey::AssembleToBeats), true, false).clicked()
+                {
+                    self.emit(UiCommand::SmartCutAssembleToBeats {
+                        interval: self.smart_cut_interval,
+                    });
+                }
+            }
+            1 => {
+                inspector_slider(
+                    ui,
+                    "sil_thresh",
+                    t(I18nKey::SilenceThresholdDb),
+                    &mut self.silence_threshold_db,
+                    -65.0..=-18.0,
+                    -42.0,
+                    "dB",
+                    1,
+                );
+                inspector_slider(
+                    ui,
+                    "sil_min_ms",
+                    t(I18nKey::MinSilenceMs),
+                    &mut self.silence_min_ms,
+                    120.0..=1500.0,
+                    350.0,
+                    "ms",
+                    0,
+                );
+                inspector_slider(
+                    ui,
+                    "sil_pad_ms",
+                    t(I18nKey::SilencePaddingMs),
+                    &mut self.silence_padding_ms,
+                    0.0..=200.0,
+                    60.0,
+                    "ms",
+                    0,
+                );
+                ui.add_space(6.0);
+                if secondary_button(ui, None, t(I18nKey::ScanSilences), true).clicked() {
+                    self.emit(UiCommand::SmartCutScanSilences {
+                        threshold_db: self.silence_threshold_db,
+                        min_silence_ms: self.silence_min_ms,
+                        padding_ms: self.silence_padding_ms,
+                    });
+                }
+                ui.add_space(6.0);
+                let saved_sec: f64 = snap
+                    .detected_silences
+                    .iter()
+                    .map(|(s, e)| seconds_from_ticks((e - s).max(0)))
+                    .sum();
+                ui.label(
+                    RichText::new(format!(
+                        "{} silences · -{saved_sec:.2}s",
+                        snap.detected_silences.len()
+                    ))
+                    .monospace()
+                    .size(LayoutMetrics::CAPTION_SIZE)
+                    .color(FluentPalette::TEXT_SECONDARY),
+                );
+                ui.add_space(8.0);
+                if primary_cta_button(
+                    ui,
+                    None,
+                    t(I18nKey::RippleDeleteSilences),
+                    !snap.detected_silences.is_empty(),
+                    false,
+                )
+                .clicked()
+                {
+                    self.emit(UiCommand::SmartCutApplySilenceRipple);
+                }
+            }
+            _ => {
+                ui.checkbox(&mut self.text_cut_link_ripple, t(I18nKey::LinkTimelineRipple));
+                ui.add_space(6.0);
+                ui.label(t(I18nKey::FillerKeywords));
+                ui.text_edit_singleline(&mut self.filler_keywords_draft);
+                ui.add_space(6.0);
+                if secondary_button(ui, None, t(I18nKey::DeleteFillerCues), true).clicked() {
+                    let kws: Vec<String> = self
+                        .filler_keywords_draft
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    self.emit(UiCommand::SmartCutBatchDeleteFillerCues {
+                        keywords: kws,
+                        ripple_timeline: self.text_cut_link_ripple,
+                    });
+                }
+                ui.add_space(8.0);
+                for cue in &snap.sequence.subtitles.cues {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(false, &cue.text).clicked() {
+                            self.emit(UiCommand::Seek(cue.start_ticks));
+                        }
+                        if ui.small_button("×").clicked() {
+                            self.emit(UiCommand::SmartCutDeleteSubtitleCue {
+                                cue_id: cue.id,
+                                ripple_timeline: self.text_cut_link_ripple,
+                            });
+                        }
+                    });
+                }
+            }
+        });
     }
 
     fn render_audio_mixer_tab(&self, ui: &mut Ui, snap: &UiSnapshot) {

@@ -172,6 +172,9 @@ mod tests {
             default_projects_dir: "C:\\Users\\Test\\Documents\\EditorHub Projects".into(),
             browsed_folder_path: None,
             browsed_folder_seq: 0,
+            beat_markers: vec![],
+            detected_bpm: 120.0,
+            detected_silences: vec![],
             encoder_presets: vec![],
             encoder_jobs: vec![],
             encoder_summary: EncoderQueueSummaryView::default(),
@@ -1209,6 +1212,30 @@ mod tests {
                 mode: WorkspaceMode::Video,
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn s_smart_rough_cut_panel_tabs_emit_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let project = Project::new("Smart Cut UI Test");
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        let ctx = egui::Context::default();
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::SmartCut));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::AnalyzeBeats));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::SmartCutAnalyzeBeats { use_midi_track: false })
+        ));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::SilenceCutTab));
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ScanSilences));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::SmartCutScanSilences { .. })
         ));
     }
 }

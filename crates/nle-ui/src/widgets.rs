@@ -455,11 +455,17 @@ pub fn inspector_slider(
     let norm = ((*value - min_v) / span).clamp(0.0, 1.0);
     let cy = track_rect.center().y;
     let rail = Rect::from_min_max(
-        Pos2::new(track_rect.left(), cy - 1.5),
-        Pos2::new(track_rect.right(), cy + 1.5),
+        Pos2::new(track_rect.left(), cy - 2.0),
+        Pos2::new(track_rect.right(), cy + 2.0),
     );
     ui.painter()
         .rect_filled(rail, CornerRadius::same(2), FluentPalette::WELL_BG);
+    ui.painter().rect_stroke(
+        rail,
+        CornerRadius::same(2),
+        Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE),
+        egui::StrokeKind::Inside,
+    );
     let knob_x = track_rect.left() + norm * track_rect.width();
     let active_rail = Rect::from_min_max(rail.min, Pos2::new(knob_x, rail.max.y));
     ui.painter().rect_filled(
@@ -472,13 +478,20 @@ pub fn inspector_slider(
         },
     );
 
-    let knob_r = if resp.dragged() || resp.hovered() { 5.5 } else { 4.5 };
-    ui.painter()
-        .circle_filled(Pos2::new(knob_x, cy), knob_r, FluentPalette::TEXT_PRIMARY);
+    let knob_r = if resp.dragged() || resp.hovered() { 6.0 } else { 5.5 };
+    ui.painter().circle_filled(
+        Pos2::new(knob_x, cy),
+        knob_r,
+        if resp.dragged() || resp.hovered() {
+            Color32::WHITE
+        } else {
+            FluentPalette::TEXT_PRIMARY
+        },
+    );
     ui.painter().circle_stroke(
         Pos2::new(knob_x, cy),
         knob_r,
-        Stroke::new(1.0_f32, FluentPalette::CANVAS_BG),
+        Stroke::new(1.0_f32, FluentPalette::STROKE_STRONG),
     );
 
     // 3. Right column: monospaced numeric readout (zero jitter)

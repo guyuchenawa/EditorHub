@@ -68,6 +68,7 @@ fn main() {
         "src/media/media_engine.cpp",
         "src/audio/audio_engine.hpp",
         "src/audio/audio_engine.cpp",
+        "src/audio/beat_detector.cpp",
         "src/audio/audio_device_miniaudio.cpp",
         "src/audio/spectral_engine.hpp",
         "src/audio/spectral_engine.cpp",

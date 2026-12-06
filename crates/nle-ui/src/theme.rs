@@ -109,6 +109,8 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
 
     visuals.selection.bg_fill = FluentPalette::ACCENT_PRIMARY;
     visuals.selection.stroke = Stroke::new(1.0_f32, FluentPalette::ACCENT_LIGHT);
+    visuals.slider_trailing_fill = true;
+    visuals.handle_shape = egui::style::HandleShape::Circle;
 
     // Noninteractive containers & labels: zero superfluous inner border
     visuals.widgets.noninteractive.bg_fill = FluentPalette::SURFACE_LAYER1;
@@ -157,6 +159,7 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     style.spacing.interact_size = egui::vec2(32.0, LayoutMetrics::CONTROL_HEIGHT);
     style.spacing.combo_height = 220.0;
     style.spacing.slider_width = 136.0;
+    style.spacing.slider_rail_height = 4.0;
     style.spacing.icon_width = 14.0;
     style.spacing.icon_spacing = 6.0;
 

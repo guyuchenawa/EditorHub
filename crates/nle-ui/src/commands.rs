@@ -298,6 +298,9 @@ pub struct UiSnapshot {
     pub default_projects_dir: String,
     pub browsed_folder_path: Option<String>,
     pub browsed_folder_seq: u64,
+    pub beat_markers: Vec<(i64, bool)>,
+    pub detected_bpm: f32,
+    pub detected_silences: Vec<(i64, i64)>,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -804,5 +807,25 @@ pub enum UiCommand {
         format: String,
         mode: WorkspaceMode,
         preset: Option<WorkspacePreset>,
+    },
+    SmartCutAnalyzeBeats {
+        use_midi_track: bool,
+    },
+    SmartCutAssembleToBeats {
+        interval: nle_core::BeatSyncInterval,
+    },
+    SmartCutScanSilences {
+        threshold_db: f32,
+        min_silence_ms: f32,
+        padding_ms: f32,
+    },
+    SmartCutApplySilenceRipple,
+    SmartCutDeleteSubtitleCue {
+        cue_id: uuid::Uuid,
+        ripple_timeline: bool,
+    },
+    SmartCutBatchDeleteFillerCues {
+        keywords: Vec<String>,
+        ripple_timeline: bool,
     },
 }

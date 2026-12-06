@@ -451,6 +451,8 @@ mod tests {
                 lut_intensity: 0.85,
             }),
             transform: Transform2D::default(),
+            audio_fade_in_ticks: 0,
+            audio_fade_out_ticks: 0,
         };
 
         project

@@ -1,5 +1,6 @@
 #include "nle_engine_c_api.h"
 
+#include "audio/beat_detector.hpp"
 #include "audio/audio_engine.hpp"
 #include "audio/spectral_engine.hpp"
 #include "audio/vst3_host.hpp"
@@ -2546,6 +2547,64 @@ NleStatus nle_raster_auto_subject_mask(NleRasterDocHandle* handle, uint32_t laye
     if (!handle || !handle->doc) return NLE_ERR_INVALID_ARG;
     return ffi_guard([&]() -> NleStatus {
         return nle::raster::auto_subject_mask(*handle->doc, layer_index, tolerance, feather_px);
+    });
+}
+
+NleStatus nle_audio_detect_beats(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    NleBeatMarker* out_beats,
+    size_t max_beats,
+    size_t* out_count,
+    float* out_bpm) {
+    if (!interleaved_pcm || !out_count || channels == 0 || sample_rate_hz == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        const auto res = nle::audio::detect_beats_pcm(interleaved_pcm, frame_count, channels, sample_rate_hz);
+        if (out_bpm) *out_bpm = res.estimated_bpm;
+        const size_t n = std::min(max_beats, res.beats.size());
+        if (out_beats) {
+            for (size_t i = 0; i < n; ++i) {
+                out_beats[i].time_sec = res.beats[i].time_sec;
+                out_beats[i].strength = res.beats[i].strength;
+                out_beats[i].is_downbeat = res.beats[i].is_downbeat ? 1u : 0u;
+            }
+        }
+        *out_count = res.beats.size();
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_audio_detect_silences(
+    const float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    float threshold_db,
+    float min_silence_ms,
+    float padding_ms,
+    NleSilenceRange* out_ranges,
+    size_t max_ranges,
+    size_t* out_count) {
+    if (!interleaved_pcm || !out_count || channels == 0 || sample_rate_hz == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        const auto ranges = nle::audio::detect_silences_pcm(
+            interleaved_pcm, frame_count, channels, sample_rate_hz,
+            threshold_db, min_silence_ms, padding_ms);
+        const size_t n = std::min(max_ranges, ranges.size());
+        if (out_ranges) {
+            for (size_t i = 0; i < n; ++i) {
+                out_ranges[i].start_sec = ranges[i].start_sec;
+                out_ranges[i].end_sec = ranges[i].end_sec;
+            }
+        }
+        *out_count = ranges.size();
+        return NLE_OK;
     });
 }
 
