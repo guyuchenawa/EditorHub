@@ -1,6 +1,7 @@
 #include "nle_engine_c_api.h"
 
 #include "audio/audio_engine.hpp"
+#include "audio/loudness_meter.hpp"
 #include "audio/spectral_engine.hpp"
 #include "audio/vst3_host.hpp"
 #include "encoder/watch_folder.hpp"
