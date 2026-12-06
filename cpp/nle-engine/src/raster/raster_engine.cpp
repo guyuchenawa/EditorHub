@@ -61,34 +61,6 @@ uint32_t read_be32(const uint8_t* p) noexcept {
 
 } // namespace
 
-RgbaTile& SparseLayer::ensure_unique_tile(TileCoord coord) {
-    auto it = tiles.find(coord);
-    if (it == tiles.end()) {
-        auto ptr = std::make_shared<RgbaTile>();
-        auto [inserted, _] = tiles.emplace(coord, std::move(ptr));
-        return *inserted->second;
-    }
-    if (it->second.use_count() > 1) {
-        // Copy-on-Write: clone ONLY this touched 256x256 tile
-        it->second = std::make_shared<RgbaTile>(*it->second);
-    }
-    return *it->second;
-}
-
-MaskTile& SparseLayer::ensure_unique_mask_tile(TileCoord coord) {
-    has_mask = true;
-    auto it = mask_tiles.find(coord);
-    if (it == mask_tiles.end()) {
-        auto ptr = std::make_shared<MaskTile>();
-        auto [inserted, _] = mask_tiles.emplace(coord, std::move(ptr));
-        return *inserted->second;
-    }
-    if (it->second.use_count() > 1) {
-        it->second = std::make_shared<MaskTile>(*it->second);
-    }
-    return *it->second;
-}
-
 RasterDocument::RasterDocument(uint32_t width, uint32_t height)
     : width_(std::clamp<uint32_t>(width, 16, 8192)),
       height_(std::clamp<uint32_t>(height, 16, 8192)),
@@ -102,13 +74,13 @@ RasterDocument::RasterDocument(uint32_t width, uint32_t height)
 size_t RasterDocument::allocated_tile_count() const noexcept {
     size_t total = 0;
     for (const auto& layer : layers_) {
-        total += layer.tiles.size() + layer.mask_tiles.size();
+        total += layer.allocated_tile_count();
     }
     return total;
 }
 
 uint32_t RasterDocument::add_layer(const std::string& name) {
-    SparseLayer layer;
+    RasterLayer layer;
     layer.id = next_layer_id_++;
     layer.name = name.empty() ? ("Layer " + std::to_string(layer.id)) : name;
     layers_.push_back(std::move(layer));
@@ -151,7 +123,7 @@ NleStatus RasterDocument::get_layer_info(uint32_t layer_index, NleRasterLayerInf
     out_info.opacity = l.opacity;
     out_info.blend_mode = l.blend_mode;
     out_info.has_mask = l.has_mask ? 1u : 0u;
-    out_info.allocated_tiles = static_cast<uint32_t>(l.tiles.size() + l.mask_tiles.size());
+    out_info.allocated_tiles = static_cast<uint32_t>(l.allocated_tile_count());
     return NLE_OK;
 }
 
@@ -311,17 +283,17 @@ NleStatus RasterDocument::composite() {
     std::memset(composite_rgba_.data(), 0, composite_rgba_.size());
 
     for (const auto& layer : layers_) {
-        if (!layer.visible || layer.opacity <= 1e-4f || layer.tiles.empty()) {
+        if (!layer.visible || layer.opacity <= 1e-4f || layer.color.empty()) {
             continue;
         }
-        for (const auto& [coord, tile_ptr] : layer.tiles) {
+        for (const auto& [coord, tile_ptr] : layer.color) {
             const int32_t base_x = coord.tx * static_cast<int32_t>(kTileSize);
             const int32_t base_y = coord.ty * static_cast<int32_t>(kTileSize);
             if (base_x >= static_cast<int32_t>(width_) || base_y >= static_cast<int32_t>(height_)) {
                 continue;
             }
-            const auto mask_it = layer.has_mask ? layer.mask_tiles.find(coord) : layer.mask_tiles.end();
-            const MaskTile* mask_tile = (mask_it != layer.mask_tiles.end()) ? mask_it->second.get() : nullptr;
+            const auto mask_it = layer.has_mask ? layer.mask.find(coord) : layer.mask.end();
+            const MaskTile* mask_tile = (mask_it != layer.mask.end()) ? mask_it->second.get() : nullptr;
 
             const uint32_t max_ly = std::min<uint32_t>(kTileSize, height_ - static_cast<uint32_t>(base_y));
             const uint32_t max_lx = std::min<uint32_t>(kTileSize, width_ - static_cast<uint32_t>(base_x));
@@ -466,7 +438,7 @@ NleStatus RasterDocument::export_psd(const char* output_psd_path_utf8) {
 
         // Flatten this single sparse layer into 4 planar channels (R, G, B, A)
         std::vector<uint8_t> ch_blob(4 * ch_byte_len, 0);
-        for (const auto& [coord, tile_ptr] : layer.tiles) {
+        for (const auto& [coord, tile_ptr] : layer.color) {
             const uint32_t bx = static_cast<uint32_t>(coord.tx) * kTileSize;
             const uint32_t by = static_cast<uint32_t>(coord.ty) * kTileSize;
             if (bx >= width_ || by >= height_) continue;

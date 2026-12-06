@@ -1,4 +1,6 @@
 #include "nle_engine_c_api.h"
+#include "raster/raster_engine.hpp"
+#include "raster/tile_store.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -683,6 +685,71 @@ void test_phase5_eval_png_midi_synth_smf_bounce_and_export() {
     nle_engine_destroy(eng);
 }
 
+void test_tilestore_rasterlayer_cow_256() {
+    using nle::raster::kTileSize;
+    using nle::raster::MaskTile;
+    using nle::raster::RasterDocument;
+    using nle::raster::RasterLayer;
+    using nle::raster::RgbaTile;
+    using nle::raster::TileCoord;
+    using nle::raster::TileStore;
+
+    NLE_EXPECT(kTileSize == 256u);
+
+    // TileStore: sparse allocate + shallow snapshot + single-tile CoW clone
+    TileStore<RgbaTile> store;
+    NLE_EXPECT(store.empty());
+    auto& tile_a = store.ensure_unique(TileCoord{0, 0});
+    tile_a.pixels[0] = 11;
+    tile_a.pixels[1] = 22;
+    tile_a.pixels[2] = 33;
+    tile_a.pixels[3] = 255;
+    NLE_EXPECT(store.size() == 1);
+    NLE_EXPECT(store.use_count(TileCoord{0, 0}) == 1);
+
+    TileStore<RgbaTile> snapshot = store; // shallow shared_ptr copy
+    NLE_EXPECT(snapshot.size() == 1);
+    NLE_EXPECT(store.use_count(TileCoord{0, 0}) == 2);
+    NLE_EXPECT(snapshot.use_count(TileCoord{0, 0}) == 2);
+    NLE_EXPECT(store.shared_get(TileCoord{0, 0}).get() == snapshot.shared_get(TileCoord{0, 0}).get());
+
+    auto& tile_b = store.ensure_unique(TileCoord{0, 0});
+    NLE_EXPECT(store.use_count(TileCoord{0, 0}) == 1);
+    NLE_EXPECT(snapshot.use_count(TileCoord{0, 0}) == 1);
+    NLE_EXPECT(store.shared_get(TileCoord{0, 0}).get() != snapshot.shared_get(TileCoord{0, 0}).get());
+    tile_b.pixels[0] = 99;
+    NLE_EXPECT(snapshot.get(TileCoord{0, 0})->pixels[0] == 11);
+    NLE_EXPECT(store.get(TileCoord{0, 0})->pixels[0] == 99);
+
+    // Untouched second tile stays unallocated (sparse)
+    NLE_EXPECT(store.get(TileCoord{1, 0}) == nullptr);
+
+    // RasterLayer owns color + mask TileStores
+    RasterLayer layer;
+    layer.name = "CowLayer";
+    auto& color = layer.ensure_unique_tile(TileCoord{2, 3});
+    color.pixels[4] = 7;
+    auto& mask = layer.ensure_unique_mask_tile(TileCoord{2, 3});
+    mask.alpha[0] = 64;
+    NLE_EXPECT(layer.has_mask);
+    NLE_EXPECT(layer.allocated_tile_count() == 2);
+    NLE_EXPECT(layer.color.size() == 1);
+    NLE_EXPECT(layer.mask.size() == 1);
+
+    // RasterDocument: paint allocates only the touched 256x256 tile; undo is CoW-safe
+    RasterDocument doc(512, 512);
+    const size_t before = doc.allocated_tile_count();
+    NleBrushStroke stroke{10.0f, 10.0f, 20.0f, 20.0f, 8.0f, 1.0f, 200, 10, 10, 255, 0, 0};
+    NLE_EXPECT(doc.paint_stroke(1, stroke) == NLE_OK);
+    NLE_EXPECT(doc.allocated_tile_count() == before + 1);
+    const auto* paint_layer = doc.layer_at(1);
+    NLE_EXPECT(paint_layer != nullptr);
+    NLE_EXPECT(paint_layer->color.get(TileCoord{0, 0}) != nullptr);
+    NLE_EXPECT(paint_layer->color.get(TileCoord{1, 0}) == nullptr);
+    NLE_EXPECT(doc.undo());
+    NLE_EXPECT(doc.allocated_tile_count() == before);
+}
+
 void test_phase6_spectral_lufs_and_sparse_raster() {
     // 1. AU Spectral Spectrogram + Noise Print Denoise + Region Attenuation + EBU R128 LUFS
     const uint32_t sr = 48000;
@@ -800,6 +867,7 @@ int main() {
     test_phase3_offline_vad_subtitles();
     test_phase4_proxy_smart_matting_and_vst3_host();
     test_phase5_eval_png_midi_synth_smf_bounce_and_export();
+    test_tilestore_rasterlayer_cow_256();
     test_phase6_spectral_lufs_and_sparse_raster();
 
     if (g_failures == 0) {

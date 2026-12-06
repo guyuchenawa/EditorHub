@@ -124,6 +124,9 @@
 - [x] **P6.2 (PS `256x256` CoW Sparse Tile Raster Engine — C++20 `src/raster/` + `[ Photo | Video | Audio ]` Workspaces)**:
   - Implemented `cpp/nle-engine/src/raster/raster_engine.{hpp,cpp}` with `256x256` Copy-on-Write (`std::shared_ptr`) sparse tile layers & sparse 8-bit layer masks, O(tiles) CoW undo/redo snapshots, soft/hard dab-interpolated brush & mask painting, Normal/Multiply/Screen/Overlay/Add blend modes, zero-copy contiguous RGBA8 composite readout, PNG export (`stb_image_write`), and Adobe PSD (`8BPS` v1) read/write.
   - Added Classic Apple HIG Solid Dark top segmented workspace switcher `[ Photo | Video | Audio ]`, interactive `Photo` painting & sparse layer workspace, and zero-copy live composite link from Photo canvas straight into the Video timeline Program Monitor.
+- [x] **P6.2b (`TileStore` / `RasterLayer` / `RasterDocument` structural split — engine only, no UI)**:
+  - Extracted reusable `TileStore<T>` (`cpp/nle-engine/src/raster/tile_store.hpp`) for sparse `256x256` CoW maps; renamed layer type to `RasterLayer` (`color` + `mask` stores); kept C11 ABI / brush / composite / PNG+PSD paths behavior-compatible.
+  - Added direct C++ CoW unit coverage (`test_tilestore_rasterlayer_cow_256`) for shallow snapshot sharing and single-tile clone-on-write.
 - [x] **P6.3 (Phase 5–6 Full Dual-Language Verification, Repackaging & `< 400 MB` Size Audit)**:
   - *Verified*: `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` passed; CTest native (`FFmpeg=1, miniaudio=1, TSF=1, stb=1, PocketFFT=1`) **1/1 passed** with 0 warnings; CTest isolated fallback (`ALL OFF`) **1/1 passed** with 0 warnings; `cargo check --workspace` (0 warnings); `cargo test --workspace` **49/49 passed** (`nle-core` 11/11 pure 4 deps, `nle-engine-ffi` 8/8, `nle-plugin` 8/8, `nle-render` 7/7, `nle-ui` 7/7, `nle-app` 8/8); standalone `dist/EditorHub/EditorHub.exe --headless-smoke` & `EditorHub-0.1.0-win64-Setup.exe` end-to-end extraction smoke test **PASSED**.
 
