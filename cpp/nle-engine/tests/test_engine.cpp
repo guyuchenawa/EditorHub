@@ -1211,6 +1211,7 @@ void test_encoder_synthetic_av_encode_and_cancel() {
     nle_encoder_destroy(enc);
     nle_encoder_destroy(nullptr);
     nle_engine_destroy(engine);
+}
 
 /**
  * Calibrated EBU R128 / BS.1770-4 loudness_meter check.
