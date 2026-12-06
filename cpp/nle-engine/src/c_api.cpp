@@ -12,6 +12,7 @@
 #include "processing/matting_engine.hpp"
 #include "processing/subtitle_engine.hpp"
 #include "raster/raster_engine.hpp"
+#include "encoder/encoder_engine.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -44,6 +45,10 @@ struct NleLutHandle {
 
 struct NleVst3PluginHandle {
     std::unique_ptr<nle::audio::Vst3PluginInstance> plugin;
+};
+
+struct NleEncoderQueueHandle {
+    std::unique_ptr<nle::encoder::EncoderQueue> queue;
 };
 
 struct NleRasterDocHandle {
@@ -1547,6 +1552,175 @@ NleStatus nle_composite_overlay_rgba8(
     return ffi_guard([&]() -> NleStatus {
         return nle::processing::composite_overlay_rgba8(
             dst_rgba, dst_width, dst_height, src_rgba, src_width, src_height, opacity);
+    });
+}
+
+/* ==================== Wave-3: Media Encoder Batch Transcoding Queue ==================== */
+
+NleStatus nle_encoder_probe_capabilities(NleEncoderCapabilities* out_caps) {
+    if (!out_caps) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::encoder::probe_capabilities(*out_caps);
+    });
+}
+
+NleStatus nle_encoder_queue_create(uint32_t max_concurrency, NleEncoderQueueHandle** out_handle) {
+    if (!out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto h = std::make_unique<NleEncoderQueueHandle>();
+        h->queue = std::make_unique<nle::encoder::EncoderQueue>(max_concurrency);
+        *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+void nle_encoder_queue_destroy(NleEncoderQueueHandle* handle) {
+    delete handle;
+}
+
+NleStatus nle_encoder_queue_set_concurrency(NleEncoderQueueHandle* handle, uint32_t max_concurrency) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->queue->set_concurrency(max_concurrency);
+    });
+}
+
+NleStatus nle_encoder_queue_submit(
+    NleEncoderQueueHandle* handle,
+    const NleEncoderJobConfig* config,
+    uint64_t* out_job_id
+) {
+    if (!handle || !handle->queue || !config || !out_job_id) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->queue->submit(*config, *out_job_id);
+    });
+}
+
+NleStatus nle_encoder_queue_submit_frames(
+    NleEncoderQueueHandle* handle,
+    const NleEncoderJobConfig* config,
+    const uint8_t* const* rgba_frames,
+    uint32_t frame_count,
+    uint32_t src_width,
+    uint32_t src_height,
+    const float* interleaved_stereo_pcm,
+    size_t audio_frames,
+    uint64_t* out_job_id
+) {
+    if (!handle || !handle->queue || !config || !out_job_id) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->queue->submit_frames(
+            *config,
+            rgba_frames,
+            frame_count,
+            src_width,
+            src_height,
+            interleaved_stereo_pcm,
+            audio_frames,
+            *out_job_id);
+    });
+}
+
+NleStatus nle_encoder_queue_start(NleEncoderQueueHandle* handle) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->start(); });
+}
+
+NleStatus nle_encoder_queue_pause_all(NleEncoderQueueHandle* handle) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->pause_all(); });
+}
+
+NleStatus nle_encoder_queue_resume_all(NleEncoderQueueHandle* handle) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->resume_all(); });
+}
+
+NleStatus nle_encoder_queue_pause_job(NleEncoderQueueHandle* handle, uint64_t job_id) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->pause_job(job_id); });
+}
+
+NleStatus nle_encoder_queue_resume_job(NleEncoderQueueHandle* handle, uint64_t job_id) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->resume_job(job_id); });
+}
+
+NleStatus nle_encoder_queue_cancel_job(NleEncoderQueueHandle* handle, uint64_t job_id) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->cancel_job(job_id); });
+}
+
+NleStatus nle_encoder_queue_retry_job(NleEncoderQueueHandle* handle, uint64_t job_id) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->retry_job(job_id); });
+}
+
+NleStatus nle_encoder_queue_move_job(
+    NleEncoderQueueHandle* handle,
+    uint64_t job_id,
+    uint32_t target_index
+) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->move_job(job_id, target_index); });
+}
+
+NleStatus nle_encoder_queue_clear_finished(NleEncoderQueueHandle* handle) {
+    if (!handle || !handle->queue) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->clear_finished(); });
+}
+
+NleStatus nle_encoder_queue_get_job_telemetry(
+    const NleEncoderQueueHandle* handle,
+    uint64_t job_id,
+    NleEncoderJobTelemetry* out_tel
+) {
+    if (!handle || !handle->queue || !out_tel) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus { return handle->queue->get_job_telemetry(job_id, *out_tel); });
+}
+
+NleStatus nle_encoder_queue_snapshot(
+    const NleEncoderQueueHandle* handle,
+    NleEncoderJobTelemetry* out_items,
+    size_t max_items,
+    size_t* out_count
+) {
+    if (!handle || !handle->queue || !out_count || (max_items > 0 && !out_items)) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return handle->queue->snapshot(out_items, max_items, *out_count);
     });
 }
 

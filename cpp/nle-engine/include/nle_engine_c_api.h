@@ -982,6 +982,155 @@ NleStatus nle_composite_overlay_rgba8(
     float opacity
 );
 
+/* ==================== Wave-3: Media Encoder Batch Transcoding Queue ==================== */
+
+typedef struct NleEncoderQueueHandle NleEncoderQueueHandle;
+
+typedef enum NleEncoderVideoCodec {
+    NLE_ENC_VIDEO_H264 = 0,
+    NLE_ENC_VIDEO_HEVC = 1,
+    NLE_ENC_VIDEO_PRORES_422_PROXY = 2,
+    NLE_ENC_VIDEO_DNXHD = 3,
+    NLE_ENC_VIDEO_VP9 = 4,
+    NLE_ENC_VIDEO_AV1 = 5,
+    NLE_ENC_VIDEO_GIF = 6,
+    NLE_ENC_VIDEO_PNG_SEQUENCE = 7,
+    NLE_ENC_VIDEO_NONE = 8
+} NleEncoderVideoCodec;
+
+typedef enum NleEncoderAudioCodec {
+    NLE_ENC_AUDIO_AAC = 0,
+    NLE_ENC_AUDIO_FLAC = 1,
+    NLE_ENC_AUDIO_PCM_S24LE = 2,
+    NLE_ENC_AUDIO_OPUS = 3,
+    NLE_ENC_AUDIO_MP2 = 4,
+    NLE_ENC_AUDIO_MP3 = 5,
+    NLE_ENC_AUDIO_NONE = 6
+} NleEncoderAudioCodec;
+
+typedef enum NleEncoderRateControl {
+    NLE_ENC_RC_VBR = 0,
+    NLE_ENC_RC_CBR = 1,
+    NLE_ENC_RC_CRF = 2
+} NleEncoderRateControl;
+
+typedef enum NleEncoderScaleMode {
+    NLE_ENC_SCALE_FIT_LETTERBOX = 0,
+    NLE_ENC_SCALE_FILL_CROP = 1,
+    NLE_ENC_SCALE_STRETCH = 2
+} NleEncoderScaleMode;
+
+typedef enum NleEncoderJobState {
+    NLE_ENC_JOB_QUEUED = 0,
+    NLE_ENC_JOB_RUNNING = 1,
+    NLE_ENC_JOB_PAUSED = 2,
+    NLE_ENC_JOB_COMPLETED = 3,
+    NLE_ENC_JOB_FAILED = 4,
+    NLE_ENC_JOB_CANCELLED = 5
+} NleEncoderJobState;
+
+typedef struct NleEncoderCodecCap {
+    char codec_name[32];
+    char family[16];
+    uint32_t is_hardware;
+    uint32_t available;
+} NleEncoderCodecCap;
+
+typedef struct NleEncoderCapabilities {
+    uint32_t ffmpeg_enabled;
+    uint32_t count;
+    NleEncoderCodecCap codecs[24];
+} NleEncoderCapabilities;
+
+typedef struct NleEncoderJobConfig {
+    const char* input_path_utf8;       /* NULL or empty when using synthetic/direct frames */
+    const char* output_path_utf8;      /* Destination file path (or directory/prefix for PNG sequence) */
+    const char* container_format;      /* e.g. "mp4", "mov", "mkv", "webm", "gif", "png_seq", "wav", "m4a", "flac" */
+    NleEncoderVideoCodec video_codec;
+    NleEncoderAudioCodec audio_codec;
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    NleEncoderScaleMode scale_mode;
+    NleEncoderRateControl rate_control;
+    uint32_t video_bitrate_kbps;
+    uint32_t crf;
+    uint32_t audio_sample_rate;
+    uint32_t audio_channels;
+    uint32_t audio_bitrate_kbps;
+    const char* lut_cube_path_utf8;    /* Optional 3D .cube LUT file path */
+    const char* watermark_text_utf8;   /* Optional ASCII text watermark */
+    uint32_t burn_timecode;            /* 0 = off, 1 = burn HH:MM:SS:FF */
+    uint32_t synthetic_frame_count;    /* >0 generates synthetic test frames when input_path_utf8 is NULL/empty */
+} NleEncoderJobConfig;
+
+typedef struct NleEncoderJobTelemetry {
+    uint64_t job_id;
+    NleEncoderJobState state;
+    float progress_pct;                /* 0.0 .. 100.0 */
+    float fps;
+    float speed_x;
+    double elapsed_sec;
+    double eta_sec;
+    uint64_t output_bytes;
+    uint32_t is_hardware;
+    uint32_t _pad;
+    char selected_encoder[32];
+    char error_message[192];
+} NleEncoderJobTelemetry;
+
+NleStatus nle_encoder_probe_capabilities(NleEncoderCapabilities* out_caps);
+
+NleStatus nle_encoder_queue_create(uint32_t max_concurrency, NleEncoderQueueHandle** out_handle);
+void nle_encoder_queue_destroy(NleEncoderQueueHandle* handle);
+NleStatus nle_encoder_queue_set_concurrency(NleEncoderQueueHandle* handle, uint32_t max_concurrency);
+
+NleStatus nle_encoder_queue_submit(
+    NleEncoderQueueHandle* handle,
+    const NleEncoderJobConfig* config,
+    uint64_t* out_job_id
+);
+
+NleStatus nle_encoder_queue_submit_frames(
+    NleEncoderQueueHandle* handle,
+    const NleEncoderJobConfig* config,
+    const uint8_t* const* rgba_frames,
+    uint32_t frame_count,
+    uint32_t src_width,
+    uint32_t src_height,
+    const float* interleaved_stereo_pcm,
+    size_t audio_frames,
+    uint64_t* out_job_id
+);
+
+NleStatus nle_encoder_queue_start(NleEncoderQueueHandle* handle);
+NleStatus nle_encoder_queue_pause_all(NleEncoderQueueHandle* handle);
+NleStatus nle_encoder_queue_resume_all(NleEncoderQueueHandle* handle);
+NleStatus nle_encoder_queue_pause_job(NleEncoderQueueHandle* handle, uint64_t job_id);
+NleStatus nle_encoder_queue_resume_job(NleEncoderQueueHandle* handle, uint64_t job_id);
+NleStatus nle_encoder_queue_cancel_job(NleEncoderQueueHandle* handle, uint64_t job_id);
+NleStatus nle_encoder_queue_retry_job(NleEncoderQueueHandle* handle, uint64_t job_id);
+NleStatus nle_encoder_queue_move_job(
+    NleEncoderQueueHandle* handle,
+    uint64_t job_id,
+    uint32_t target_index
+);
+NleStatus nle_encoder_queue_clear_finished(NleEncoderQueueHandle* handle);
+
+NleStatus nle_encoder_queue_get_job_telemetry(
+    const NleEncoderQueueHandle* handle,
+    uint64_t job_id,
+    NleEncoderJobTelemetry* out_tel
+);
+
+NleStatus nle_encoder_queue_snapshot(
+    const NleEncoderQueueHandle* handle,
+    NleEncoderJobTelemetry* out_items,
+    size_t max_items,
+    size_t* out_count
+);
+
 #ifdef __cplusplus
 }
 #endif

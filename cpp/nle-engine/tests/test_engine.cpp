@@ -1,5 +1,6 @@
 #include "nle_engine_c_api.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -941,6 +943,145 @@ void test_s01_raster_image_color_adjust_and_wav_decode() {
     nle_raster_destroy(rdoc);
 }
 
+void test_s10_media_encoder_queue_and_probe_roundtrip() {
+    // 1. Runtime capability probing
+    NleEncoderCapabilities caps{};
+    NLE_EXPECT(nle_encoder_probe_capabilities(nullptr) == NLE_ERR_INVALID_ARG);
+    NLE_EXPECT(nle_encoder_probe_capabilities(&caps) == NLE_OK);
+    NLE_EXPECT(caps.count >= 16);
+    uint32_t available_count = 0;
+    for (uint32_t i = 0; i < caps.count; ++i) {
+        if (caps.codecs[i].available) ++available_count;
+    }
+    NLE_EXPECT(available_count >= 2);
+
+    // 2. Create background worker queue & validate invalid args
+    NleEncoderQueueHandle* q = nullptr;
+    NLE_EXPECT(nle_encoder_queue_create(2, &q) == NLE_OK && q != nullptr);
+
+    NleEncoderJobConfig bad_cfg{};
+    uint64_t bad_id = 0;
+    NLE_EXPECT(nle_encoder_queue_submit(q, &bad_cfg, &bad_id) == NLE_ERR_INVALID_ARG);
+
+    // 3. Submit direct synthetic video+audio frames -> real MP4 + 24-bit WAV + cancelled job
+    const auto tmp = std::filesystem::temp_directory_path();
+    const auto mp4_path = tmp / "nle_s10_enc_test.mp4";
+    const auto wav_path = tmp / "nle_s10_enc_test.wav";
+    const auto cancel_path = tmp / "nle_s10_enc_cancel.mp4";
+    const std::string mp4_str = mp4_path.string();
+    const std::string wav_str = wav_path.string();
+    const std::string cancel_str = cancel_path.string();
+    std::error_code ec;
+    std::filesystem::remove(mp4_path, ec);
+    std::filesystem::remove(wav_path, ec);
+    std::filesystem::remove(cancel_path, ec);
+
+    const uint32_t src_w = 160, src_h = 90, num_frames = 15;
+    std::vector<std::vector<uint8_t>> frames(num_frames, std::vector<uint8_t>(src_w * src_h * 4, 255));
+    std::vector<const uint8_t*> frame_ptrs(num_frames, nullptr);
+    for (uint32_t f = 0; f < num_frames; ++f) {
+        for (size_t p = 0; p < src_w * src_h; ++p) {
+            frames[f][p * 4 + 0] = static_cast<uint8_t>((f * 16 + p) & 0xFF);
+            frames[f][p * 4 + 1] = 110;
+            frames[f][p * 4 + 2] = 190;
+            frames[f][p * 4 + 3] = 255;
+        }
+        frame_ptrs[f] = frames[f].data();
+    }
+    std::vector<float> audio_pcm(24000 * 2, 0.0f);
+    for (size_t i = 0; i < 24000; ++i) {
+        const float s = 0.2f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 440.0 * static_cast<double>(i) / 48000.0));
+        audio_pcm[i * 2 + 0] = s;
+        audio_pcm[i * 2 + 1] = s;
+    }
+
+    NleEncoderJobConfig mp4_cfg{};
+    mp4_cfg.output_path_utf8 = mp4_str.c_str();
+    mp4_cfg.container_format = "mp4";
+    mp4_cfg.video_codec = NLE_ENC_VIDEO_H264;
+    mp4_cfg.audio_codec = NLE_ENC_AUDIO_AAC;
+    mp4_cfg.width = 320;
+    mp4_cfg.height = 180;
+    mp4_cfg.fps_num = 30;
+    mp4_cfg.fps_den = 1;
+    mp4_cfg.scale_mode = NLE_ENC_SCALE_FIT_LETTERBOX;
+    mp4_cfg.rate_control = NLE_ENC_RC_VBR;
+    mp4_cfg.video_bitrate_kbps = 2000;
+    mp4_cfg.audio_sample_rate = 48000;
+    mp4_cfg.audio_channels = 2;
+    mp4_cfg.audio_bitrate_kbps = 128;
+    mp4_cfg.watermark_text_utf8 = "EDITORHUB";
+    mp4_cfg.burn_timecode = 1;
+
+    uint64_t mp4_job_id = 0;
+    NLE_EXPECT(nle_encoder_queue_submit_frames(
+        q, &mp4_cfg, frame_ptrs.data(), num_frames, src_w, src_h, audio_pcm.data(), 24000, &mp4_job_id
+    ) == NLE_OK && mp4_job_id > 0);
+
+    NleEncoderJobConfig wav_cfg{};
+    wav_cfg.output_path_utf8 = wav_str.c_str();
+    wav_cfg.container_format = "wav";
+    wav_cfg.video_codec = NLE_ENC_VIDEO_NONE;
+    wav_cfg.audio_codec = NLE_ENC_AUDIO_PCM_S24LE;
+    wav_cfg.audio_sample_rate = 48000;
+    wav_cfg.audio_channels = 2;
+    uint64_t wav_job_id = 0;
+    NLE_EXPECT(nle_encoder_queue_submit_frames(
+        q, &wav_cfg, nullptr, 0, 0, 0, audio_pcm.data(), 24000, &wav_job_id
+    ) == NLE_OK && wav_job_id > mp4_job_id);
+
+    // Submit a 3rd job and immediately cancel it before start
+    NleEncoderJobConfig cancel_cfg = mp4_cfg;
+    cancel_cfg.output_path_utf8 = cancel_str.c_str();
+    cancel_cfg.synthetic_frame_count = 30;
+    uint64_t cancel_job_id = 0;
+    NLE_EXPECT(nle_encoder_queue_submit(q, &cancel_cfg, &cancel_job_id) == NLE_OK);
+    NLE_EXPECT(nle_encoder_queue_cancel_job(q, cancel_job_id) == NLE_OK);
+
+    // Start queue and poll non-blocking telemetry until both jobs complete
+    NLE_EXPECT(nle_encoder_queue_start(q) == NLE_OK);
+    NleEncoderJobTelemetry mp4_tel{}, wav_tel{}, cancel_tel{};
+    for (int wait_i = 0; wait_i < 200; ++wait_i) {
+        NLE_EXPECT(nle_encoder_queue_get_job_telemetry(q, mp4_job_id, &mp4_tel) == NLE_OK);
+        NLE_EXPECT(nle_encoder_queue_get_job_telemetry(q, wav_job_id, &wav_tel) == NLE_OK);
+        if ((mp4_tel.state == NLE_ENC_JOB_COMPLETED || mp4_tel.state == NLE_ENC_JOB_FAILED) &&
+            (wav_tel.state == NLE_ENC_JOB_COMPLETED || wav_tel.state == NLE_ENC_JOB_FAILED)) {
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    }
+    NLE_EXPECT(nle_encoder_queue_get_job_telemetry(q, cancel_job_id, &cancel_tel) == NLE_OK);
+    NLE_EXPECT(cancel_tel.state == NLE_ENC_JOB_CANCELLED);
+    NLE_EXPECT(mp4_tel.state == NLE_ENC_JOB_COMPLETED);
+    NLE_EXPECT(wav_tel.state == NLE_ENC_JOB_COMPLETED);
+    NLE_EXPECT(mp4_tel.progress_pct >= 99.9f && mp4_tel.output_bytes > 16);
+    NLE_EXPECT(std::strlen(mp4_tel.selected_encoder) > 0);
+    NLE_EXPECT(std::filesystem::exists(mp4_path) && std::filesystem::file_size(mp4_path) > 16);
+    NLE_EXPECT(std::filesystem::exists(wav_path) && std::filesystem::file_size(wav_path) > 1000);
+
+    // Verify encoded MP4 via nle_media_probe when FFmpeg is enabled
+    if (nle_engine_has_ffmpeg()) {
+        NleEngineConfig ecfg{1, 16, 0};
+        NleEngineHandle* eng = nullptr;
+        NLE_EXPECT(nle_engine_create(&ecfg, &eng) == NLE_OK && eng != nullptr);
+        NleMediaInfo info{};
+        NLE_EXPECT(nle_media_probe(eng, mp4_path.string().c_str(), &info) == NLE_OK);
+        NLE_EXPECT(info.width == 320 && info.height == 180);
+        NLE_EXPECT(info.duration_ticks > 0);
+        nle_engine_destroy(eng);
+    }
+
+    NLE_EXPECT(nle_encoder_queue_clear_finished(q) == NLE_OK);
+    NleEncoderJobTelemetry snap[4]{};
+    size_t snap_n = 99;
+    NLE_EXPECT(nle_encoder_queue_snapshot(q, snap, 4, &snap_n) == NLE_OK && snap_n == 0);
+
+    nle_encoder_queue_destroy(q);
+    std::filesystem::remove(mp4_path, ec);
+    std::filesystem::remove(wav_path, ec);
+    std::filesystem::remove(cancel_path, ec);
+}
+
 } // namespace
 
 int main() {
@@ -958,6 +1099,7 @@ int main() {
     test_phase6_spectral_lufs_and_sparse_raster();
     test_color_grade_and_overlay_composite();
     test_s01_raster_image_color_adjust_and_wav_decode();
+    test_s10_media_encoder_queue_and_probe_roundtrip();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "
