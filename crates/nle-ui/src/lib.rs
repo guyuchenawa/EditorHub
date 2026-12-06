@@ -5,7 +5,9 @@
 
 pub mod commands;
 pub mod encoder_view;
+pub mod fonts;
 pub mod home;
+pub mod i18n;
 pub mod icons;
 pub mod piano_roll;
 pub mod studio_views;
@@ -153,6 +155,10 @@ mod tests {
         }
     }
 
+    fn en(key: crate::i18n::Key) -> &'static str {
+        crate::i18n::tr(crate::i18n::Locale::EnUs, key)
+    }
+
     fn find_text_center(shapes: &[egui::epaint::ClippedShape], needle: &str) -> Option<egui::Pos2> {
         fn visit(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
             match shape {
@@ -215,6 +221,7 @@ mod tests {
     fn ui_workspace_initializes_and_runs_headless_egui_pass() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let project = Project::new("UI Smoke");
         let snap = base_snapshot(&project);
 
@@ -253,6 +260,7 @@ mod tests {
     fn toolbar_trim_tools_and_nudge_emit_phase2_trim_commands() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let mut project = Project::new("Trim UI");
         let v1_idx = 0;
 
@@ -339,6 +347,7 @@ mod tests {
     fn clip_inspector_emits_blend_mode_and_color_grade_commands() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let mut project = Project::new("Inspector UI");
         let mut clip = Clip::new_media("Hero Shot", "a.mp4", 0, 3 * TICKS_PER_SECOND);
         clip.transform.color_grade.saturation = 1.4;
@@ -350,7 +359,7 @@ mod tests {
         ui_state.select_clip(Some(clip_id));
 
         // Click "Screen" blend mode pill in Clip Inspector
-        click_label(&ctx, &mut ui_state, &snap, "Screen");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Screen));
         match rx.try_recv().expect("expected SetClipBlendMode") {
             UiCommand::SetClipBlendMode {
                 clip_id: cid,
@@ -363,7 +372,7 @@ mod tests {
         }
 
         // Click "Reset Grade" in Clip Inspector to emit default ColorGradeParams
-        click_label(&ctx, &mut ui_state, &snap, "Reset Grade");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ResetGrade));
         match rx.try_recv().expect("expected SetClipColorGrade") {
             UiCommand::SetClipColorGrade {
                 clip_id: cid,
@@ -380,6 +389,7 @@ mod tests {
     fn ai_panel_i2v_and_first_last_frame_capture_and_ready_badges() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let project = Project::new("AI Frame Capture");
         let mut snap = base_snapshot(&project);
         snap.i2v_first_frame_ready = true;
@@ -398,11 +408,11 @@ mod tests {
             },
             |ctx| ui_state.render(ctx, &snap),
         );
-        assert!(find_text_center(&out.shapes, "First: Ready").is_some());
-        assert!(find_text_center(&out.shapes, "Last: Empty").is_some());
+        assert!(find_text_center(&out.shapes, en(crate::i18n::Key::FirstReady)).is_some());
+        assert!(find_text_center(&out.shapes, en(crate::i18n::Key::LastEmpty)).is_some());
 
         // Capture First Frame
-        click_label(&ctx, &mut ui_state, &snap, "Capture First Frame");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CaptureFirstFrame));
         match rx.try_recv().expect("expected CaptureAiReferenceFrame First") {
             UiCommand::CaptureAiReferenceFrame { slot } => {
                 assert_eq!(slot, AiFrameSlot::First);
@@ -411,7 +421,7 @@ mod tests {
         }
 
         // Capture Last Frame
-        click_label(&ctx, &mut ui_state, &snap, "Capture Last Frame");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CaptureLastFrame));
         match rx.try_recv().expect("expected CaptureAiReferenceFrame Last") {
             UiCommand::CaptureAiReferenceFrame { slot } => {
                 assert_eq!(slot, AiFrameSlot::Last);
@@ -431,14 +441,15 @@ mod tests {
             },
             |ctx| ui_state.render(ctx, &snap),
         );
-        assert!(find_text_center(&out_i2v.shapes, "Capture First Frame").is_some());
-        assert!(find_text_center(&out_i2v.shapes, "Capture Last Frame").is_none());
+        assert!(find_text_center(&out_i2v.shapes, en(crate::i18n::Key::CaptureFirstFrame)).is_some());
+        assert!(find_text_center(&out_i2v.shapes, en(crate::i18n::Key::CaptureLastFrame)).is_none());
     }
 
     #[test]
     fn phase3_subtitles_and_audio_mixer_tabs_emit_commands() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let project = Project::new("Phase 3 UI");
         let mut snap = base_snapshot(&project);
         snap.active_subtitle = Some("Vector Caption Preview".to_string());
@@ -451,18 +462,18 @@ mod tests {
 
         let ctx = egui::Context::default();
         ui_state.set_right_tab(RightPanelTab::Subtitles);
-        click_label(&ctx, &mut ui_state, &snap, "Auto Transcribe (Offline Whisper/VAD)");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::AutoTranscribe));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::AutoTranscribeSubtitles)));
 
-        click_label(&ctx, &mut ui_state, &snap, "Export .SRT");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ExportSrt));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ExportSubtitlesSrt)));
 
         ui_state.set_right_tab(RightPanelTab::AudioMixer);
-        click_label(&ctx, &mut ui_state, &snap, "Solo");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Solo));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::SetTrackAudioMixer { .. })));
 
         ui_state.set_right_tab(RightPanelTab::Ecosystem);
-        click_label(&ctx, &mut ui_state, &snap, "Scan VST3");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ScanVst3));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ScanVst3Plugins)));
         click_label(&ctx, &mut ui_state, &snap, "Vintage Cinema Film");
         assert!(matches!(
@@ -478,6 +489,7 @@ mod tests {
     fn phase5_piano_roll_metronome_and_midi_controls_emit_commands() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let mut project = Project::new("Phase 5 MIDI UI");
         let midi_track = project
             .active_sequence()
@@ -502,14 +514,14 @@ mod tests {
         let snap = base_snapshot(&project);
         let ctx = egui::Context::default();
 
-        click_label(&ctx, &mut ui_state, &snap, "Metronome");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Metronome));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ToggleMetronome)));
 
         ui_state.set_show_piano_roll(true);
-        click_label(&ctx, &mut ui_state, &snap, "Quantize");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Quantize));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::QuantizeMidiClip { .. })));
 
-        click_label(&ctx, &mut ui_state, &snap, "Bounce -> Audio");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::BounceAudio));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::BounceMidiClipToAudio { .. })));
     }
 
@@ -517,24 +529,25 @@ mod tests {
     fn phase6_workspace_switcher_audio_spectral_and_photo_controls() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let project = Project::new("Phase 6 Suite UI");
         let mut snap = base_snapshot(&project);
         let ctx = egui::Context::default();
 
         // Switch to Audio workspace and trigger Noise Print + Spectral Denoise
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
-        click_label(&ctx, &mut ui_state, &snap, "Capture Noise Print");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CaptureNoisePrint));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::CaptureAudioNoisePrint)));
-        click_label(&ctx, &mut ui_state, &snap, "Apply Spectral Denoise");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ApplySpectralDenoise));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ApplyAudioSpectralDenoise { .. })));
 
         // Switch to Picture workspace and trigger Live Link + Export PSD
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
-        click_label(&ctx, &mut ui_state, &snap, "Live Link -> Video Timeline");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::LiveLink));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::TogglePhotoOverlayOnVideo)));
-        click_label(&ctx, &mut ui_state, &snap, "Apply Layer Adjust");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ApplyLayerAdjust));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoAdjustLayerColor { .. })));
-        click_label(&ctx, &mut ui_state, &snap, "Export .PSD (8BPS)");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ExportPsd));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::PhotoExportPsd)));
 
         // Verify magnetic timeline snapping math (leading & trailing edge snap within 10px)
@@ -563,12 +576,13 @@ mod tests {
     fn home_hub_renders_cards_emits_enter_workspace_and_routes_dropped_files() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let project = Project::new("Home Hub UI");
         let mut snap = base_snapshot(&project);
         snap.app_screen = AppScreen::Home;
         let ctx = egui::Context::default();
 
-        click_label(&ctx, &mut ui_state, &snap, "New Video Project");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::NewVideoProject));
         assert!(matches!(
             rx.try_recv(),
             Ok(UiCommand::EnterWorkspace {
@@ -577,7 +591,7 @@ mod tests {
             })
         ));
 
-        click_label(&ctx, &mut ui_state, &snap, "New Audio Project");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::NewAudioProject));
         assert!(matches!(
             rx.try_recv(),
             Ok(UiCommand::EnterWorkspace {
@@ -586,7 +600,7 @@ mod tests {
             })
         ));
 
-        click_label(&ctx, &mut ui_state, &snap, "New Canvas");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::NewCanvas));
         assert!(matches!(
             rx.try_recv(),
             Ok(UiCommand::EnterWorkspace {
@@ -595,12 +609,12 @@ mod tests {
             })
         ));
 
-        click_label(&ctx, &mut ui_state, &snap, "Create Demo Project");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CreateDemo));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::CreateDemoProject)));
 
         // Verify Home button inside a workspace emits ReturnHome
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
-        click_label(&ctx, &mut ui_state, &snap, "Home");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Home));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ReturnHome)));
 
         // Verify dropped file routing on Home screen
@@ -624,6 +638,7 @@ mod tests {
     fn visual_polish_icons_ghost_buttons_and_slider_double_click_reset() {
         let (tx, _rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let project = Project::new("Polish UI");
         let snap = base_snapshot(&project);
         let ctx = egui::Context::default();
@@ -805,6 +820,7 @@ mod tests {
     fn s12_encoder_workspace_and_home_card_emit_commands() {
         let (tx, rx) = unbounded();
         let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
         let project = Project::new("Encoder UI");
         let mut snap = base_snapshot(&project);
         snap.encoder_presets = vec![nle_core::EncoderPreset {
@@ -835,7 +851,7 @@ mod tests {
 
         // 1. Home Hub displays the 4th Encoder card and clicking "Open Queue" emits EnterWorkspace(Encoder)
         snap.app_screen = AppScreen::Home;
-        click_label(&ctx, &mut ui_state, &snap, "Open Queue");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::OpenQueue));
         match rx.try_recv().expect("expected EnterWorkspace(Encoder)") {
             UiCommand::EnterWorkspace { mode, .. } => assert_eq!(mode, WorkspaceMode::Encoder),
             other => panic!("unexpected command: {other:?}"),
@@ -843,7 +859,7 @@ mod tests {
 
         // 2. Encoder workspace renders cleanly and emits Queue Active Timeline & Start Queue
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Encoder);
-        click_label(&ctx, &mut ui_state, &snap, "Queue Active Timeline");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::QueueActiveTimeline));
         match rx.try_recv().expect("expected EncoderSendTimeline") {
             UiCommand::EncoderSendTimeline { preset_id } => {
                 assert_eq!(preset_id, "h264_1080p_hq");
@@ -851,7 +867,7 @@ mod tests {
             other => panic!("unexpected command: {other:?}"),
         }
 
-        click_label(&ctx, &mut ui_state, &snap, "Start Queue");
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::StartQueue));
         assert!(matches!(
             rx.try_recv().expect("expected EncoderStartQueue"),
             UiCommand::EncoderStartQueue

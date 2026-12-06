@@ -1591,10 +1591,13 @@ dependencies = [
 name = "nle-ui"
 version = "1.0.1"
 dependencies = [
+ "ab_glyph",
  "crossbeam-channel",
  "egui",
  "nle-core",
+ "serde",
  "serde_json",
+ "tracing",
  "uuid",
 ]
 

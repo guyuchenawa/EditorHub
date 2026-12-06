@@ -13,6 +13,7 @@ use egui::{
 use nle_core::{route_file_extension, FileDropRoute, WorkspaceMode};
 
 use crate::commands::{UiCommand, UiSnapshot, WorkspacePreset};
+use crate::i18n::{self, t, Key as I18nKey, Locale};
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{FluentPalette, LayoutMetrics};
 use crate::widgets::{
@@ -149,7 +150,13 @@ impl HomeHubState {
     }
 
     /// Renders the full Home Hub screen (`< 8ms/frame`, zero I/O).
-    pub fn render(&mut self, ctx: &egui::Context, snap: &UiSnapshot, cmd_tx: &Sender<UiCommand>) {
+    pub fn render(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &UiSnapshot,
+        cmd_tx: &Sender<UiCommand>,
+        locale: &mut Locale,
+    ) {
         self.handle_file_drop(ctx, cmd_tx);
 
         // 1. Fixed-height Top Header Bar (44px, single hairline bottom edge)
@@ -177,12 +184,14 @@ impl HomeHubState {
                     );
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let _ = i18n::locale_toggle(ui, locale);
+                        ui.add_space(8.0);
                         if ghost_icon_text_button(
                             ui,
                             Icon::Key,
-                            "AI Plugins & API Key",
+                            t(I18nKey::AiPlugins),
                             self.show_ai_settings_modal,
-                            "Configure AI provider API keys (stored in OS Keyring)",
+                            t(I18nKey::AiKeyTip),
                         )
                         .clicked()
                         {
@@ -191,9 +200,9 @@ impl HomeHubState {
                         if ghost_icon_text_button(
                             ui,
                             Icon::Folder,
-                            "Open Project (.proj)",
+                            t(I18nKey::OpenProject),
                             false,
-                            "Open an existing .proj workspace file",
+                            t(I18nKey::OpenProjectTip),
                         )
                         .clicked()
                         {
@@ -216,14 +225,14 @@ impl HomeHubState {
                     // Page Title + Drag & Drop hint
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Choose a Workspace")
+                            RichText::new(t(I18nKey::ChooseWorkspace))
                                 .font(FontId::proportional(LayoutMetrics::PAGE_TITLE_SIZE))
                                 .strong()
                                 .color(FluentPalette::TEXT_PRIMARY),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
-                                RichText::new("Drop .mp4 / .wav / .mid / .png / .psd / .proj anywhere to open")
+                                RichText::new(t(I18nKey::DropAnywhere))
                                     .size(LayoutMetrics::CAPTION_SIZE)
                                     .color(FluentPalette::TEXT_MUTED),
                             );
@@ -241,7 +250,7 @@ impl HomeHubState {
                             .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("Release to route file automatically into Video / Audio / Picture workspace")
+                                    RichText::new(t(I18nKey::ReleaseRoute))
                                         .size(LayoutMetrics::BODY_SIZE)
                                         .color(FluentPalette::ACCENT_LIGHT),
                                 );
@@ -400,20 +409,20 @@ impl HomeHubState {
             width,
             FluentPalette::ACCENT_LIGHT,
             Icon::Video,
-            "TIMELINE NLE",
-            "Video",
-            "Multi-track nonlinear editing, color grading, captions & AI generation.",
+            t(I18nKey::TimelineNle),
+            t(I18nKey::Video),
+            t(I18nKey::VideoBlurb),
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Preset")
+                        RichText::new(t(I18nKey::Preset))
                             .size(LayoutMetrics::PANEL_TITLE_SIZE)
                             .color(FluentPalette::TEXT_MUTED),
                     );
                     let cur_label = preset_label(&presets[idx]);
                     egui::ComboBox::from_id_salt("home_video_preset")
                         .selected_text(cur_label)
-                        .width(156.0)
+                        .width(208.0)
                         .show_ui(ui, |ui| {
                             for (i, p) in presets.iter().enumerate() {
                                 ui.selectable_value(&mut idx, i, preset_label(p));
@@ -423,13 +432,13 @@ impl HomeHubState {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     // Single primary accent CTA on Home Hub
-                    if primary_cta_button(ui, None, "New Video Project", true, false).clicked() {
+                    if primary_cta_button(ui, None, t(I18nKey::NewVideoProject), true, false).clicked() {
                         let _ = cmd_tx.send(UiCommand::EnterWorkspace {
                             mode: WorkspaceMode::Video,
                             preset: Some(presets[idx].clone()),
                         });
                     }
-                    if secondary_button(ui, Some(Icon::Import), "Import", true).clicked() {
+                    if secondary_button(ui, Some(Icon::Import), t(I18nKey::Import), true).clicked() {
                         open_import = true;
                     }
                 });
@@ -460,20 +469,20 @@ impl HomeHubState {
             width,
             FluentPalette::CLIP_AUDIO_ACCENT,
             Icon::Audio,
-            "DAW & SPECTRAL",
-            "Audio & MIDI",
-            "STFT spectral repair, EBU R128 LUFS metering, DSP & 960 PPQ MIDI.",
+            t(I18nKey::DawSpectral),
+            t(I18nKey::AudioMidiTitle),
+            t(I18nKey::AudioBlurb),
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Preset")
+                        RichText::new(t(I18nKey::Preset))
                             .size(LayoutMetrics::PANEL_TITLE_SIZE)
                             .color(FluentPalette::TEXT_MUTED),
                     );
                     let cur_label = preset_label(&presets[idx]);
                     egui::ComboBox::from_id_salt("home_audio_preset")
                         .selected_text(cur_label)
-                        .width(172.0)
+                        .width(248.0)
                         .show_ui(ui, |ui| {
                             for (i, p) in presets.iter().enumerate() {
                                 ui.selectable_value(&mut idx, i, preset_label(p));
@@ -482,13 +491,13 @@ impl HomeHubState {
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if secondary_button(ui, None, "New Audio Project", true).clicked() {
+                    if secondary_button(ui, None, t(I18nKey::NewAudioProject), true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EnterWorkspace {
                             mode: WorkspaceMode::Audio,
                             preset: Some(presets[idx].clone()),
                         });
                     }
-                    if secondary_button(ui, Some(Icon::Import), "Import", true).clicked() {
+                    if secondary_button(ui, Some(Icon::Import), t(I18nKey::Import), true).clicked() {
                         open_import = true;
                     }
                 });
@@ -519,20 +528,20 @@ impl HomeHubState {
             width,
             FluentPalette::CLIP_MIDI_ACCENT,
             Icon::Picture,
-            "SPARSE TILE RASTER",
-            "Picture",
-            "256×256 CoW sparse tile layers, brush & mask painting, PNG/PSD export.",
+            t(I18nKey::SparseRaster),
+            t(I18nKey::Picture),
+            t(I18nKey::PictureBlurb),
             |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Preset")
+                        RichText::new(t(I18nKey::Preset))
                             .size(LayoutMetrics::PANEL_TITLE_SIZE)
                             .color(FluentPalette::TEXT_MUTED),
                     );
                     let cur_label = preset_label(&presets[idx]);
                     egui::ComboBox::from_id_salt("home_picture_preset")
                         .selected_text(cur_label)
-                        .width(156.0)
+                        .width(208.0)
                         .show_ui(ui, |ui| {
                             for (i, p) in presets.iter().enumerate() {
                                 ui.selectable_value(&mut idx, i, preset_label(p));
@@ -541,13 +550,13 @@ impl HomeHubState {
                 });
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if secondary_button(ui, None, "New Canvas", true).clicked() {
+                    if secondary_button(ui, None, t(I18nKey::NewCanvas), true).clicked() {
                         let _ = cmd_tx.send(UiCommand::EnterWorkspace {
                             mode: WorkspaceMode::Picture,
                             preset: Some(presets[idx].clone()),
                         });
                     }
-                    if secondary_button(ui, Some(Icon::Import), "Open", true).clicked() {
+                    if secondary_button(ui, Some(Icon::Import), t(I18nKey::Open), true).clicked() {
                         open_import = true;
                     }
                 });
@@ -574,14 +583,16 @@ impl HomeHubState {
         cmd_tx: &Sender<UiCommand>,
     ) {
         let queue_line = if snap.encoder_summary.total == 0 {
-            "Queue idle · HW-first H.264/HEVC, ProRes, VP9, WAV".to_string()
+            t(I18nKey::QueueIdleHw).to_string()
         } else {
             format!(
-                "Queue {}/{} · {:.0}% ({} presets)",
+                "{} {}/{} · {:.0}% ({} {})",
+                t(I18nKey::QueueWord),
                 snap.encoder_summary.completed,
                 snap.encoder_summary.total,
                 snap.encoder_summary.overall_progress_pct,
-                snap.encoder_presets.len()
+                snap.encoder_presets.len(),
+                t(I18nKey::Preset)
             )
         };
         Self::render_mode_card(
@@ -590,9 +601,9 @@ impl HomeHubState {
             width,
             Color32::from_rgb(255, 159, 10),
             Icon::Encoder,
-            "MEDIA ENCODER",
-            "Encoder",
-            "Background batch transcoding queue, Watch Folders, multi-output presets & HW encode.",
+            t(I18nKey::MediaEncoder),
+            t(I18nKey::Encoder),
+            t(I18nKey::EncoderBlurb),
             |ui| {
                 ui.label(
                     RichText::new(queue_line)
@@ -601,7 +612,7 @@ impl HomeHubState {
                         .color(FluentPalette::TEXT_SECONDARY),
                 );
                 ui.add_space(12.0);
-                if secondary_button(ui, Some(Icon::Encoder), "Open Queue", true).clicked() {
+                if secondary_button(ui, Some(Icon::Encoder), t(I18nKey::OpenQueue), true).clicked() {
                     let _ = cmd_tx.send(UiCommand::EnterWorkspace {
                         mode: WorkspaceMode::Encoder,
                         preset: None,
@@ -619,7 +630,7 @@ impl HomeHubState {
 
     fn render_recent_projects(&self, ui: &mut Ui, snap: &UiSnapshot, cmd_tx: &Sender<UiCommand>) {
         ui.horizontal(|ui| {
-            panel_section_header(ui, "Recent Projects");
+            panel_section_header(ui, t(I18nKey::Recent));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(&snap.status_banner)
@@ -641,21 +652,21 @@ impl HomeHubState {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
-                                RichText::new("No recent projects yet")
+                                RichText::new(t(I18nKey::NoRecent))
                                     .strong()
                                     .size(LayoutMetrics::BODY_SIZE)
                                     .color(FluentPalette::TEXT_PRIMARY),
                             );
                             ui.label(
                                 RichText::new(
-                                    "Choose Video, Audio, or Picture above, or launch a starter demo workspace.",
+                                    t(I18nKey::RecentHint),
                                 )
                                 .size(LayoutMetrics::CAPTION_SIZE)
                                 .color(FluentPalette::TEXT_SECONDARY),
                             );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if secondary_button(ui, Some(Icon::Plus), "Create Demo Project", true)
+                            if secondary_button(ui, Some(Icon::Plus), t(I18nKey::CreateDemo), true)
                                 .clicked()
                             {
                                 let _ = cmd_tx.send(UiCommand::CreateDemoProject);
@@ -710,7 +721,7 @@ impl HomeHubState {
                                 Icon::Trash,
                                 false,
                                 true,
-                                "Remove from Recent Projects",
+                                t(I18nKey::RemoveRecent),
                             )
                             .clicked()
                             {
@@ -718,7 +729,7 @@ impl HomeHubState {
                                     &entry.path,
                                 )));
                             }
-                            if secondary_button(ui, None, "Open", true).clicked() {
+                            if secondary_button(ui, None, t(I18nKey::Open), true).clicked() {
                                 let _ = cmd_tx.send(UiCommand::OpenRecentProject(PathBuf::from(
                                     &entry.path,
                                 )));
@@ -748,19 +759,19 @@ impl HomeHubState {
             return;
         }
         let mut open = self.show_ai_settings_modal;
-        egui::Window::new("AI Plugins & API Key Settings")
+        egui::Window::new(t(I18nKey::AiSettingsTitle))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("API keys are stored exclusively in the OS Keyring and never written to .proj files.")
+                    RichText::new(t(I18nKey::AiKeyTip))
                         .size(LayoutMetrics::CAPTION_SIZE)
                         .color(FluentPalette::TEXT_SECONDARY),
                 );
                 ui.add_space(8.0);
                 if snap.plugins.is_empty() {
-                    ui.label("No AI plugin manifests found in plugins/.");
+                    ui.label(t(I18nKey::NoAiManifests));
                     return;
                 }
                 self.selected_plugin_idx = self.selected_plugin_idx.min(snap.plugins.len() - 1);
@@ -774,9 +785,9 @@ impl HomeHubState {
                     });
                 ui.label(
                     RichText::new(if plugin.has_api_key {
-                        "Status: Configured in OS Keyring"
+                        t(I18nKey::StatusConfigured)
                     } else {
-                        "Status: Not Configured"
+                        t(I18nKey::StatusMissing)
                     })
                     .size(LayoutMetrics::CAPTION_SIZE)
                     .color(if plugin.has_api_key {
@@ -788,13 +799,13 @@ impl HomeHubState {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.api_key_draft)
                         .password(true)
-                        .hint_text("Enter API Key...")
+                        .hint_text(t(I18nKey::EnterApiKey))
                         .desired_width(300.0),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let can_save = !self.api_key_draft.trim().is_empty();
-                    if primary_cta_button(ui, Some(Icon::Key), "Save to Keyring", can_save, false)
+                    if primary_cta_button(ui, Some(Icon::Key), t(I18nKey::SaveKeyring), can_save, false)
                         .clicked()
                     {
                         let _ = cmd_tx.send(UiCommand::SavePluginApiKey {
@@ -803,7 +814,7 @@ impl HomeHubState {
                         });
                         self.api_key_draft.clear();
                     }
-                    if secondary_button(ui, Some(Icon::Trash), "Delete Key", plugin.has_api_key)
+                    if secondary_button(ui, Some(Icon::Trash), t(I18nKey::DeleteKey), plugin.has_api_key)
                         .clicked()
                     {
                         let _ = cmd_tx.send(UiCommand::DeletePluginApiKey {
@@ -820,10 +831,10 @@ impl HomeHubState {
             return;
         };
         let (title, hint) = match kind {
-            OpenPathKind::Project => ("Open Project (.proj)", "Path to project.nle.proj"),
-            OpenPathKind::Video => ("Import Video into Video Workspace", "Path to .mp4 / .mov / .mkv"),
-            OpenPathKind::Audio => ("Import Audio / MIDI into Audio Workspace", "Path to .wav / .mp3 / .mid"),
-            OpenPathKind::Picture => ("Open Image / PSD in Picture Workspace", "Path to .png / .jpg / .psd"),
+            OpenPathKind::Project => (t(I18nKey::OpenProjectTitle), t(I18nKey::PathProject)),
+            OpenPathKind::Video => (t(I18nKey::ImportVideoTitle), t(I18nKey::PathVideo)),
+            OpenPathKind::Audio => (t(I18nKey::ImportAudioTitle), t(I18nKey::PathAudio)),
+            OpenPathKind::Picture => (t(I18nKey::OpenImageTitle), t(I18nKey::PathImage)),
         };
         let mut open = true;
         let mut close_now = false;
@@ -840,7 +851,7 @@ impl HomeHubState {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let can_open = !self.path_input_draft.trim().is_empty();
-                    if primary_cta_button(ui, None, "Open", can_open, false).clicked() {
+                    if primary_cta_button(ui, None, t(I18nKey::Open), can_open, false).clicked() {
                         let p = PathBuf::from(self.path_input_draft.trim());
                         match kind {
                             OpenPathKind::Project => {
@@ -852,7 +863,7 @@ impl HomeHubState {
                         }
                         close_now = true;
                     }
-                    if secondary_button(ui, None, "Cancel", true).clicked() {
+                    if secondary_button(ui, None, t(I18nKey::Cancel), true).clicked() {
                         close_now = true;
                     }
                 });
@@ -863,11 +874,18 @@ impl HomeHubState {
     }
 }
 
-fn preset_label(p: &WorkspacePreset) -> &str {
-    match p {
+fn preset_label(p: &WorkspacePreset) -> String {
+    let raw = match p {
         WorkspacePreset::Video { label, .. }
         | WorkspacePreset::Audio { label, .. }
         | WorkspacePreset::Picture { label, .. } => label.as_str(),
+    };
+    match raw {
+        "Vertical 9:16" => t(I18nKey::PresetVertical).to_string(),
+        "Podcast Voice Denoise" => t(I18nKey::PresetPodcast).to_string(),
+        "MIDI Composition · 128 BPM" => t(I18nKey::PresetMidiComp).to_string(),
+        "1080 × 1080 (Square)" => t(I18nKey::PresetSquare).to_string(),
+        other => other.to_string(),
     }
 }
 

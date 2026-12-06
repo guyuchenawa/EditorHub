@@ -14,17 +14,19 @@ use egui::{
 };
 
 use crate::icons::{draw_icon, Icon};
+use crate::i18n::{t, Key as I18nKey};
 use crate::theme::{FluentPalette, LayoutMetrics};
 
 /// Panel section header (`12px` tracked secondary gray, no noisy box).
 pub fn panel_section_header(ui: &mut Ui, title: &str) {
-    let tracked = title.to_uppercase();
+    let cjk = title.chars().any(|c| !c.is_ascii());
+    let tracked = if cjk { title.to_string() } else { title.to_uppercase() };
     ui.label(
         RichText::new(tracked)
             .font(FontId::proportional(LayoutMetrics::PANEL_TITLE_SIZE))
             .strong()
             .color(FluentPalette::TEXT_SECONDARY)
-            .extra_letter_spacing(0.8),
+            .extra_letter_spacing(if cjk { 0.0 } else { 0.8 }),
     );
 }
 
@@ -518,7 +520,7 @@ pub fn inspector_slider(
     );
 
     if resp.hovered() {
-        resp.on_hover_text("Drag to adjust • Double-click to reset");
+        resp.on_hover_text(t(I18nKey::SliderTip));
     }
 
     changed

@@ -440,6 +440,8 @@ impl AppController {
 
         let available_luts = discover_cube_luts(&project_dir);
         let active_lut_name = "Built-in Cinema".to_string();
+        let _ = nle_ui::fonts::build_font_definitions();
+        nle_ui::i18n::set_active_locale(nle_ui::i18n::load_persisted_locale());
 
         Ok(Self {
             project,
@@ -496,7 +498,10 @@ impl AppController {
             watch_folder_seen: HashMap::new(),
             watch_folder_dispatched: std::collections::HashSet::new(),
             last_watch_scan: Instant::now(),
-            status_banner: format!("Ready • EditorHub C++20 4-in-1 Suite + {audio_status}"),
+            status_banner: format!(
+                "{} • EditorHub C++20 4-in-1 Suite + {audio_status}",
+                nle_ui::i18n::t(nle_ui::i18n::Key::Ready)
+            ),
             project_dir,
             app_screen: AppScreen::Home,
             recent_projects,
