@@ -221,6 +221,10 @@ impl NleWorkspaceUi {
                             ("Y", "Slip Tool"),
                             ("U", "Slide Tool"),
                             ("Left / Right", "Step 1 Frame"),
+                            ("S", "Toggle Magnetic Snap"),
+                            ("Ctrl + 0", "Return to Home Hub"),
+                            ("Ctrl + 1 / 2 / 3 / 4", "Switch Video / Audio / Picture / Encoder"),
+                            ("Ctrl + Shift + M", "Send Active Workspace to Media Encoder"),
                             ("Ctrl + Z", "Undo"),
                             ("Ctrl + Y / Ctrl + Shift + Z", "Redo"),
                             ("Ctrl + S", "Save .proj JSON"),
@@ -279,6 +283,36 @@ impl NleWorkspaceUi {
             }
             if i.consume_key(Modifiers::CTRL, Key::S) {
                 self.emit(UiCommand::SaveProjectJson);
+            }
+            if i.consume_key(Modifiers::CTRL, Key::Num0) {
+                self.emit(UiCommand::ReturnHome);
+            }
+            if i.consume_key(Modifiers::CTRL, Key::Num1) {
+                self.emit(UiCommand::SwitchWorkspace(WorkspaceMode::Video));
+            }
+            if i.consume_key(Modifiers::CTRL, Key::Num2) {
+                self.emit(UiCommand::SwitchWorkspace(WorkspaceMode::Audio));
+            }
+            if i.consume_key(Modifiers::CTRL, Key::Num3) {
+                self.emit(UiCommand::SwitchWorkspace(WorkspaceMode::Picture));
+            }
+            if i.consume_key(Modifiers::CTRL, Key::Num4) {
+                self.emit(UiCommand::SwitchWorkspace(WorkspaceMode::Encoder));
+            }
+            if i.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::M) {
+                match self.workspace_mode {
+                    WorkspaceMode::Audio => self.emit(UiCommand::EncoderSendAudioBuffer {
+                        preset_id: "wav_48k_24bit_master".to_string(),
+                    }),
+                    WorkspaceMode::Picture => self.emit(UiCommand::EncoderSendPictureCanvas {
+                        preset_id: "png_image_sequence".to_string(),
+                    }),
+                    WorkspaceMode::Video | WorkspaceMode::Encoder => {
+                        self.emit(UiCommand::EncoderSendTimeline {
+                            preset_id: "h264_1080p_hq".to_string(),
+                        });
+                    }
+                }
             }
             if i.consume_key(Modifiers::NONE, Key::ArrowLeft) {
                 let step = snap.sequence.fps.frame_duration_ticks();

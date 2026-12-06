@@ -857,4 +857,86 @@ mod tests {
             UiCommand::EncoderStartQueue
         ));
     }
+
+    fn press_key_with_mods(
+        ctx: &egui::Context,
+        ui_state: &mut NleWorkspaceUi,
+        snap: &UiSnapshot,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input.clone(), |ctx| ui_state.render(ctx, snap));
+        input.modifiers = modifiers;
+        input.events = vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }];
+        let _ = ctx.run(input, |ctx| ui_state.render(ctx, snap));
+    }
+
+    #[test]
+    fn s14_global_workspace_and_send_to_encoder_shortcuts_emit_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        let project = Project::new("Shortcuts UI");
+        let mut snap = base_snapshot(&project);
+        let ctx = egui::Context::default();
+
+        // Ctrl+2 -> Audio, Ctrl+3 -> Picture, Ctrl+4 -> Encoder, Ctrl+1 -> Video, Ctrl+0 -> Home
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::Num2, egui::Modifiers::CTRL);
+        assert!(matches!(
+            rx.try_recv().expect("Ctrl+2"),
+            UiCommand::SwitchWorkspace(WorkspaceMode::Audio)
+        ));
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::Num3, egui::Modifiers::CTRL);
+        assert!(matches!(
+            rx.try_recv().expect("Ctrl+3"),
+            UiCommand::SwitchWorkspace(WorkspaceMode::Picture)
+        ));
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::Num4, egui::Modifiers::CTRL);
+        assert!(matches!(
+            rx.try_recv().expect("Ctrl+4"),
+            UiCommand::SwitchWorkspace(WorkspaceMode::Encoder)
+        ));
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::Num1, egui::Modifiers::CTRL);
+        assert!(matches!(
+            rx.try_recv().expect("Ctrl+1"),
+            UiCommand::SwitchWorkspace(WorkspaceMode::Video)
+        ));
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::Num0, egui::Modifiers::CTRL);
+        assert!(matches!(rx.try_recv().expect("Ctrl+0"), UiCommand::ReturnHome));
+
+        // Ctrl+Shift+M dispatches context-aware Send to Encoder for Video, Audio, and Picture
+        let ctrl_shift = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::M, ctrl_shift);
+        assert!(matches!(
+            rx.try_recv().expect("Ctrl+Shift+M Video"),
+            UiCommand::EncoderSendTimeline { .. }
+        ));
+
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::M, ctrl_shift);
+        assert!(matches!(
+            rx.try_recv().expect("Ctrl+Shift+M Audio"),
+            UiCommand::EncoderSendAudioBuffer { .. }
+        ));
+
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
+        press_key_with_mods(&ctx, &mut ui_state, &snap, egui::Key::M, ctrl_shift);
+        assert!(matches!(
+            rx.try_recv().expect("Ctrl+Shift+M Picture"),
+            UiCommand::EncoderSendPictureCanvas { .. }
+        ));
+    }
 }

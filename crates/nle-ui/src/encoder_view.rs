@@ -650,6 +650,76 @@ impl EncoderWorkspaceState {
             ui.add_space(6.0);
         }
 
+        if let Some(sel) = snap
+            .encoder_presets
+            .iter()
+            .find(|p| p.id == self.selected_preset_id)
+        {
+            Frame::new()
+                .fill(FluentPalette::WELL_BG)
+                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
+                .corner_radius(CornerRadius::same(4))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(&sel.name)
+                            .size(LayoutMetrics::BODY_SIZE)
+                            .strong()
+                            .color(FluentPalette::TEXT_PRIMARY),
+                    );
+                    if !sel.description.is_empty() {
+                        ui.label(
+                            RichText::new(&sel.description)
+                                .size(10.5)
+                                .color(FluentPalette::TEXT_SECONDARY),
+                        );
+                    }
+                    ui.add_space(4.0);
+                    let video_line = if sel.video_codec == "none" {
+                        format!(
+                            "Audio-Only · {} · {} Hz · {}ch · {}k",
+                            sel.audio_codec.to_uppercase(),
+                            sel.audio_sample_rate,
+                            sel.audio_channels,
+                            sel.audio_bitrate_kbps
+                        )
+                    } else {
+                        let fps = sel.fps_num as f32 / sel.fps_den.max(1) as f32;
+                        format!(
+                            "{} · {}x{} @ {:.0}fps · {} {}k",
+                            sel.video_codec.to_uppercase(),
+                            sel.width,
+                            sel.height,
+                            fps,
+                            sel.rate_control.to_uppercase(),
+                            sel.video_bitrate_kbps
+                        )
+                    };
+                    ui.label(
+                        RichText::new(video_line)
+                            .monospace()
+                            .size(10.5)
+                            .color(FluentPalette::ACCENT_LIGHT),
+                    );
+                    if sel.video_codec != "none" && sel.audio_codec != "none" {
+                        ui.label(
+                            RichText::new(format!(
+                                "Audio: {} {} Hz {}ch {}k · {}",
+                                sel.audio_codec.to_uppercase(),
+                                sel.audio_sample_rate,
+                                sel.audio_channels,
+                                sel.audio_bitrate_kbps,
+                                sel.scale_mode
+                            ))
+                            .monospace()
+                            .size(10.0)
+                            .color(FluentPalette::TEXT_MUTED),
+                        );
+                    }
+                });
+            ui.add_space(6.0);
+        }
+
         if secondary_button(ui, Some(Icon::Plus), "Save Custom Preset", true).clicked() {
             self.show_custom_preset_form = !self.show_custom_preset_form;
         }
