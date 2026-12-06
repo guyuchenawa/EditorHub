@@ -1,12 +1,12 @@
 {
-    "active_lead":  "antigravity-lead",
-    "status":  "RUNNING",
-    "current_spec":  "S_ps_03: Picture UI, Canvas \u0026 Video/AI Linkage",
-    "current_step":  "S_ps_02 committed (6/6 CTest PASS); starting S_ps_03",
+    "active_lead":  "antigravity",
+    "status":  "COMPLETED",
+    "current_spec":  "PROGRESS.md",
+    "current_step":  "Idle checkpoint",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "f93962f6661da42cf1c8ea01b43453852246efbe",
-    "last_heartbeat_utc":  "2026-12-06T07:00:56Z",
+    "last_checkpoint_commit":  "9e7aee057e4db6ec9e429c846f322a435fc9a19b",
+    "last_heartbeat_utc":  "2026-12-06T07:25:37Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Implement nle-core/photo.rs, nle-engine-ffi, picture_workspace.rs, nle-app"
+    "next_exact_action":  "Continue next unfinished item in PROGRESS.md"
 }
