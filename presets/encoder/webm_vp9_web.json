@@ -1,0 +1,23 @@
+{
+  "id": "webm_vp9_web",
+  "name": "WebM VP9 Web",
+  "category": "Video",
+  "description": "1280x720 VP9 WebM at CRF 30 with Opus audio for web playback",
+  "container": "webm",
+  "video_codec": "vp9",
+  "audio_codec": "opus",
+  "width": 1280,
+  "height": 720,
+  "fps_num": 30,
+  "fps_den": 1,
+  "scale_mode": "fit_letterbox",
+  "rate_control": "crf",
+  "video_bitrate_kbps": 3000,
+  "crf": 30,
+  "audio_sample_rate": 48000,
+  "audio_channels": 2,
+  "audio_bitrate_kbps": 128,
+  "burn_timecode": false,
+  "watermark_text": "",
+  "lut_cube_path": ""
+}
