@@ -93,7 +93,7 @@ endif()
 add_library(nle_engine STATIC
     src/eval/timeline_eval.cpp
     src/media/media_engine.cpp
-    src/media/encoder_job.cpp
+    src/encoder/encoder_job.cpp
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
     src/audio/spectral_engine.cpp

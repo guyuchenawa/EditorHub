@@ -2,7 +2,7 @@
 
 #include "nle_engine_c_api.h"
 
-#include "media/media_engine.hpp"
+#include "media/media_engine.hpp" // MediaEngine::export_video_audio
 
 #include <atomic>
 #include <condition_variable>

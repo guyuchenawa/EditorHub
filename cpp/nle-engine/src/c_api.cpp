@@ -5,7 +5,7 @@
 #include "audio/vst3_host.hpp"
 #include "encoder/watch_folder.hpp"
 #include "eval/timeline_eval.hpp"
-#include "media/encoder_job.hpp"
+#include "encoder/encoder_job.hpp"
 #include "media/media_engine.hpp"
 #include "midi/midi_engine.hpp"
 #include "midi/tsf_bridge.hpp"
