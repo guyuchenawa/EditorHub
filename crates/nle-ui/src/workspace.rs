@@ -227,6 +227,7 @@ impl NleWorkspaceUi {
                 }
                 self.settings_dialog
                     .render(ctx, snap, &self.cmd_tx, &mut self.locale);
+                self.render_interop_report_card(ctx, snap);
                 return;
             }
             AppScreen::Workspace(mode) => {
@@ -282,6 +283,7 @@ impl NleWorkspaceUi {
 
         self.settings_dialog
             .render(ctx, snap, &self.cmd_tx, &mut self.locale);
+        self.render_interop_report_card(ctx, snap);
 
         if self.show_shortcuts_modal {
             egui::Window::new(t(I18nKey::ShortcutsTitle))
@@ -315,6 +317,107 @@ impl NleWorkspaceUi {
                     });
                 });
         }
+    }
+
+    fn render_interop_report_card(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
+        let Some(report) = snap.last_interop_report.as_ref() else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        let card_w = (screen.width() - 32.0).clamp(320.0, 460.0);
+        let card_h = if report.warnings.is_empty() { 108.0 } else { 210.0 };
+        let pos = egui::Pos2::new(
+            (screen.right() - card_w - 16.0).max(screen.left() + 8.0),
+            (screen.bottom() - card_h - 16.0).max(screen.top() + 8.0),
+        );
+        egui::Area::new(egui::Id::new("editorhub_adobe_interop_report"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .movable(false)
+            .constrain(true)
+            .interactable(true)
+            .show(ctx, |ui| {
+                ui.set_min_size(Vec2::new(card_w, card_h));
+                ui.set_max_size(Vec2::new(card_w, card_h));
+                Frame::new()
+                    .fill(Color32::from_rgb(0x1C, 0x1C, 0x1E))
+                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_size(Vec2::new(card_w - 24.0, card_h - 24.0));
+                        ui.set_max_size(Vec2::new(card_w - 24.0, card_h - 24.0));
+                        ui.horizontal(|ui| {
+                            let badge_color = if !report.ok {
+                                FluentPalette::CLIP_AI_FAILED_ACCENT
+                            } else if !report.warnings.is_empty() {
+                                FluentPalette::CLIP_AI_PENDING_ACCENT
+                            } else {
+                                FluentPalette::CLIP_AUDIO_ACCENT
+                            };
+                            inline_pill_badge(
+                                ui,
+                                &format!(
+                                    "{} · {}",
+                                    report.format.to_ascii_uppercase(),
+                                    report.direction.to_ascii_uppercase()
+                                ),
+                                badge_color,
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(t(I18nKey::InteropReportTitle))
+                                    .size(LayoutMetrics::BODY_SIZE)
+                                    .strong()
+                                    .color(FluentPalette::TEXT_PRIMARY),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(&report.summary)
+                                .size(LayoutMetrics::CAPTION_SIZE)
+                                .color(FluentPalette::TEXT_SECONDARY),
+                        );
+                        ui.add_space(6.0);
+                        if report.warnings.is_empty() {
+                            ui.label(
+                                RichText::new(t(I18nKey::InteropNoWarnings))
+                                    .size(LayoutMetrics::CAPTION_SIZE)
+                                    .color(FluentPalette::CLIP_AUDIO_ACCENT),
+                            );
+                        } else {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    report.warnings.len(),
+                                    t(I18nKey::InteropWarningsCount)
+                                ))
+                                .size(LayoutMetrics::CAPTION_SIZE)
+                                .color(FluentPalette::CLIP_AI_PENDING_ACCENT),
+                            );
+                            egui::ScrollArea::vertical()
+                                .id_salt("interop_warnings_scroll")
+                                .min_scrolled_height(72.0)
+                                .max_height(78.0)
+                                .show(ui, |ui| {
+                                    for w in &report.warnings {
+                                        ui.label(
+                                            RichText::new(format!("• {w}"))
+                                                .size(LayoutMetrics::CAPTION_SIZE)
+                                                .color(FluentPalette::TEXT_SECONDARY),
+                                        );
+                                    }
+                                });
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if secondary_button(ui, None, t(I18nKey::InteropDismiss), true).clicked()
+                            {
+                                self.emit(UiCommand::DismissInteropReport);
+                            }
+                        });
+                    });
+            });
     }
 
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
@@ -507,6 +610,33 @@ impl NleWorkspaceUi {
                                 });
                                 ui.close_menu();
                             }
+                            ui.separator();
+                            if ui.button(t(I18nKey::ImportAdobeFile)).clicked() {
+                                self.emit(UiCommand::ImportAdobeFile(String::new()));
+                                ui.close_menu();
+                            }
+                            ui.menu_button(t(I18nKey::ExportAdobeSubmenu), |ui| {
+                                if ui.button(t(I18nKey::ExportFcp7Xml)).clicked() {
+                                    self.emit(UiCommand::ExportAdobeFcp7Xml);
+                                    ui.close_menu();
+                                }
+                                if ui.button(t(I18nKey::ExportEdl)).clicked() {
+                                    self.emit(UiCommand::ExportAdobeEdl);
+                                    ui.close_menu();
+                                }
+                                if ui.button(t(I18nKey::ExportAdobePsdMenu)).clicked() {
+                                    self.emit(UiCommand::ExportAdobePsd);
+                                    ui.close_menu();
+                                }
+                                if ui.button(t(I18nKey::ExportSesx)).clicked() {
+                                    self.emit(UiCommand::ExportAdobeSesx);
+                                    ui.close_menu();
+                                }
+                                if ui.button(t(I18nKey::ExportBwfWav)).clicked() {
+                                    self.emit(UiCommand::ExportAdobeBwfWav);
+                                    ui.close_menu();
+                                }
+                            });
                         });
 
                         ui.menu_button(t(I18nKey::Edit), |ui| {

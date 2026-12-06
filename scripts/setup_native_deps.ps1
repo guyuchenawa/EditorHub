@@ -31,7 +31,13 @@ function Invoke-CurlDownload([string]$Url, [string]$OutFile) {
     Write-Info "Downloading $Url -> $OutFile"
     & curl.exe -fL --retry 3 --retry-delay 2 --connect-timeout 20 -o $OutFile $Url
     if ($LASTEXITCODE -ne 0) {
-        throw "curl.exe failed with exit code $LASTEXITCODE for $Url"
+        Write-Info "curl.exe exited with $LASTEXITCODE; retrying via PowerShell Invoke-WebRequest..."
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing -TimeoutSec 45
+        } catch {
+            throw "Download failed (curl=$LASTEXITCODE, iwr=$($_.Exception.Message)) for $Url"
+        }
     }
     if (-not (Test-Path $OutFile) -or (Get-Item $OutFile).Length -eq 0) {
         throw "Downloaded file is missing or empty: $OutFile"
@@ -224,6 +230,36 @@ if (-not $SkipThirdPartyHeaders) {
                 'https://gitlab.mpcdf.mpg.de/mtr/pocketfft/-/raw/cpp/pocketfft_hdronly.h',
                 'https://raw.githubusercontent.com/mreineck/pocketfft/cpp/pocketfft_hdronly.h'
             )
+        },
+        @{
+            Name = 'pugixml (pugiconfig.hpp)'
+            RelPath = 'pugixml\pugiconfig.hpp'
+            MinBytes = 500
+            MatchPattern = 'HEADER_PUGICONFIG_HPP|PUGIXML'
+            Urls = @(
+                'https://raw.githubusercontent.com/zeux/pugixml/v1.14/src/pugiconfig.hpp',
+                'https://raw.githubusercontent.com/zeux/pugixml/master/src/pugiconfig.hpp'
+            )
+        },
+        @{
+            Name = 'pugixml (pugixml.hpp)'
+            RelPath = 'pugixml\pugixml.hpp'
+            MinBytes = 30000
+            MatchPattern = 'HEADER_PUGIXML_HPP|xml_document'
+            Urls = @(
+                'https://raw.githubusercontent.com/zeux/pugixml/v1.14/src/pugixml.hpp',
+                'https://raw.githubusercontent.com/zeux/pugixml/master/src/pugixml.hpp'
+            )
+        },
+        @{
+            Name = 'pugixml (pugixml.cpp)'
+            RelPath = 'pugixml\pugixml.cpp'
+            MinBytes = 100000
+            MatchPattern = 'pugixml\.hpp|PUGIXML'
+            Urls = @(
+                'https://raw.githubusercontent.com/zeux/pugixml/v1.14/src/pugixml.cpp',
+                'https://raw.githubusercontent.com/zeux/pugixml/master/src/pugixml.cpp'
+            )
         }
     )
 
@@ -264,6 +300,60 @@ if (-not $SkipThirdPartyHeaders) {
         } else {
             Write-Info "$($spec.Name) already present at $dstPath (use -Force to reinstall)."
         }
+    }
+
+    # Install amalgamated miniz (miniz.h + miniz.c) from official release zip
+    $minizDir = Join-Path $ThirdPartyRoot 'miniz'
+    $minizH = Join-Path $minizDir 'miniz.h'
+    $minizC = Join-Path $minizDir 'miniz.c'
+    $hasMiniz = (Test-Path $minizH) -and (Test-Path $minizC) -and ((Get-Item $minizC).Length -ge 100000)
+    if ($Force -or -not $hasMiniz) {
+        $tmpMiniz = Join-Path ([System.IO.Path]::GetTempPath()) ("nle_miniz_" + [System.Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $tmpMiniz | Out-Null
+        New-Item -ItemType Directory -Force -Path $minizDir | Out-Null
+        try {
+            $zipPath = Join-Path $tmpMiniz 'miniz.zip'
+            $extractDir = Join-Path $tmpMiniz 'ext'
+            New-Item -ItemType Directory -Force -Path $extractDir | Out-Null
+            $minizUrls = @(
+                'https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip',
+                'https://github.com/richgel999/miniz/releases/download/3.0.1/miniz-3.0.1.zip'
+            )
+            $dl = $false
+            foreach ($u in $minizUrls) {
+                try {
+                    Invoke-CurlDownload -Url $u -OutFile $zipPath
+                    $dl = $true
+                    break
+                } catch {
+                    Write-Info "Fallback from $u ($($_.Exception.Message))"
+                }
+            }
+            if (-not $dl) { throw "Failed to download miniz release archive" }
+            if (Get-Command tar.exe -ErrorAction SilentlyContinue) {
+                & tar.exe -xf $zipPath -C $extractDir
+                if ($LASTEXITCODE -ne 0) { throw "tar.exe failed extracting miniz.zip" }
+            } else {
+                Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+            }
+            $srcH = Get-ChildItem -Path $extractDir -Recurse -Filter 'miniz.h' | Select-Object -First 1
+            $srcC = Get-ChildItem -Path $extractDir -Recurse -Filter 'miniz.c' | Select-Object -First 1
+            if (-not $srcH -or -not $srcC) {
+                throw "miniz archive missing amalgamated miniz.h / miniz.c"
+            }
+            Copy-Item -Path $srcH.FullName -Destination $minizH -Force
+            Copy-Item -Path $srcC.FullName -Destination $minizC -Force
+            Write-Info "miniz installed at $minizDir (miniz.h=$($srcH.Length) B, miniz.c=$($srcC.Length) B)"
+        } catch {
+            $hadError = $true
+            Fail-Or-Warn "miniz installation failed: $($_.Exception.Message)"
+        } finally {
+            if (Test-Path $tmpMiniz) {
+                Remove-Item -Path $tmpMiniz -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    } else {
+        Write-Info "miniz already present at $minizDir (use -Force to reinstall)."
     }
 }
 

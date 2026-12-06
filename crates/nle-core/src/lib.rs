@@ -5,6 +5,7 @@
 
 pub mod commands;
 pub mod encoder;
+pub mod interop;
 pub mod midi;
 pub mod model;
 pub mod settings;
@@ -20,6 +21,11 @@ pub use commands::{
 };
 pub use encoder::{
     is_supported_encoder_input_ext, EncoderPreset, WatchFolderConfig, WatchFolderList,
+};
+pub use interop::{
+    encoder_preset_from_json, ImportInteropSequenceCommand, InteropAudioClip, InteropAudioMarker,
+    InteropAudioSession, InteropAudioTrack, InteropClip, InteropKeyframe, InteropMarker,
+    InteropReport, InteropTimeline, InteropTrack,
 };
 pub use midi::{
     AddMidiNoteCommand, AddTrackCommand, DeleteMidiCcEventCommand, DeleteMidiNoteCommand,

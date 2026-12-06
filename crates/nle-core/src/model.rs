@@ -43,13 +43,16 @@ pub enum FileDropRoute {
 /// Pure file-extension router for Home Hub smart drag-and-drop & file opening.
 pub fn route_file_extension(ext: &str) -> Option<FileDropRoute> {
     match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
-        "mp4" | "mov" | "mkv" | "webm" => Some(FileDropRoute::Workspace(WorkspaceMode::Video)),
-        "wav" | "mp3" | "flac" | "mid" | "midi" => {
+        "mp4" | "mov" | "mkv" | "webm" | "xml" | "prproj" | "edl" => {
+            Some(FileDropRoute::Workspace(WorkspaceMode::Video))
+        }
+        "wav" | "mp3" | "flac" | "mid" | "midi" | "sesx" => {
             Some(FileDropRoute::Workspace(WorkspaceMode::Audio))
         }
         "png" | "jpg" | "jpeg" | "webp" | "psd" => {
             Some(FileDropRoute::Workspace(WorkspaceMode::Picture))
         }
+        "epr" => Some(FileDropRoute::Workspace(WorkspaceMode::Encoder)),
         "proj" => Some(FileDropRoute::Project),
         _ => None,
     }

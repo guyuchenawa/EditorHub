@@ -1,5 +1,6 @@
 #include "raster/raster_engine.hpp"
 
+#include "interop/psd_codec.hpp"
 #include "processing/image_encode.hpp"
 
 #include <algorithm>
@@ -50,29 +51,6 @@ inline float blend_channel(float dst, float src, NleRasterBlendMode mode) noexce
         default:
             return src;
     }
-}
-
-void write_be16(std::vector<uint8_t>& out, uint16_t v) {
-    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
-    out.push_back(static_cast<uint8_t>(v & 0xFFu));
-}
-
-void write_be32(std::vector<uint8_t>& out, uint32_t v) {
-    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFFu));
-    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFFu));
-    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFFu));
-    out.push_back(static_cast<uint8_t>(v & 0xFFu));
-}
-
-uint16_t read_be16(const uint8_t* p) noexcept {
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
-}
-
-uint32_t read_be32(const uint8_t* p) noexcept {
-    return (static_cast<uint32_t>(p[0]) << 24) |
-           (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) |
-           static_cast<uint32_t>(p[3]);
 }
 
 } // namespace
@@ -409,210 +387,13 @@ NleStatus RasterDocument::export_png(const char* output_png_path_utf8) {
 }
 
 NleStatus RasterDocument::export_psd(const char* output_psd_path_utf8) {
-    if (!output_psd_path_utf8 || output_psd_path_utf8[0] == '\0') {
-        return NLE_ERR_INVALID_ARG;
-    }
-    (void)composite();
-
-    std::vector<uint8_t> psd;
-    const size_t pixel_count = static_cast<size_t>(width_) * height_;
-    psd.reserve(26 + 12 + pixel_count * 4 + 64);
-
-    // 1. Adobe PSD File Header Section (26 bytes): "8BPS", version=1, 4 channels RGBA, 8-bit RGB
-    psd.insert(psd.end(), {'8', 'B', 'P', 'S'});
-    write_be16(psd, 1); // version 1
-    for (int i = 0; i < 6; ++i) psd.push_back(0); // reserved
-    write_be16(psd, 4); // RGBA channels
-    write_be32(psd, height_);
-    write_be32(psd, width_);
-    write_be16(psd, 8); // 8 bits per channel
-    write_be16(psd, 3); // RGB color mode
-
-    // 2. Color Mode Data Section (0 bytes)
-    write_be32(psd, 0);
-    // 3. Image Resources Section (0 bytes)
-    write_be32(psd, 0);
-
-    // 4. Layer and Mask Information Section (uncompressed 4-channel RGBA layers)
-    std::vector<uint8_t> layer_info;
-    write_be16(layer_info, static_cast<uint16_t>(layers_.size()));
-    std::vector<std::vector<uint8_t>> layer_channel_blobs;
-    layer_channel_blobs.reserve(layers_.size());
-
-    for (const auto& layer : layers_) {
-        write_be32(layer_info, 0);        // top
-        write_be32(layer_info, 0);        // left
-        write_be32(layer_info, height_);  // bottom
-        write_be32(layer_info, width_);   // right
-        write_be16(layer_info, 4);        // 4 channels: R(0), G(1), B(2), A(-1)
-
-        const uint32_t ch_byte_len = 2u + static_cast<uint32_t>(pixel_count); // 2-byte compression=0 + planar bytes
-        const int16_t ch_ids[4] = {0, 1, 2, -1};
-        for (int16_t cid : ch_ids) {
-            write_be16(layer_info, static_cast<uint16_t>(cid));
-            write_be32(layer_info, ch_byte_len);
-        }
-
-        layer_info.insert(layer_info.end(), {'8', 'B', 'I', 'M'});
-        const char* bkey = "norm";
-        switch (layer.blend_mode) {
-            case NLE_RASTER_BLEND_MULTIPLY: bkey = "mul "; break;
-            case NLE_RASTER_BLEND_SCREEN: bkey = "scrn"; break;
-            case NLE_RASTER_BLEND_OVERLAY: bkey = "over"; break;
-            case NLE_RASTER_BLEND_ADD: bkey = "lddg"; break;
-            default: bkey = "norm"; break;
-        }
-        layer_info.insert(layer_info.end(), bkey, bkey + 4);
-        layer_info.push_back(static_cast<uint8_t>(std::clamp(std::lrint(layer.opacity * 255.0f), 0L, 255L)));
-        layer_info.push_back(0); // clipping
-        layer_info.push_back(layer.visible ? 0u : 2u); // bit 1 = hidden
-        layer_info.push_back(0); // filler
-
-        // Extra data: mask(4)=0, blending ranges(4)=0, Pascal layer name (padded to multiple of 4)
-        const uint8_t name_len = static_cast<uint8_t>(std::min<size_t>(layer.name.size(), 255));
-        const size_t pascal_total = ((1 + name_len + 3) / 4) * 4;
-        write_be32(layer_info, static_cast<uint32_t>(8 + pascal_total));
-        write_be32(layer_info, 0);
-        write_be32(layer_info, 0);
-        layer_info.push_back(name_len);
-        layer_info.insert(layer_info.end(), layer.name.begin(), layer.name.begin() + name_len);
-        for (size_t pad = 1 + name_len; pad < pascal_total; ++pad) {
-            layer_info.push_back(0);
-        }
-
-        // Flatten this single sparse layer into 4 planar channels (R, G, B, A)
-        std::vector<uint8_t> ch_blob(4 * ch_byte_len, 0);
-        for (const auto& [coord, tile_ptr] : layer.tiles) {
-            const uint32_t bx = static_cast<uint32_t>(coord.tx) * kTileSize;
-            const uint32_t by = static_cast<uint32_t>(coord.ty) * kTileSize;
-            if (bx >= width_ || by >= height_) continue;
-            const uint32_t max_ly = std::min<uint32_t>(kTileSize, height_ - by);
-            const uint32_t max_lx = std::min<uint32_t>(kTileSize, width_ - bx);
-            for (uint32_t ly = 0; ly < max_ly; ++ly) {
-                for (uint32_t lx = 0; lx < max_lx; ++lx) {
-                    const size_t dst_p = static_cast<size_t>(by + ly) * width_ + (bx + lx);
-                    const size_t src_p = (static_cast<size_t>(ly) * kTileSize + lx) * 4;
-                    ch_blob[0 * ch_byte_len + 2 + dst_p] = tile_ptr->pixels[src_p + 0];
-                    ch_blob[1 * ch_byte_len + 2 + dst_p] = tile_ptr->pixels[src_p + 1];
-                    ch_blob[2 * ch_byte_len + 2 + dst_p] = tile_ptr->pixels[src_p + 2];
-                    ch_blob[3 * ch_byte_len + 2 + dst_p] = tile_ptr->pixels[src_p + 3];
-                }
-            }
-        }
-        layer_channel_blobs.push_back(std::move(ch_blob));
-    }
-    for (const auto& blob : layer_channel_blobs) {
-        layer_info.insert(layer_info.end(), blob.begin(), blob.end());
-    }
-    if ((layer_info.size() & 1u) != 0) {
-        layer_info.push_back(0);
-    }
-
-    // Layer and Mask section length = 4 (layer_info_len) + layer_info.size() + 4 (global mask len = 0)
-    write_be32(psd, static_cast<uint32_t>(4 + layer_info.size() + 4));
-    write_be32(psd, static_cast<uint32_t>(layer_info.size()));
-    psd.insert(psd.end(), layer_info.begin(), layer_info.end());
-    write_be32(psd, 0); // Global layer mask info length
-
-    // 5. Image Data Section (flattened RGBA planar raw, compression = 0)
-    write_be16(psd, 0);
-    for (int ch = 0; ch < 4; ++ch) {
-        for (size_t p = 0; p < pixel_count; ++p) {
-            psd.push_back(composite_rgba_[p * 4 + static_cast<size_t>(ch)]);
-        }
-    }
-
-    std::ofstream out(output_psd_path_utf8, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-        return NLE_ERR_IO;
-    }
-    out.write(reinterpret_cast<const char*>(psd.data()), static_cast<std::streamsize>(psd.size()));
-    return out.good() ? NLE_OK : NLE_ERR_IO;
+    nle::interop::InteropReport report;
+    return nle::interop::export_psd_file(*this, output_psd_path_utf8, report);
 }
 
 NleStatus RasterDocument::import_psd(const char* input_psd_path_utf8, std::unique_ptr<RasterDocument>& out_doc) {
-    out_doc.reset();
-    if (!input_psd_path_utf8 || input_psd_path_utf8[0] == '\0') {
-        return NLE_ERR_INVALID_ARG;
-    }
-    std::ifstream in(input_psd_path_utf8, std::ios::binary | std::ios::ate);
-    if (!in.is_open()) {
-        return NLE_ERR_IO;
-    }
-    const std::streamoff sz = in.tellg();
-    if (sz < 26) {
-        return NLE_ERR_PARSE;
-    }
-    std::vector<uint8_t> data(static_cast<size_t>(sz));
-    in.seekg(0, std::ios::beg);
-    in.read(reinterpret_cast<char*>(data.data()), sz);
-    if (!in || std::memcmp(data.data(), "8BPS", 4) != 0) {
-        return NLE_ERR_PARSE;
-    }
-
-    const uint16_t version = read_be16(data.data() + 4);
-    const uint16_t channels = read_be16(data.data() + 12);
-    const uint32_t height = read_be32(data.data() + 14);
-    const uint32_t width = read_be32(data.data() + 18);
-    const uint16_t depth = read_be16(data.data() + 22);
-    const uint16_t color_mode = read_be16(data.data() + 24);
-    if (version != 1 || depth != 8 || color_mode != 3 || channels < 3 || width == 0 || height == 0 || width > 8192 || height > 8192) {
-        return NLE_ERR_UNSUPPORTED;
-    }
-
-    size_t pos = 26;
-    if (pos + 4 > data.size()) return NLE_ERR_PARSE;
-    const uint32_t color_mode_len = read_be32(data.data() + pos);
-    pos += 4 + color_mode_len;
-
-    if (pos + 4 > data.size()) return NLE_ERR_PARSE;
-    const uint32_t img_res_len = read_be32(data.data() + pos);
-    pos += 4 + img_res_len;
-
-    if (pos + 4 > data.size()) return NLE_ERR_PARSE;
-    const uint32_t layer_mask_len = read_be32(data.data() + pos);
-    pos += 4;
-    if (pos + layer_mask_len > data.size()) return NLE_ERR_PARSE;
-    const size_t img_data_pos = pos + layer_mask_len;
-
-    auto doc = std::make_unique<RasterDocument>(width, height);
-    doc->layers_.clear();
-    doc->next_layer_id_ = 1;
-
-    // Parse flattened uncompressed Image Data section into base layer
-    if (img_data_pos + 2 <= data.size()) {
-        const uint16_t comp = read_be16(data.data() + img_data_pos);
-        const size_t px_count = static_cast<size_t>(width) * height;
-        const size_t raw_start = img_data_pos + 2;
-        if (comp == 0 && raw_start + px_count * std::min<uint16_t>(channels, 4) <= data.size()) {
-            const uint32_t lidx = doc->add_layer("PSD Layer");
-            auto& layer = doc->layers_[lidx];
-            for (uint32_t y = 0; y < height; ++y) {
-                for (uint32_t x = 0; x < width; ++x) {
-                    const size_t p = static_cast<size_t>(y) * width + x;
-                    const uint8_t r = data[raw_start + 0 * px_count + p];
-                    const uint8_t g = data[raw_start + 1 * px_count + p];
-                    const uint8_t b = data[raw_start + 2 * px_count + p];
-                    const uint8_t a = (channels >= 4) ? data[raw_start + 3 * px_count + p] : 255;
-                    if (a == 0) continue;
-                    const TileCoord tc{static_cast<int32_t>(x / kTileSize), static_cast<int32_t>(y / kTileSize)};
-                    auto& tile = layer.ensure_unique_tile(tc);
-                    const size_t idx = (static_cast<size_t>(y % kTileSize) * kTileSize + (x % kTileSize)) * 4;
-                    tile.pixels[idx + 0] = r;
-                    tile.pixels[idx + 1] = g;
-                    tile.pixels[idx + 2] = b;
-                    tile.pixels[idx + 3] = a;
-                }
-            }
-        }
-    }
-
-    if (doc->layers_.empty()) {
-        doc->add_layer("Imported PSD");
-    }
-    (void)doc->composite();
-    out_doc = std::move(doc);
-    return NLE_OK;
+    nle::interop::InteropReport report;
+    return nle::interop::import_psd_file(input_psd_path_utf8, out_doc, report);
 }
 
 bool RasterDocument::has_stb_image() noexcept {

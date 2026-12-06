@@ -1026,6 +1026,83 @@ extern "C" {
         max_items: usize,
         out_count: *mut usize,
     ) -> NleStatus;
+
+    /* ==================== S16: Adobe Creative Suite Interop ==================== */
+    pub fn nle_interop_has_pugixml() -> u32;
+    pub fn nle_interop_has_miniz() -> u32;
+    pub fn nle_interop_psd_import(
+        input_psd_path_utf8: *const c_char,
+        out_handle: *mut *mut NleRasterDocHandle,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_psd_export(
+        handle: *mut NleRasterDocHandle,
+        output_psd_path_utf8: *const c_char,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_fcp7_xml_import(
+        input_xml_path_utf8: *const c_char,
+        timeline_json_buf: *mut c_char,
+        timeline_json_cap: usize,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_fcp7_xml_export(
+        timeline_json_utf8: *const c_char,
+        output_xml_path_utf8: *const c_char,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_edl_import(
+        input_edl_path_utf8: *const c_char,
+        timeline_json_buf: *mut c_char,
+        timeline_json_cap: usize,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_edl_export(
+        timeline_json_utf8: *const c_char,
+        output_edl_path_utf8: *const c_char,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_prproj_import(
+        input_prproj_path_utf8: *const c_char,
+        timeline_json_buf: *mut c_char,
+        timeline_json_cap: usize,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_sesx_import(
+        input_sesx_path_utf8: *const c_char,
+        session_json_buf: *mut c_char,
+        session_json_cap: usize,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_sesx_export(
+        session_json_utf8: *const c_char,
+        output_sesx_path_utf8: *const c_char,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
+    pub fn nle_interop_bwf_wav_export(
+        output_wav_path_utf8: *const c_char,
+        interleaved_stereo: *const f32,
+        frame_count: usize,
+        sample_rate: u32,
+        time_reference_samples: u64,
+        description_utf8: *const c_char,
+    ) -> NleStatus;
+    pub fn nle_interop_epr_import(
+        input_epr_path_utf8: *const c_char,
+        preset_json_buf: *mut c_char,
+        preset_json_cap: usize,
+        report_json_buf: *mut c_char,
+        report_json_cap: usize,
+    ) -> NleStatus;
 }
 
 #[repr(C)]

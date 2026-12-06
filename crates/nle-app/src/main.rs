@@ -301,6 +301,7 @@ struct AppController {
     last_cache_scan: Instant,
     encoder_probed_codecs: Vec<EncoderCodecInfoView>,
     plugin_test_results: BTreeMap<String, (bool, String)>,
+    last_interop_report: Option<nle_core::InteropReport>,
     status_banner: String,
     project_dir: PathBuf,
     app_screen: AppScreen,
@@ -545,6 +546,7 @@ impl AppController {
             last_cache_scan: Instant::now(),
             encoder_probed_codecs,
             plugin_test_results: BTreeMap::new(),
+            last_interop_report: None,
             status_banner: initial_status,
             project_dir,
             app_screen: AppScreen::Home,
@@ -1929,6 +1931,125 @@ impl AppController {
                     self.save_watch_folders();
                     let _ = self.settings_store.save(&self.settings);
                 }
+                UiCommand::ImportAdobeFile(path_str) => {
+                    let target = if !path_str.trim().is_empty() {
+                        Some(PathBuf::from(path_str))
+                    } else {
+                        self.find_recent_adobe_interop_file()
+                    };
+                    if let Some(p) = target {
+                        self.open_file_in_workspace(p);
+                    } else {
+                        self.status_banner =
+                            "Drop a .psd / .xml / .prproj / .edl / .sesx / .epr file onto EditorHub to import"
+                                .to_string();
+                    }
+                }
+                UiCommand::ExportAdobeFcp7Xml => {
+                    let out_dir = self.adobe_export_dir();
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("editorhub_sequence_fcp7.xml");
+                    let tl = nle_core::InteropTimeline::from_sequence(self.project.active_sequence());
+                    match nle_engine_ffi::interop::export_fcp7_xml(&tl, &out_path.to_string_lossy()) {
+                        Ok(rep) => {
+                            self.status_banner = format!("Exported FCP7 XML to {}", out_path.display());
+                            self.last_interop_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("FCP7 XML export failed: {e}");
+                        }
+                    }
+                }
+                UiCommand::ExportAdobeEdl => {
+                    let out_dir = self.adobe_export_dir();
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("editorhub_sequence.edl");
+                    let tl = nle_core::InteropTimeline::from_sequence(self.project.active_sequence());
+                    match nle_engine_ffi::interop::export_edl(&tl, &out_path.to_string_lossy()) {
+                        Ok(rep) => {
+                            self.status_banner = format!("Exported CMX 3600 EDL to {}", out_path.display());
+                            self.last_interop_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("EDL export failed: {e}");
+                        }
+                    }
+                }
+                UiCommand::ExportAdobePsd => {
+                    let out_dir = self.adobe_export_dir();
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("editorhub_picture.psd");
+                    match nle_engine_ffi::interop::export_psd_with_report(
+                        &mut self.raster_doc,
+                        &out_path.to_string_lossy(),
+                    ) {
+                        Ok(rep) => {
+                            self.status_banner = format!("Exported layered PSD to {}", out_path.display());
+                            self.last_interop_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("PSD export failed: {e}");
+                        }
+                    }
+                }
+                UiCommand::ExportAdobeSesx => {
+                    let out_dir = self.adobe_export_dir();
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("editorhub_audio_session.sesx");
+                    let sr = self.settings.audio_midi.sample_rate_hz;
+                    let sess = nle_core::InteropAudioSession::from_sequence(
+                        self.project.active_sequence(),
+                        sr,
+                    );
+                    match nle_engine_ffi::interop::export_sesx(&sess, &out_path.to_string_lossy()) {
+                        Ok(rep) => {
+                            self.status_banner = format!("Exported Audition .sesx to {}", out_path.display());
+                            self.last_interop_report = Some(rep);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("Audition .sesx export failed: {e}");
+                        }
+                    }
+                }
+                UiCommand::ExportAdobeBwfWav => {
+                    let out_dir = self.adobe_export_dir();
+                    let _ = std::fs::create_dir_all(&out_dir);
+                    let out_path = out_dir.join("editorhub_master_bwf.wav");
+                    let sr = self.settings.audio_midi.sample_rate_hz;
+                    let time_ref = ((self.project.active_sequence().playhead.max(0) as f64
+                        * sr as f64)
+                        / TICKS_PER_SECOND as f64)
+                        .round() as u64;
+                    let pcm = if self.spectral_pcm.len() >= 2 {
+                        self.spectral_pcm.clone()
+                    } else {
+                        vec![0.0_f32; sr as usize * 2]
+                    };
+                    match nle_engine_ffi::interop::export_bwf_wav(
+                        &out_path.to_string_lossy(),
+                        &pcm,
+                        sr,
+                        time_ref,
+                        &self.project.name,
+                    ) {
+                        Ok(()) => {
+                            self.status_banner = format!("Exported BWF WAV (bext) to {}", out_path.display());
+                            self.last_interop_report = Some(nle_core::InteropReport {
+                                format: "bwf_wav".to_string(),
+                                direction: "export".to_string(),
+                                ok: true,
+                                summary: format!("Exported 24-bit BWF WAV ({sr} Hz, timeRef={time_ref})"),
+                                warnings: Vec::new(),
+                            });
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("BWF WAV export failed: {e}");
+                        }
+                    }
+                }
+                UiCommand::DismissInteropReport => {
+                    self.last_interop_report = None;
+                }
             }
         }
     }
@@ -2038,6 +2159,42 @@ impl AppController {
                 self.open_project_from_path(&path);
             }
             Some(FileDropRoute::Workspace(WorkspaceMode::Video)) => {
+                let lower_ext = ext.to_ascii_lowercase();
+                if matches!(lower_ext.as_str(), "xml" | "prproj" | "edl") {
+                    let imported = match lower_ext.as_str() {
+                        "xml" => nle_engine_ffi::interop::import_fcp7_xml(&path_str),
+                        "prproj" => nle_engine_ffi::interop::import_prproj(&path_str),
+                        _ => nle_engine_ffi::interop::import_edl(&path_str),
+                    };
+                    match imported {
+                        Ok((tl, report)) => {
+                            let new_seq = tl.to_sequence();
+                            let _ = self.history.execute(
+                                &mut self.project,
+                                Box::new(nle_core::ImportInteropSequenceCommand::new(
+                                    format!("Import {}", lower_ext.to_ascii_uppercase()),
+                                    new_seq,
+                                )),
+                            );
+                            self.status_banner = report.summary.clone();
+                            self.last_interop_report = Some(report);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("Failed to import '{file_name}': {e}");
+                            self.last_interop_report = Some(nle_core::InteropReport {
+                                format: lower_ext,
+                                direction: "import".to_string(),
+                                ok: false,
+                                summary: format!("Import failed for '{file_name}': {e}"),
+                                warnings: Vec::new(),
+                            });
+                        }
+                    }
+                    self.project.primary_workspace = WorkspaceMode::Video;
+                    self.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+                    self.cached_preview_key = None;
+                    return;
+                }
                 let dur_ticks = self
                     .engine
                     .probe(&path_str)
@@ -2066,6 +2223,37 @@ impl AppController {
             }
             Some(FileDropRoute::Workspace(WorkspaceMode::Audio)) => {
                 let lower_ext = ext.to_ascii_lowercase();
+                if lower_ext == "sesx" {
+                    match nle_engine_ffi::interop::import_sesx(&path_str) {
+                        Ok((sess, report)) => {
+                            let mut next_seq = self.project.active_sequence().clone();
+                            next_seq.tracks.retain(|t| t.kind != TrackKind::Audio);
+                            next_seq.tracks.extend(sess.to_audio_tracks());
+                            let _ = self.history.execute(
+                                &mut self.project,
+                                Box::new(nle_core::ImportInteropSequenceCommand::new(
+                                    "Import Audition .sesx",
+                                    next_seq,
+                                )),
+                            );
+                            self.status_banner = report.summary.clone();
+                            self.last_interop_report = Some(report);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("Audition .sesx import failed: {e}");
+                            self.last_interop_report = Some(nle_core::InteropReport {
+                                format: "sesx".to_string(),
+                                direction: "import".to_string(),
+                                ok: false,
+                                summary: format!("Import failed for '{file_name}': {e}"),
+                                warnings: Vec::new(),
+                            });
+                        }
+                    }
+                    self.project.primary_workspace = WorkspaceMode::Audio;
+                    self.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
+                    return;
+                }
                 if lower_ext == "mid" || lower_ext == "midi" {
                     let midi_track_id = self
                         .project
@@ -2139,10 +2327,27 @@ impl AppController {
             }
             Some(FileDropRoute::Workspace(WorkspaceMode::Picture)) => {
                 if ext.eq_ignore_ascii_case("psd") {
-                    if let Ok(doc) = RasterDocument::import_psd(&path_str) {
-                        self.raster_doc = doc;
-                        self.refresh_photo_canvas();
+                    match nle_engine_ffi::interop::import_psd_with_report(&path_str) {
+                        Ok((doc, report)) => {
+                            self.raster_doc = doc;
+                            self.refresh_photo_canvas();
+                            self.status_banner = report.summary.clone();
+                            self.last_interop_report = Some(report);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("PSD import failed: {e}");
+                            self.last_interop_report = Some(nle_core::InteropReport {
+                                format: "psd".to_string(),
+                                direction: "import".to_string(),
+                                ok: false,
+                                summary: format!("PSD import failed for '{file_name}': {e}"),
+                                warnings: Vec::new(),
+                            });
+                        }
                     }
+                    self.project.primary_workspace = WorkspaceMode::Picture;
+                    self.app_screen = AppScreen::Workspace(WorkspaceMode::Picture);
+                    return;
                 } else if let Ok(doc) = RasterDocument::import_image(&path_str) {
                     self.raster_doc = doc;
                     self.refresh_photo_canvas();
@@ -2154,6 +2359,29 @@ impl AppController {
                 self.status_banner = format!("Opened image '{file_name}' in Picture workspace");
             }
             Some(FileDropRoute::Workspace(WorkspaceMode::Encoder)) => {
+                if ext.eq_ignore_ascii_case("epr") {
+                    match nle_engine_ffi::interop::import_epr_preset(&path_str) {
+                        Ok((preset, report)) => {
+                            self.encoder_presets.retain(|p| p.id != preset.id);
+                            self.encoder_presets.push(preset);
+                            self.status_banner = report.summary.clone();
+                            self.last_interop_report = Some(report);
+                        }
+                        Err(e) => {
+                            self.status_banner = format!("Adobe .epr import failed: {e}");
+                            self.last_interop_report = Some(nle_core::InteropReport {
+                                format: "epr".to_string(),
+                                direction: "import".to_string(),
+                                ok: false,
+                                summary: format!("Failed to import .epr '{file_name}': {e}"),
+                                warnings: Vec::new(),
+                            });
+                        }
+                    }
+                    self.project.primary_workspace = WorkspaceMode::Encoder;
+                    self.app_screen = AppScreen::Workspace(WorkspaceMode::Encoder);
+                    return;
+                }
                 let preset_id = self
                     .encoder_presets
                     .first()
@@ -3065,7 +3293,41 @@ impl AppController {
                 plugin_test_results: self.plugin_test_results.clone(),
                 bundle_budget_note: "< 400 MiB Verified (~102.6 MiB Unpacked)".to_string(),
             },
+            last_interop_report: self.last_interop_report.clone(),
         }
+    }
+
+    fn adobe_export_dir(&self) -> PathBuf {
+        let custom = self.settings.export.default_export_dir.trim();
+        if !custom.is_empty() {
+            PathBuf::from(custom)
+        } else {
+            self.project_dir.join("exports")
+        }
+    }
+
+    fn find_recent_adobe_interop_file(&self) -> Option<PathBuf> {
+        let dirs = [
+            self.adobe_export_dir(),
+            self.project_dir.join("generated_media"),
+            self.project_dir.clone(),
+        ];
+        for dir in dirs {
+            if let Ok(rd) = std::fs::read_dir(&dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if let Some(ext) = p.extension().and_then(|s| s.to_str()) {
+                        if matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "psd" | "xml" | "prproj" | "edl" | "sesx" | "epr"
+                        ) {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn refresh_spectral_views(&mut self) {
@@ -5381,6 +5643,82 @@ DOMAIN_MAX 1.0 1.0 1.0
         assert!(!raw.to_ascii_lowercase().contains("api_key"));
         assert!(!raw.to_ascii_lowercase().contains("sk-"));
         assert!(raw.contains("\"vram_budget_mb\": 1024"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s16_adobe_interop_end_to_end_drop_import_export_and_report() {
+        let dir = make_temp_project_dir("s16_adobe_interop");
+        let mut ctrl = AppController::new(dir.clone()).expect("init app");
+        let exp_dir = dir.join("exports");
+
+        // 1. Export all 5 Adobe formats from live AppController
+        ctrl.cmd_tx.send(UiCommand::ExportAdobeFcp7Xml).unwrap();
+        ctrl.cmd_tx.send(UiCommand::ExportAdobeEdl).unwrap();
+        ctrl.cmd_tx.send(UiCommand::ExportAdobePsd).unwrap();
+        ctrl.cmd_tx.send(UiCommand::ExportAdobeSesx).unwrap();
+        ctrl.cmd_tx.send(UiCommand::ExportAdobeBwfWav).unwrap();
+        ctrl.process_ui_commands();
+
+        let xml_path = exp_dir.join("editorhub_sequence_fcp7.xml");
+        let edl_path = exp_dir.join("editorhub_sequence.edl");
+        let psd_path = exp_dir.join("editorhub_picture.psd");
+        let sesx_path = exp_dir.join("editorhub_audio_session.sesx");
+        let bwf_path = exp_dir.join("editorhub_master_bwf.wav");
+        assert!(xml_path.exists());
+        assert!(edl_path.exists());
+        assert!(psd_path.exists());
+        assert!(sesx_path.exists());
+        assert!(bwf_path.exists());
+
+        // 2. Drop / import each Adobe format and verify workspace routing + InteropReport
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(psd_path))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Picture));
+        assert_eq!(
+            ctrl.build_snapshot()
+                .last_interop_report
+                .as_ref()
+                .map(|r| r.format.as_str()),
+            Some("psd")
+        );
+
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(xml_path))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Video));
+        assert!(ctrl.history.can_undo());
+
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(sesx_path))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Audio));
+
+        let epr_path = dir.join("ame_social.epr");
+        std::fs::write(
+            &epr_path,
+            "<PremiereData><ExportPreset><PresetName>Social 1080p EPR</PresetName><Width>1080</Width><Height>1920</Height><FrameRate>30</FrameRate><TargetBitrate>10</TargetBitrate></ExportPreset></PremiereData>",
+        )
+        .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::OpenFileInWorkspace(epr_path))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.app_screen, AppScreen::Workspace(WorkspaceMode::Encoder));
+        assert!(ctrl
+            .encoder_presets
+            .iter()
+            .any(|p| p.id == "epr_social_1080p_epr"));
+
+        // 3. Dismiss compatibility report clears snapshot
+        ctrl.cmd_tx.send(UiCommand::DismissInteropReport).unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.build_snapshot().last_interop_report.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

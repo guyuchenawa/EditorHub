@@ -498,6 +498,17 @@ pub enum Key {
     SetScCatAudioMidi,
     SetScCatPicture,
     SetScCatGlobal,
+    ImportAdobeFile,
+    ExportAdobeSubmenu,
+    ExportFcp7Xml,
+    ExportEdl,
+    ExportAdobePsdMenu,
+    ExportSesx,
+    ExportBwfWav,
+    InteropReportTitle,
+    InteropWarningsCount,
+    InteropNoWarnings,
+    InteropDismiss,
 }
 
 pub const ALL_KEYS: &[Key] = &[
@@ -955,6 +966,17 @@ pub const ALL_KEYS: &[Key] = &[
     Key::SetScCatAudioMidi,
     Key::SetScCatPicture,
     Key::SetScCatGlobal,
+    Key::ImportAdobeFile,
+    Key::ExportAdobeSubmenu,
+    Key::ExportFcp7Xml,
+    Key::ExportEdl,
+    Key::ExportAdobePsdMenu,
+    Key::ExportSesx,
+    Key::ExportBwfWav,
+    Key::InteropReportTitle,
+    Key::InteropWarningsCount,
+    Key::InteropNoWarnings,
+    Key::InteropDismiss,
 ];
 
 pub fn tr(locale: Locale, key: Key) -> &'static str {
@@ -1413,6 +1435,17 @@ pub fn tr(locale: Locale, key: Key) -> &'static str {
         Key::SetScCatAudioMidi => ("音频与 MIDI", "Audio & MIDI"),
         Key::SetScCatPicture => ("图像画布", "Picture"),
         Key::SetScCatGlobal => ("全局视图", "Global"),
+        Key::ImportAdobeFile => ("导入 Adobe 文件 (PSD/XML/PRPROJ/EDL/SESX/EPR)...", "Import Adobe File (PSD/XML/PRPROJ/EDL/SESX/EPR)..."),
+        Key::ExportAdobeSubmenu => ("导出为 Adobe 兼容格式", "Export for Adobe..."),
+        Key::ExportFcp7Xml => ("Premiere Pro FCP7 XML (.xml)", "Premiere Pro FCP7 XML (.xml)"),
+        Key::ExportEdl => ("CMX 3600 EDL (.edl)", "CMX 3600 EDL (.edl)"),
+        Key::ExportAdobePsdMenu => ("Photoshop 多图层 PSD (.psd)", "Photoshop Layered PSD (.psd)"),
+        Key::ExportSesx => ("Audition 多轨工程 (.sesx)", "Audition Multitrack Session (.sesx)"),
+        Key::ExportBwfWav => ("广电 BWF 时间码 WAV (.wav)", "Broadcast WAV (BWF .wav)"),
+        Key::InteropReportTitle => ("Adobe 互通兼容性报告", "Adobe Interop Compatibility Report"),
+        Key::InteropWarningsCount => ("条降级 / 兼容提示", "compatibility warning(s)"),
+        Key::InteropNoWarnings => ("完全兼容，无降级提示", "Clean transfer, zero warnings"),
+        Key::InteropDismiss => ("关闭报告", "Dismiss Report"),
     };
     match locale {
         Locale::ZhCn => zh,

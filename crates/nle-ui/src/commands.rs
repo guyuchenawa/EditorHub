@@ -282,6 +282,7 @@ pub struct UiSnapshot {
     pub encoder_hw_summary: String,
     pub settings: AppSettings,
     pub settings_diag: SettingsDiagnosticsView,
+    pub last_interop_report: Option<nle_core::InteropReport>,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -623,4 +624,13 @@ pub enum UiCommand {
     OpenConfigDirectory,
     OpenDirectoryPath(String),
     ToggleAllWatchFolders(bool),
+    /// Imports an Adobe file (`.psd`, `.xml`, `.prproj`, `.edl`, `.sesx`, `.epr`).
+    /// Empty string opens the native OS file picker.
+    ImportAdobeFile(String),
+    ExportAdobeFcp7Xml,
+    ExportAdobeEdl,
+    ExportAdobePsd,
+    ExportAdobeSesx,
+    ExportAdobeBwfWav,
+    DismissInteropReport,
 }

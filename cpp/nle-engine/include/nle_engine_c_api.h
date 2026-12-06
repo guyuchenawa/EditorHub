@@ -1131,6 +1131,95 @@ NleStatus nle_encoder_queue_snapshot(
     size_t* out_count
 );
 
+/* ==================== S16: Adobe Creative Suite Bidirectional Interop ==================== */
+
+uint32_t nle_interop_has_pugixml(void);
+uint32_t nle_interop_has_miniz(void);
+
+NleStatus nle_interop_psd_import(
+    const char* input_psd_path_utf8,
+    NleRasterDocHandle** out_handle,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_psd_export(
+    NleRasterDocHandle* handle,
+    const char* output_psd_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_fcp7_xml_import(
+    const char* input_xml_path_utf8,
+    char* timeline_json_buf,
+    size_t timeline_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_fcp7_xml_export(
+    const char* timeline_json_utf8,
+    const char* output_xml_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_edl_import(
+    const char* input_edl_path_utf8,
+    char* timeline_json_buf,
+    size_t timeline_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_edl_export(
+    const char* timeline_json_utf8,
+    const char* output_edl_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_prproj_import(
+    const char* input_prproj_path_utf8,
+    char* timeline_json_buf,
+    size_t timeline_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_sesx_import(
+    const char* input_sesx_path_utf8,
+    char* session_json_buf,
+    size_t session_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_sesx_export(
+    const char* session_json_utf8,
+    const char* output_sesx_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
+NleStatus nle_interop_bwf_wav_export(
+    const char* output_wav_path_utf8,
+    const float* interleaved_stereo,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint64_t time_reference_samples,
+    const char* description_utf8
+);
+
+NleStatus nle_interop_epr_import(
+    const char* input_epr_path_utf8,
+    char* preset_json_buf,
+    size_t preset_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+);
+
 #ifdef __cplusplus
 }
 #endif

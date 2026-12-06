@@ -13,6 +13,13 @@
 #include "processing/subtitle_engine.hpp"
 #include "raster/raster_engine.hpp"
 #include "encoder/encoder_engine.hpp"
+#include "interop/interop_common.hpp"
+#include "interop/psd_codec.hpp"
+#include "interop/fcp7_xml.hpp"
+#include "interop/edl_codec.hpp"
+#include "interop/prproj_importer.hpp"
+#include "interop/sesx_codec.hpp"
+#include "interop/epr_importer.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -1721,6 +1728,282 @@ NleStatus nle_encoder_queue_snapshot(
     }
     return ffi_guard([&]() -> NleStatus {
         return handle->queue->snapshot(out_items, max_items, *out_count);
+    });
+}
+
+/* ==================== S16: Adobe Creative Suite Bidirectional Interop ==================== */
+
+uint32_t nle_interop_has_pugixml(void) {
+    return nle::interop::has_pugixml() ? 1u : 0u;
+}
+
+uint32_t nle_interop_has_miniz(void) {
+    return nle::interop::has_miniz() ? 1u : 0u;
+}
+
+NleStatus nle_interop_psd_import(
+    const char* input_psd_path_utf8,
+    NleRasterDocHandle** out_handle,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!input_psd_path_utf8 || !out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        std::unique_ptr<nle::raster::RasterDocument> doc;
+        nle::interop::InteropReport report;
+        const NleStatus st = nle::interop::import_psd_file(input_psd_path_utf8, doc, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        if (st != NLE_OK) {
+            return st;
+        }
+        auto* h = new NleRasterDocHandle();
+        h->doc = std::move(doc);
+        *out_handle = h;
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_interop_psd_export(
+    NleRasterDocHandle* handle,
+    const char* output_psd_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!handle || !handle->doc || !output_psd_path_utf8) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropReport report;
+        const NleStatus st = nle::interop::export_psd_file(*handle->doc, output_psd_path_utf8, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        return st;
+    });
+}
+
+NleStatus nle_interop_fcp7_xml_import(
+    const char* input_xml_path_utf8,
+    char* timeline_json_buf,
+    size_t timeline_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!input_xml_path_utf8 || !timeline_json_buf || timeline_json_cap == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropTimeline tl;
+        nle::interop::InteropReport report;
+        const NleStatus st = nle::interop::import_fcp7_xml_file(input_xml_path_utf8, tl, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        if (st != NLE_OK) return st;
+        return nle::interop::copy_string_to_c_buf(tl.to_json(), timeline_json_buf, timeline_json_cap);
+    });
+}
+
+NleStatus nle_interop_fcp7_xml_export(
+    const char* timeline_json_utf8,
+    const char* output_xml_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!timeline_json_utf8 || !output_xml_path_utf8) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropTimeline tl;
+        nle::interop::InteropReport report;
+        report.format = "fcp7_xml";
+        report.direction = "export";
+        if (!nle::interop::InteropTimeline::from_json(timeline_json_utf8, tl)) {
+            report.ok = false;
+            report.summary = "Invalid timeline JSON payload";
+            if (report_json_buf && report_json_cap > 0) {
+                (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+            }
+            return NLE_ERR_PARSE;
+        }
+        const NleStatus st = nle::interop::export_fcp7_xml_file(tl, output_xml_path_utf8, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        return st;
+    });
+}
+
+NleStatus nle_interop_edl_import(
+    const char* input_edl_path_utf8,
+    char* timeline_json_buf,
+    size_t timeline_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!input_edl_path_utf8 || !timeline_json_buf || timeline_json_cap == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropTimeline tl;
+        nle::interop::InteropReport report;
+        const NleStatus st = nle::interop::import_edl_file(input_edl_path_utf8, tl, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        if (st != NLE_OK) return st;
+        return nle::interop::copy_string_to_c_buf(tl.to_json(), timeline_json_buf, timeline_json_cap);
+    });
+}
+
+NleStatus nle_interop_edl_export(
+    const char* timeline_json_utf8,
+    const char* output_edl_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!timeline_json_utf8 || !output_edl_path_utf8) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropTimeline tl;
+        nle::interop::InteropReport report;
+        report.format = "edl";
+        report.direction = "export";
+        if (!nle::interop::InteropTimeline::from_json(timeline_json_utf8, tl)) {
+            report.ok = false;
+            report.summary = "Invalid timeline JSON payload";
+            if (report_json_buf && report_json_cap > 0) {
+                (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+            }
+            return NLE_ERR_PARSE;
+        }
+        const NleStatus st = nle::interop::export_edl_file(tl, output_edl_path_utf8, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        return st;
+    });
+}
+
+NleStatus nle_interop_prproj_import(
+    const char* input_prproj_path_utf8,
+    char* timeline_json_buf,
+    size_t timeline_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!input_prproj_path_utf8 || !timeline_json_buf || timeline_json_cap == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropTimeline tl;
+        nle::interop::InteropReport report;
+        const NleStatus st = nle::interop::import_prproj_file(input_prproj_path_utf8, tl, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        if (st != NLE_OK) return st;
+        return nle::interop::copy_string_to_c_buf(tl.to_json(), timeline_json_buf, timeline_json_cap);
+    });
+}
+
+NleStatus nle_interop_sesx_import(
+    const char* input_sesx_path_utf8,
+    char* session_json_buf,
+    size_t session_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!input_sesx_path_utf8 || !session_json_buf || session_json_cap == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropAudioSession sess;
+        nle::interop::InteropReport report;
+        const NleStatus st = nle::interop::import_sesx_file(input_sesx_path_utf8, sess, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        if (st != NLE_OK) return st;
+        return nle::interop::copy_string_to_c_buf(sess.to_json(), session_json_buf, session_json_cap);
+    });
+}
+
+NleStatus nle_interop_sesx_export(
+    const char* session_json_utf8,
+    const char* output_sesx_path_utf8,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!session_json_utf8 || !output_sesx_path_utf8) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::interop::InteropAudioSession sess;
+        nle::interop::InteropReport report;
+        report.format = "sesx";
+        report.direction = "export";
+        if (!nle::interop::InteropAudioSession::from_json(session_json_utf8, sess)) {
+            report.ok = false;
+            report.summary = "Invalid audio session JSON payload";
+            if (report_json_buf && report_json_cap > 0) {
+                (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+            }
+            return NLE_ERR_PARSE;
+        }
+        const NleStatus st = nle::interop::export_sesx_file(sess, output_sesx_path_utf8, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        return st;
+    });
+}
+
+NleStatus nle_interop_bwf_wav_export(
+    const char* output_wav_path_utf8,
+    const float* interleaved_stereo,
+    size_t frame_count,
+    uint32_t sample_rate,
+    uint64_t time_reference_samples,
+    const char* description_utf8
+) {
+    return ffi_guard([&]() -> NleStatus {
+        return nle::interop::export_bwf_wav_file(
+            output_wav_path_utf8,
+            interleaved_stereo,
+            frame_count,
+            sample_rate,
+            time_reference_samples,
+            description_utf8
+        );
+    });
+}
+
+NleStatus nle_interop_epr_import(
+    const char* input_epr_path_utf8,
+    char* preset_json_buf,
+    size_t preset_json_cap,
+    char* report_json_buf,
+    size_t report_json_cap
+) {
+    if (!input_epr_path_utf8 || !preset_json_buf || preset_json_cap == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        std::string preset_json;
+        nle::interop::InteropReport report;
+        const NleStatus st = nle::interop::import_epr_preset_file(input_epr_path_utf8, preset_json, report);
+        if (report_json_buf && report_json_cap > 0) {
+            (void)nle::interop::copy_string_to_c_buf(report.to_json(), report_json_buf, report_json_cap);
+        }
+        if (st != NLE_OK) return st;
+        return nle::interop::copy_string_to_c_buf(preset_json, preset_json_buf, preset_json_cap);
     });
 }
 

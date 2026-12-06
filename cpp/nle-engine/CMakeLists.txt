@@ -13,6 +13,8 @@ option(NLE_ENABLE_TSF "Enable TinySoundFont (.sf2) MIDI synthesis if tsf.h is pr
 option(NLE_ENABLE_STB_IMAGE_WRITE "Enable stb_image_write PNG encoding if stb_image_write.h is present" ON)
 option(NLE_ENABLE_STB_IMAGE "Enable stb_image PNG/JPG/BMP decoding if stb_image.h is present" ON)
 option(NLE_ENABLE_POCKETFFT "Enable PocketFFT STFT spectral analysis if pocketfft_hdronly.h is present" ON)
+option(NLE_ENABLE_PUGIXML "Enable pugixml XML parsing/serialization for Adobe interop if present" ON)
+option(NLE_ENABLE_MINIZ "Enable miniz Gzip/Zlib decompression for .prproj and PSD ZIP channels if present" ON)
 option(NLE_BUILD_TESTS "Build C++20 CTest unit tests" ON)
 
 # Locate optional FFmpeg development headers & libraries
@@ -96,6 +98,22 @@ if(NLE_ENABLE_POCKETFFT AND EXISTS "${NLE_POCKETFFT_INCLUDE_DIR}/pocketfft_hdron
     message(STATUS "[nle_engine] PocketFFT detected: ${NLE_POCKETFFT_INCLUDE_DIR}/pocketfft_hdronly.h")
 endif()
 
+# Locate optional pugixml (third_party/pugixml)
+set(NLE_PUGIXML_FOUND FALSE)
+set(NLE_PUGIXML_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/pugixml")
+if(NLE_ENABLE_PUGIXML AND EXISTS "${NLE_PUGIXML_DIR}/pugixml.hpp" AND EXISTS "${NLE_PUGIXML_DIR}/pugixml.cpp")
+    set(NLE_PUGIXML_FOUND TRUE)
+    message(STATUS "[nle_engine] pugixml detected: ${NLE_PUGIXML_DIR}/pugixml.hpp")
+endif()
+
+# Locate optional miniz (third_party/miniz)
+set(NLE_MINIZ_FOUND FALSE)
+set(NLE_MINIZ_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz")
+if(NLE_ENABLE_MINIZ AND EXISTS "${NLE_MINIZ_DIR}/miniz.h" AND EXISTS "${NLE_MINIZ_DIR}/miniz.c")
+    set(NLE_MINIZ_FOUND TRUE)
+    message(STATUS "[nle_engine] miniz detected: ${NLE_MINIZ_DIR}/miniz.h")
+endif()
+
 add_library(nle_engine STATIC
     src/eval/timeline_eval.cpp
     src/media/media_engine.cpp
@@ -114,6 +132,13 @@ add_library(nle_engine STATIC
     src/encoder/encoder_engine.cpp
     src/encoder/fanout_batch.cpp
     src/encoder/watch_folder_poller.cpp
+    src/interop/interop_common.cpp
+    src/interop/psd_codec.cpp
+    src/interop/fcp7_xml.cpp
+    src/interop/edl_codec.cpp
+    src/interop/prproj_importer.cpp
+    src/interop/sesx_codec.cpp
+    src/interop/epr_importer.cpp
     src/c_api.cpp
 )
 
@@ -173,6 +198,24 @@ if(NLE_POCKETFFT_FOUND)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set_source_files_properties(src/audio/spectral_engine.cpp PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized")
         set_source_files_properties(src/audio/spectral_processor.cpp PROPERTIES COMPILE_OPTIONS "-Wno-maybe-uninitialized")
+    endif()
+endif()
+
+if(NLE_PUGIXML_FOUND)
+    target_sources(nle_engine PRIVATE "${NLE_PUGIXML_DIR}/pugixml.cpp")
+    target_compile_definitions(nle_engine PRIVATE NLE_HAS_PUGIXML=1)
+    target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_PUGIXML_DIR})
+    if(NOT MSVC)
+        set_source_files_properties("${NLE_PUGIXML_DIR}/pugixml.cpp" PROPERTIES COMPILE_OPTIONS "-w")
+    endif()
+endif()
+
+if(NLE_MINIZ_FOUND)
+    target_sources(nle_engine PRIVATE "${NLE_MINIZ_DIR}/miniz.c")
+    target_compile_definitions(nle_engine PRIVATE NLE_HAS_MINIZ=1 MINIZ_NO_STDIO=0)
+    target_include_directories(nle_engine SYSTEM PRIVATE ${NLE_MINIZ_DIR})
+    if(NOT MSVC)
+        set_source_files_properties("${NLE_MINIZ_DIR}/miniz.c" PROPERTIES COMPILE_OPTIONS "-w")
     endif()
 endif()
 
@@ -262,6 +305,26 @@ if(NLE_BUILD_TESTS)
         foreach(_dll ${_ffmpeg_runtime_dlls})
             add_custom_command(TARGET nle_spectral_processor_tests POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_spectral_processor_tests>"
+            )
+        endforeach()
+    endif()
+
+    add_executable(nle_interop_tests tests/test_interop.cpp)
+    target_link_libraries(nle_interop_tests PRIVATE nle_engine)
+    target_include_directories(nle_interop_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(nle_interop_tests PRIVATE /std:c++20 /W4 /EHsc)
+    else()
+        target_compile_options(nle_interop_tests PRIVATE -Wall -Wextra -Wpedantic)
+        if(MINGW)
+            target_link_options(nle_interop_tests PRIVATE -static-libgcc -static-libstdc++)
+        endif()
+    endif()
+    add_test(NAME nle_interop_tests COMMAND nle_interop_tests)
+    if(WIN32 AND NLE_FFMPEG_FOUND AND NOT "${NLE_FFMPEG_BIN_DIR}" STREQUAL "")
+        foreach(_dll ${_ffmpeg_runtime_dlls})
+            add_custom_command(TARGET nle_interop_tests POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_dll}" "$<TARGET_FILE_DIR:nle_interop_tests>"
             )
         endforeach()
     endif()

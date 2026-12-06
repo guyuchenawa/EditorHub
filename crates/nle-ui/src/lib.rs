@@ -172,6 +172,7 @@ mod tests {
                 plugin_test_results: Default::default(),
                 bundle_budget_note: "102.5 MiB / 400 MiB (PASS)".into(),
             },
+            last_interop_report: None,
         }
     }
 
@@ -1060,5 +1061,41 @@ mod tests {
         assert!(ui_state.is_settings_open());
         press_key(&ctx, &mut ui_state, &snap, egui::Key::Escape);
         assert!(!ui_state.is_settings_open());
+    }
+
+    #[test]
+    fn s16_adobe_interop_compatibility_report_displays_warnings_and_dismisses() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let project = Project::new("Adobe UI");
+        let mut snap = base_snapshot(&project);
+        snap.last_interop_report = Some(nle_core::InteropReport {
+            format: "prproj".into(),
+            direction: "import".into(),
+            ok: true,
+            summary: "Imported PR Trailer (2 clips)".into(),
+            warnings: vec!["Unsupported Premiere proprietary effect skipped: Lumetri Color".into()],
+        });
+
+        let ctx = egui::Context::default();
+        let make_in = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(make_in(), |ctx| ui_state.render(ctx, &snap));
+        let out = ctx.run(make_in(), |ctx| ui_state.render(ctx, &snap));
+        assert!(
+            find_text_center(&out.shapes, "Lumetri Color").is_some(),
+            "Interop compatibility warning should be visible on screen"
+        );
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::InteropDismiss));
+        assert!(matches!(
+            rx.try_recv().expect("expected DismissInteropReport"),
+            UiCommand::DismissInteropReport
+        ));
     }
 }

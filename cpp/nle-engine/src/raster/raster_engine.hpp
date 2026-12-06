@@ -73,6 +73,15 @@ public:
     uint32_t height() const noexcept { return height_; }
     size_t layer_count() const noexcept { return layers_.size(); }
     size_t allocated_tile_count() const noexcept;
+    const std::vector<SparseLayer>& layers() const noexcept { return layers_; }
+    std::vector<SparseLayer>& mutable_layers() noexcept { return layers_; }
+    void reset_layers_for_import() {
+        layers_.clear();
+        undo_stack_.clear();
+        redo_stack_.clear();
+        next_layer_id_ = 1;
+    }
+    uint32_t allocate_layer_id() noexcept { return next_layer_id_++; }
 
     uint32_t add_layer(const std::string& name);
     NleStatus remove_layer(uint32_t layer_index);

@@ -1,5 +1,6 @@
 ﻿//! Memory-safe RAII Rust wrapper over the C++20 `nle-engine` C ABI (`nle_engine_c_api.h`).
 
+pub mod interop;
 pub mod sys;
 
 use std::ffi::{c_char, CStr, CString};
@@ -1641,6 +1642,14 @@ impl Drop for RasterDocument {
 }
 
 impl RasterDocument {
+    pub(crate) fn from_raw(raw: NonNull<sys::NleRasterDocHandle>) -> Self {
+        Self { raw }
+    }
+
+    pub(crate) fn as_raw_ptr(&mut self) -> *mut sys::NleRasterDocHandle {
+        self.raw.as_ptr()
+    }
+
     pub fn new(width: u32, height: u32) -> Result<Self, EngineError> {
         let mut raw: *mut sys::NleRasterDocHandle = ptr::null_mut();
         check_status(unsafe { sys::nle_raster_create(width, height, &mut raw) })?;
