@@ -110,6 +110,11 @@ impl PreviewCacheKey {
                 h = h.wrapping_mul(0x100000001b3);
             }
         };
+        mix(&transform.pos_x.to_bits().to_le_bytes());
+        mix(&transform.pos_y.to_bits().to_le_bytes());
+        mix(&transform.scale_x.to_bits().to_le_bytes());
+        mix(&transform.scale_y.to_bits().to_le_bytes());
+        mix(&transform.rotation_deg.to_bits().to_le_bytes());
         mix(&g.exposure.to_bits().to_le_bytes());
         mix(&g.contrast.to_bits().to_le_bytes());
         mix(&g.highlights.to_bits().to_le_bytes());
@@ -4534,6 +4539,50 @@ impl AppController {
                         }
                     }
 
+                    // Wave-7 / M5A: C++20 2D Affine Transform + 4-Edge Crop
+                    if let Some(clip) = self.project.active_sequence().clip(clip_id) {
+                        let xf = &clip.transform;
+                        let has_xform = eval_xform.pos_x.abs() > 1e-4
+                            || eval_xform.pos_y.abs() > 1e-4
+                            || (eval_xform.scale_x - 1.0).abs() > 1e-4
+                            || (eval_xform.scale_y - 1.0).abs() > 1e-4
+                            || eval_xform.rotation_deg.abs() > 1e-4
+                            || xf.crop_left > 1e-4
+                            || xf.crop_right > 1e-4
+                            || xf.crop_top > 1e-4
+                            || xf.crop_bottom > 1e-4;
+                        if has_xform {
+                            let mut canvas = vec![0u8; rgba.len()];
+                            for px in canvas.chunks_exact_mut(4) {
+                                px[3] = 255;
+                            }
+                            let _ = nle_engine_ffi::composite_transform_rgba8(
+                                &rgba,
+                                frame_w,
+                                frame_h,
+                                &mut canvas,
+                                frame_w,
+                                frame_h,
+                                nle_engine_ffi::TransformCompositeParams {
+                                    pos_x: eval_xform.pos_x,
+                                    pos_y: eval_xform.pos_y,
+                                    scale_x: eval_xform.scale_x,
+                                    scale_y: eval_xform.scale_y,
+                                    rotation_deg: eval_xform.rotation_deg,
+                                    anchor_x: xf.anchor_x,
+                                    anchor_y: xf.anchor_y,
+                                    crop_left: xf.crop_left,
+                                    crop_right: xf.crop_right,
+                                    crop_top: xf.crop_top,
+                                    crop_bottom: xf.crop_bottom,
+                                    opacity: 1.0,
+                                    blend_mode: 0,
+                                },
+                            );
+                            rgba = canvas;
+                        }
+                    }
+
                     // Wave-7: Per-clip FX stack + Transitions
                     if let Some(clip) = self.project.active_sequence().clip(clip_id) {
                         for fx in &clip.effects {
@@ -7813,6 +7862,33 @@ DOMAIN_MAX 1.0 1.0 1.0
         let out_bytes = ctrl.build_snapshot().preview_frame.unwrap().rgba;
         let avg_luma: u64 = out_bytes.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>() / (out_bytes.len() as u64 / 4);
         assert!(avg_luma < 80, "DipToBlack near end should darken frame, got avg_luma={avg_luma}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m5a_live_preview_applies_2d_transform_crop_and_rotation() {
+        let dir = make_temp_project_dir("m5a_xform");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+        let cid = ctrl.project.active_sequence().tracks[0].clips[0].id;
+
+        let base_bytes = ctrl.build_snapshot().preview_frame.unwrap().rgba;
+
+        let mut xf = ctrl.project.active_sequence().clip(cid).unwrap().transform.clone();
+        xf.pos_x = 0.25;
+        xf.crop_left = 0.25;
+        xf.rotation_deg = 15.0;
+        ctrl.cmd_tx
+            .send(UiCommand::ClipSetTransformFull {
+                clip_id: cid,
+                transform: xf,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+
+        let xform_bytes = ctrl.build_snapshot().preview_frame.unwrap().rgba;
+        assert_ne!(*base_bytes, *xform_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

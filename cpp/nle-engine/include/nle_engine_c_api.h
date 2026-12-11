@@ -1661,6 +1661,32 @@ NleStatus nle_proc_apply_transition_rgba8(
     uint32_t height
 );
 
+typedef struct NleTransformCompositeParams {
+    float pos_x;
+    float pos_y;
+    float scale_x;
+    float scale_y;
+    float rotation_deg;
+    float anchor_x;
+    float anchor_y;
+    float crop_left;
+    float crop_right;
+    float crop_top;
+    float crop_bottom;
+    float opacity;
+    uint32_t blend_mode;
+} NleTransformCompositeParams;
+
+NleStatus nle_proc_composite_transform_rgba8(
+    const uint8_t* src_rgba,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_rgba,
+    uint32_t dst_w,
+    uint32_t dst_h,
+    const NleTransformCompositeParams* params
+);
+
 #ifdef __cplusplus
 }
 #endif

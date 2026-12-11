@@ -276,7 +276,7 @@
 - [x] **M3**: Full `PreviewCacheKey` (`extra_hash`), `transition_out`, and `exposure`/`contrast` live preview.
 - [x] **M4**: Timeline audio waveforms, clip status badges, FX drag-and-drop, and `< 8ms` UI frame budget test.
 - [ ] **M5–M6**: C++20 `transform_compositor`, Wave-5/6/7 audit & fuzz tests, full 8-stage gate, `< 400 MiB` repackaging & `docs/SESSION_7H_REPORT.md`.
-- [ ] **CURSOR_05** ([specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md](specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md)): C++20 2D affine transform & 10-mode blend compositor + CTest.
+- [x] **CURSOR_05** ([specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md](specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md)): C++20 2D affine transform & 10-mode blend compositor + CTest (`nle_transform_compositor_tests`, `9/9` CTests PASS) + Rust FFI & live preview.
 - [ ] **CURSOR_06** ([specs/CURSOR_06_wave567_security_audit_and_fuzz.md](specs/CURSOR_06_wave567_security_audit_and_fuzz.md)): Wave-5/6/7 four-redline audit & fuzz/boundary tests.
 - [ ] **CURSOR_07** ([specs/CURSOR_07_fx_presets_and_interop_stress.md](specs/CURSOR_07_fx_presets_and_interop_stress.md)): FX preset JSONs & Adobe interop stress tests.
 - [ ] **CURSOR_08** ([specs/CURSOR_08_ui_perf_and_e2e_hardening.md](specs/CURSOR_08_ui_perf_and_e2e_hardening.md)): UI performance & layout stress tests.

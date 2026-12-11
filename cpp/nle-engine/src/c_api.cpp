@@ -1,6 +1,7 @@
 #include "nle_engine_c_api.h"
 
 #include "processing/fx_kernels.hpp"
+#include "processing/transform_compositor.hpp"
 #include "audio/beat_detector.hpp"
 #include "audio/audio_engine.hpp"
 #include "audio/spectral_engine.hpp"
@@ -2637,6 +2638,37 @@ NleStatus nle_proc_apply_transition_rgba8(
     return ffi_guard([&]() -> NleStatus {
         return nle::processing::apply_transition_rgba8(
             transition_kind, progress, from_rgba, to_rgba, out_rgba, width, height);
+    });
+}
+
+NleStatus nle_proc_composite_transform_rgba8(
+    const uint8_t* src_rgba,
+    uint32_t src_w,
+    uint32_t src_h,
+    uint8_t* dst_rgba,
+    uint32_t dst_w,
+    uint32_t dst_h,
+    const NleTransformCompositeParams* params) {
+    if (!src_rgba || !dst_rgba || !params || src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::processing::TransformCompositeParams p;
+        p.pos_x = params->pos_x;
+        p.pos_y = params->pos_y;
+        p.scale_x = params->scale_x;
+        p.scale_y = params->scale_y;
+        p.rotation_deg = params->rotation_deg;
+        p.anchor_x = params->anchor_x;
+        p.anchor_y = params->anchor_y;
+        p.crop_left = params->crop_left;
+        p.crop_right = params->crop_right;
+        p.crop_top = params->crop_top;
+        p.crop_bottom = params->crop_bottom;
+        p.opacity = params->opacity;
+        p.blend_mode = params->blend_mode;
+        return nle::processing::composite_transform_rgba8(
+            src_rgba, src_w, src_h, dst_rgba, dst_w, dst_h, p);
     });
 }
 

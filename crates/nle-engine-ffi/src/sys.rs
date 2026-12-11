@@ -1631,3 +1631,33 @@ pub struct NleEncoderJobTelemetry {
     pub selected_encoder: [c_char; 32],
     pub error_message: [c_char; 192],
 }
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleTransformCompositeParams {
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub rotation_deg: f32,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub crop_left: f32,
+    pub crop_right: f32,
+    pub crop_top: f32,
+    pub crop_bottom: f32,
+    pub opacity: f32,
+    pub blend_mode: u32,
+}
+
+extern "C" {
+    pub fn nle_proc_composite_transform_rgba8(
+        src_rgba: *const u8,
+        src_w: u32,
+        src_h: u32,
+        dst_rgba: *mut u8,
+        dst_w: u32,
+        dst_h: u32,
+        params: *const NleTransformCompositeParams,
+    ) -> NleStatus;
+}

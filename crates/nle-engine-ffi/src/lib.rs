@@ -64,6 +64,85 @@ pub fn apply_transition_rgba8(
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct TransformCompositeParams {
+    pub pos_x: f32,
+    pub pos_y: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub rotation_deg: f32,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub crop_left: f32,
+    pub crop_right: f32,
+    pub crop_top: f32,
+    pub crop_bottom: f32,
+    pub opacity: f32,
+    pub blend_mode: u32,
+}
+
+impl Default for TransformCompositeParams {
+    fn default() -> Self {
+        Self {
+            pos_x: 0.0,
+            pos_y: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation_deg: 0.0,
+            anchor_x: 0.5,
+            anchor_y: 0.5,
+            crop_left: 0.0,
+            crop_right: 0.0,
+            crop_top: 0.0,
+            crop_bottom: 0.0,
+            opacity: 1.0,
+            blend_mode: 0,
+        }
+    }
+}
+
+pub fn composite_transform_rgba8(
+    src_rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_rgba: &mut [u8],
+    dst_w: u32,
+    dst_h: u32,
+    params: TransformCompositeParams,
+) -> Result<(), EngineError> {
+    let need_src = (src_w as usize) * (src_h as usize) * 4;
+    let need_dst = (dst_w as usize) * (dst_h as usize) * 4;
+    if src_rgba.len() < need_src || dst_rgba.len() < need_dst {
+        return Err(EngineError::InvalidArg);
+    }
+    let c_params = sys::NleTransformCompositeParams {
+        pos_x: params.pos_x,
+        pos_y: params.pos_y,
+        scale_x: params.scale_x,
+        scale_y: params.scale_y,
+        rotation_deg: params.rotation_deg,
+        anchor_x: params.anchor_x,
+        anchor_y: params.anchor_y,
+        crop_left: params.crop_left,
+        crop_right: params.crop_right,
+        crop_top: params.crop_top,
+        crop_bottom: params.crop_bottom,
+        opacity: params.opacity,
+        blend_mode: params.blend_mode,
+    };
+    check_status(unsafe {
+        sys::nle_proc_composite_transform_rgba8(
+            src_rgba.as_ptr(),
+            src_w,
+            src_h,
+            dst_rgba.as_mut_ptr(),
+            dst_w,
+            dst_h,
+            &c_params,
+        )
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct BeatMarker {
     pub time_sec: f64,
     pub strength: f32,
@@ -2908,5 +2987,34 @@ LUT_3D_SIZE 2
         assert!(done, "encoder job should complete");
         assert!(out_mp4.exists());
         let _ = std::fs::remove_file(&out_mp4);
+    }
+
+    #[test]
+    fn composite_transform_handles_translate_crop_and_blend_modes() {
+        let w = 16u32;
+        let h = 16u32;
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for px in src.chunks_exact_mut(4) {
+            px[0] = 200;
+            px[1] = 100;
+            px[2] = 50;
+            px[3] = 255;
+        }
+        let mut dst = vec![0u8; (w * h * 4) as usize];
+        composite_transform_rgba8(
+            &src,
+            w,
+            h,
+            &mut dst,
+            w,
+            h,
+            TransformCompositeParams {
+                crop_left: 0.5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(dst[(8 * w as usize + 2) * 4], 0);
+        assert_eq!(dst[(8 * w as usize + 12) * 4], 200);
     }
 }
