@@ -1,0 +1,11 @@
+{
+  "name": "Clean Luma Key",
+  "effects": [
+    {
+      "kind": "LumaKey",
+      "name": "Luma Key",
+      "enabled": true,
+      "params": { "threshold": 0.18, "softness": 0.08 }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "Retro Film Grain",
+  "effects": [
+    {
+      "kind": "FilmGrain",
+      "name": "Grain",
+      "enabled": true,
+      "params": { "amount": 0.28, "size": 1.4 }
+    },
+    {
+      "kind": "ChromaticAberration",
+      "name": "Retro Fringe",
+      "enabled": true,
+      "params": { "shift_px": 2.5 }
+    }
+  ]
+}

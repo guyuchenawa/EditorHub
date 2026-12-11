@@ -1,0 +1,17 @@
+{
+  "name": "Cinema Vignette Glow",
+  "effects": [
+    {
+      "kind": "Vignette",
+      "name": "Cinema Vignette",
+      "enabled": true,
+      "params": { "amount": 0.55, "feather": 0.62, "roundness": 0.5 }
+    },
+    {
+      "kind": "GlowBloom",
+      "name": "Highlight Glow",
+      "enabled": true,
+      "params": { "threshold": 0.72, "intensity": 0.48, "radius": 8.0 }
+    }
+  ]
+}

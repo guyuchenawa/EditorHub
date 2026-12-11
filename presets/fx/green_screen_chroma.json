@@ -1,0 +1,12 @@
+{
+  "name": "Green Screen Chroma",
+  "effects": [
+    {
+      "kind": "ChromaKey",
+      "name": "Green Screen",
+      "enabled": true,
+      "params": { "tolerance": 0.22, "softness": 0.12, "spill": 0.65 },
+      "color_rgba": [0, 220, 0, 255]
+    }
+  ]
+}

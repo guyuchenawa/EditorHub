@@ -1,0 +1,11 @@
+{
+  "name": "Sharp Portrait USM",
+  "effects": [
+    {
+      "kind": "UsmSharpen",
+      "name": "Portrait Sharpen",
+      "enabled": true,
+      "params": { "amount": 1.35, "radius": 1.2 }
+    }
+  ]
+}
