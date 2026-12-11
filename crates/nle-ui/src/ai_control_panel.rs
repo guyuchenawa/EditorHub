@@ -3,9 +3,22 @@ use egui::{Align, CornerRadius, Frame, Layout, RichText, Ui};
 use nle_core::{AiExecutionMode, ModelRole};
 
 use crate::commands::{UiCommand, UiSnapshot};
-use crate::i18n::{t, Key as I18nKey};
+use crate::i18n::{active_locale, t, Key as I18nKey, Locale};
 use crate::theme::{FluentPalette, LayoutMetrics};
 use crate::widgets::{hairline_divider, panel_section_header, primary_cta_button, secondary_button};
+
+fn role_label(role: ModelRole, is_zh: bool) -> &'static str {
+    match (role, is_zh) {
+        (ModelRole::AgentLlm, true) => "主控模型",
+        (ModelRole::VideoGen, true) => "视频生成",
+        (ModelRole::ImageGen, true) => "图像生成",
+        (ModelRole::AudioGen, true) => "音频生成",
+        (ModelRole::AgentLlm, false) => "AgentLlm",
+        (ModelRole::VideoGen, false) => "VideoGen",
+        (ModelRole::ImageGen, false) => "ImageGen",
+        (ModelRole::AudioGen, false) => "AudioGen",
+    }
+}
 
 pub struct AiControlPanelState {
     pub selected_provider_idx: usize,
@@ -36,6 +49,7 @@ pub fn render_ai_control_panel(
     panel_section_header(ui, t(I18nKey::AiControlTab));
     ui.add_space(4.0);
 
+    let is_zh = active_locale() == Locale::ZhCn;
     let providers = &snap.settings.model_control.providers;
     if providers.is_empty() {
         ui.label(RichText::new("No model providers configured.").color(FluentPalette::TEXT_MUTED));
@@ -131,7 +145,7 @@ pub fn render_ai_control_panel(
 
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_id_salt("ai_ctrl_role")
-                        .selected_text(format!("{:?}", state.selected_role))
+                        .selected_text(role_label(state.selected_role, is_zh))
                         .width(88.0)
                         .show_ui(ui, |ui| {
                             for r in [
@@ -140,7 +154,7 @@ pub fn render_ai_control_panel(
                                 ModelRole::ImageGen,
                                 ModelRole::AudioGen,
                             ] {
-                                ui.selectable_value(&mut state.selected_role, r, format!("{r:?}"));
+                                ui.selectable_value(&mut state.selected_role, r, role_label(r, is_zh));
                             }
                         });
                     egui::ComboBox::from_id_salt("ai_ctrl_model_slot")
@@ -192,15 +206,27 @@ pub fn render_ai_control_panel(
                     egui::TextEdit::multiline(&mut state.prompt_draft)
                         .desired_rows(3)
                         .desired_width(ui.available_width())
-                        .hint_text("e.g. Add vignette + fade in to selected clip"),
+                        .hint_text(if is_zh {
+                            "例如：给选中片段添加暗角和淡入"
+                        } else {
+                            "e.g. Add vignette + fade in to selected clip"
+                        }),
                 );
 
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    for (label, prompt) in [
-                        ("Vignette + Fade", "Add vignette and cross dissolve fade in to selected clip"),
-                        ("Adj + Cool", "Add adjustment track and apply cool color grade"),
-                    ] {
+                    let presets = if is_zh {
+                        [
+                            ("电影暗角 + 淡入", "给选中片段添加电影暗角和交叉溶解淡入"),
+                            ("调整轨 + 冷色调", "新建调整轨并应用冷色调"),
+                        ]
+                    } else {
+                        [
+                            ("Vignette + Fade", "Add vignette and cross dissolve fade in to selected clip"),
+                            ("Adj + Cool", "Add adjustment track and apply cool color grade"),
+                        ]
+                    };
+                    for (label, prompt) in presets {
                         if ui.small_button(label).clicked() {
                             state.prompt_draft = prompt.to_string();
                         }

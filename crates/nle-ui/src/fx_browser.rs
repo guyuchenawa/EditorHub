@@ -26,25 +26,30 @@ pub fn render_fx_browser(
     panel_section_header(ui, t(I18nKey::EffectsBrowserTitle));
     ui.add_space(4.0);
 
+    let is_zh = active_locale() == Locale::ZhCn;
     ui.add(
         egui::TextEdit::singleline(&mut state.search)
             .desired_width(ui.available_width())
-            .hint_text("Search FX / Transitions..."),
+            .hint_text(if is_zh {
+                "搜索特效 / 转场..."
+            } else {
+                "Search FX / Transitions..."
+            }),
     );
     ui.add_space(4.0);
 
     ui.horizontal_wrapped(|ui| {
         if ui
-            .selectable_label(state.category.is_none(), "All")
+            .selectable_label(state.category.is_none(), if is_zh { "全部" } else { "All" })
             .clicked()
         {
             state.category = None;
         }
         for (cat, label) in [
-            (EffectCategory::BlurSharpen, "Blur"),
-            (EffectCategory::StylizeGlow, "Stylize"),
-            (EffectCategory::KeyingMask, "Keying"),
-            (EffectCategory::Distort, "Distort"),
+            (EffectCategory::BlurSharpen, if is_zh { "模糊锐化" } else { "Blur" }),
+            (EffectCategory::StylizeGlow, if is_zh { "风格光效" } else { "Stylize" }),
+            (EffectCategory::KeyingMask, if is_zh { "抠像遮罩" } else { "Keying" }),
+            (EffectCategory::Distort, if is_zh { "画面变形" } else { "Distort" }),
         ] {
             if ui
                 .selectable_label(state.category == Some(cat), label)
@@ -119,20 +124,21 @@ pub fn render_fx_browser(
                 .color(FluentPalette::TEXT_SECONDARY),
         );
         ui.add_space(4.0);
-        for (kind, label) in [
-            (TransitionKind::CrossDissolve, "Cross Dissolve"),
-            (TransitionKind::DipToBlack, "Dip to Black"),
-            (TransitionKind::DipToWhite, "Dip to White"),
-            (TransitionKind::Wipe, "Wipe"),
-            (TransitionKind::PushSlide, "Push / Slide"),
+        for (kind, label_en, label_zh) in [
+            (TransitionKind::CrossDissolve, "Cross Dissolve", "交叉溶解"),
+            (TransitionKind::DipToBlack, "Dip to Black", "黑场过渡"),
+            (TransitionKind::DipToWhite, "Dip to White", "白场过渡"),
+            (TransitionKind::Wipe, "Wipe", "划像"),
+            (TransitionKind::PushSlide, "Push / Slide", "推拉"),
         ] {
-            if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) {
+            let label = if is_zh { label_zh } else { label_en };
+            if !q.is_empty() && !label.to_ascii_lowercase().contains(&q) && !label_en.to_ascii_lowercase().contains(&q) {
                 continue;
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new(label).size(LayoutMetrics::CAPTION_SIZE));
                 if let Some(cid) = selected_clip {
-                    if ui.small_button("In").clicked() {
+                    if ui.small_button(if is_zh { "入" } else { "In" }).clicked() {
                         let _ = cmd_tx.send(UiCommand::ClipSetTransition {
                             clip_id: cid,
                             is_in: true,
@@ -142,7 +148,7 @@ pub fn render_fx_browser(
                             }),
                         });
                     }
-                    if ui.small_button("Out").clicked() {
+                    if ui.small_button(if is_zh { "出" } else { "Out" }).clicked() {
                         let _ = cmd_tx.send(UiCommand::ClipSetTransition {
                             clip_id: cid,
                             is_in: false,

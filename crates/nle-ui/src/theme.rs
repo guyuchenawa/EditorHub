@@ -163,6 +163,19 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     style.spacing.icon_width = 14.0;
     style.spacing.icon_spacing = 6.0;
 
+    let mut scroll = egui::style::ScrollStyle::floating();
+    scroll.bar_width = 5.0;
+    scroll.floating_width = 2.0;
+    scroll.floating_allocated_width = 0.0;
+    scroll.foreground_color = false;
+    scroll.dormant_background_opacity = 0.0;
+    scroll.active_background_opacity = 0.0;
+    scroll.interact_background_opacity = 0.12;
+    scroll.dormant_handle_opacity = 0.0;
+    scroll.active_handle_opacity = 0.35;
+    scroll.interact_handle_opacity = 0.65;
+    style.spacing.scroll = scroll;
+
     // Strict Typography Scale
     style.text_styles.insert(
         TextStyle::Heading,

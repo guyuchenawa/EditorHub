@@ -869,7 +869,7 @@ impl NleWorkspaceUi {
             .show_separator_line(true)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.spacing_mut().item_spacing.x = 3.0;
 
                     // Unified 1.5px Vector Ghost Tool Strip
                     for (tool, icon, tip) in [
@@ -1860,28 +1860,19 @@ impl NleWorkspaceUi {
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
-                // Recessed Segmented Control for right-panel tabs + compact Close button
+                // 2-row Recessed Segmented Control for right-panel tabs (no horizontal scroll/clipping)
                 ui.horizontal(|ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt("right_tabs_scroll")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .max_width((ui.available_width() - 28.0).max(120.0))
-                        .show(ui, |ui| {
-                            segmented_control(
-                                ui,
-                                "right_panel_tabs",
-                                &mut self.right_tab,
-                                &[
-                                    (RightPanelTab::AiPlugins, None, t(I18nKey::AiTab)),
-                                    (RightPanelTab::AiControl, None, t(I18nKey::AiControlTab)),
-                                    (RightPanelTab::Effects, None, t(I18nKey::EffectsTab)),
-                                    (RightPanelTab::AudioMixer, None, t(I18nKey::Mixer)),
-                                    (RightPanelTab::Subtitles, None, t(I18nKey::CaptionsTab)),
-                                    (RightPanelTab::SmartCut, None, t(I18nKey::SmartCut)),
-                                    (RightPanelTab::Ecosystem, None, t(I18nKey::EcosystemTab)),
-                                ],
-                            );
-                        });
+                    segmented_control(
+                        ui,
+                        "right_panel_tabs_r1",
+                        &mut self.right_tab,
+                        &[
+                            (RightPanelTab::AiPlugins, None, t(I18nKey::AiTab)),
+                            (RightPanelTab::AiControl, None, t(I18nKey::AiControlTab)),
+                            (RightPanelTab::Effects, None, t(I18nKey::EffectsTab)),
+                            (RightPanelTab::AudioMixer, None, t(I18nKey::Mixer)),
+                        ],
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ghost_icon_button(ui, Icon::Close, false, true, t(I18nKey::ClosePanel))
                             .clicked()
@@ -1889,6 +1880,19 @@ impl NleWorkspaceUi {
                             self.show_right_panel = false;
                         }
                     });
+                });
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    segmented_control(
+                        ui,
+                        "right_panel_tabs_r2",
+                        &mut self.right_tab,
+                        &[
+                            (RightPanelTab::Subtitles, None, t(I18nKey::CaptionsTab)),
+                            (RightPanelTab::SmartCut, None, t(I18nKey::SmartCut)),
+                            (RightPanelTab::Ecosystem, None, t(I18nKey::EcosystemTab)),
+                        ],
+                    );
                 });
                 hairline_divider(ui);
 
@@ -1937,7 +1941,7 @@ impl NleWorkspaceUi {
                         .size(LayoutMetrics::CAPTION_SIZE)
                         .color(FluentPalette::TEXT_MUTED),
                 );
-                ui.add_space(8.0);
+                ui.add_space(4.0);
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     // Generation Mode segmented switcher
@@ -2151,19 +2155,32 @@ impl NleWorkspaceUi {
                     });
                 }
                 ui.add_space(6.0);
+                let is_zh = i18n::active_locale() == Locale::ZhCn;
                 ui.label(
-                    RichText::new(format!(
-                        "{:.1} BPM · {} beats",
-                        snap.detected_bpm,
-                        snap.beat_markers.len()
-                    ))
+                    RichText::new(if is_zh {
+                        format!("{:.1} BPM · {} 个节拍", snap.detected_bpm, snap.beat_markers.len())
+                    } else {
+                        format!("{:.1} BPM · {} beats", snap.detected_bpm, snap.beat_markers.len())
+                    })
                     .monospace()
                     .size(LayoutMetrics::CAPTION_SIZE)
                     .color(FluentPalette::TEXT_SECONDARY),
                 );
                 ui.add_space(8.0);
+                let interval_label = |iv: nle_core::BeatSyncInterval| -> &'static str {
+                    match (iv, is_zh) {
+                        (nle_core::BeatSyncInterval::Every1Beat, true) => "每 1 拍",
+                        (nle_core::BeatSyncInterval::Every2Beats, true) => "每 2 拍",
+                        (nle_core::BeatSyncInterval::Every4Beats, true) => "每 4 拍",
+                        (nle_core::BeatSyncInterval::DownbeatsOnly, true) => "仅重拍",
+                        (nle_core::BeatSyncInterval::Every1Beat, false) => "Every 1 Beat",
+                        (nle_core::BeatSyncInterval::Every2Beats, false) => "Every 2 Beats",
+                        (nle_core::BeatSyncInterval::Every4Beats, false) => "Every 4 Beats",
+                        (nle_core::BeatSyncInterval::DownbeatsOnly, false) => "Downbeats Only",
+                    }
+                };
                 egui::ComboBox::from_id_salt("smart_cut_beat_interval")
-                    .selected_text(format!("{:?}", self.smart_cut_interval))
+                    .selected_text(interval_label(self.smart_cut_interval))
                     .show_ui(ui, |ui| {
                         for iv in [
                             nle_core::BeatSyncInterval::Every1Beat,
@@ -2171,7 +2188,7 @@ impl NleWorkspaceUi {
                             nle_core::BeatSyncInterval::Every4Beats,
                             nle_core::BeatSyncInterval::DownbeatsOnly,
                         ] {
-                            ui.selectable_value(&mut self.smart_cut_interval, iv, format!("{iv:?}"));
+                            ui.selectable_value(&mut self.smart_cut_interval, iv, interval_label(iv));
                         }
                     });
                 ui.add_space(8.0);
@@ -2227,11 +2244,13 @@ impl NleWorkspaceUi {
                     .iter()
                     .map(|(s, e)| seconds_from_ticks((e - s).max(0)))
                     .sum();
+                let is_zh = i18n::active_locale() == Locale::ZhCn;
                 ui.label(
-                    RichText::new(format!(
-                        "{} silences · -{saved_sec:.2}s",
-                        snap.detected_silences.len()
-                    ))
+                    RichText::new(if is_zh {
+                        format!("{} 段静音 · 节省 {saved_sec:.2}s", snap.detected_silences.len())
+                    } else {
+                        format!("{} silences · -{saved_sec:.2}s", snap.detected_silences.len())
+                    })
                     .monospace()
                     .size(LayoutMetrics::CAPTION_SIZE)
                     .color(FluentPalette::TEXT_SECONDARY),
@@ -2287,8 +2306,13 @@ impl NleWorkspaceUi {
 
     fn render_audio_mixer_tab(&self, ui: &mut Ui, snap: &UiSnapshot) {
         panel_section_header(ui, t(I18nKey::AudioMixer));
+        let is_zh = i18n::active_locale() == Locale::ZhCn;
         ui.label(
-            RichText::new("48 kHz Lock-Free C++20 · 3-Band EQ · Comp · Denoise")
+            RichText::new(if is_zh {
+                "48 kHz 无锁 C++20 · 三段均衡 · 压缩 · 降噪"
+            } else {
+                "48 kHz Lock-Free C++20 · 3-Band EQ · Comp · Denoise"
+            })
                 .size(LayoutMetrics::CAPTION_SIZE)
                 .color(FluentPalette::TEXT_MUTED),
         );
@@ -3176,24 +3200,25 @@ impl NleWorkspaceUi {
                         });
                         // Track header context menu & bottom-edge drag height resize
                         let hdr_resp = ui.interact(header_rect, ui.id().with(("track_hdr_ctx", track.id)), Sense::click());
+                        let is_zh_ctx = i18n::active_locale() == Locale::ZhCn;
                         hdr_resp.context_menu(|ui| {
-                            if ui.button("Insert Video Above").clicked() {
+                            if ui.button(if is_zh_ctx { "上方插入视频轨" } else { "Insert Video Above" }).clicked() {
                                 self.emit(UiCommand::TrackInsertAt { index: t_idx, name: "V+".into(), kind: TrackKind::Video });
                                 ui.close_menu();
                             }
-                            if ui.button("Insert Audio Below").clicked() {
+                            if ui.button(if is_zh_ctx { "下方插入音频轨" } else { "Insert Audio Below" }).clicked() {
                                 self.emit(UiCommand::TrackInsertAt { index: t_idx + 1, name: "A+".into(), kind: TrackKind::Audio });
                                 ui.close_menu();
                             }
-                            if t_idx > 0 && ui.button("Move Up").clicked() {
+                            if t_idx > 0 && ui.button(if is_zh_ctx { "上移轨道" } else { "Move Up" }).clicked() {
                                 self.emit(UiCommand::TrackReorder { from_index: t_idx, to_index: t_idx - 1 });
                                 ui.close_menu();
                             }
-                            if t_idx + 1 < track_count && ui.button("Move Down").clicked() {
+                            if t_idx + 1 < track_count && ui.button(if is_zh_ctx { "下移轨道" } else { "Move Down" }).clicked() {
                                 self.emit(UiCommand::TrackReorder { from_index: t_idx, to_index: t_idx + 1 });
                                 ui.close_menu();
                             }
-                            if ui.button("Toggle Visible").clicked() {
+                            if ui.button(if is_zh_ctx { "切换显隐" } else { "Toggle Visible" }).clicked() {
                                 self.emit(UiCommand::TrackSetState {
                                     track_id: track.id,
                                     visible: Some(!track.visible),
@@ -3206,7 +3231,7 @@ impl NleWorkspaceUi {
                                 });
                                 ui.close_menu();
                             }
-                            if ui.button("Delete Track").clicked() {
+                            if ui.button(if is_zh_ctx { "删除轨道" } else { "Delete Track" }).clicked() {
                                 self.emit(UiCommand::TrackDelete { track_id: track.id, force: true });
                                 ui.close_menu();
                             }

@@ -93,9 +93,9 @@ pub fn ghost_icon_text_button(
             FluentPalette::TEXT_PRIMARY
         },
     );
-    let pad_x = 8.0_f32;
+    let pad_x = 6.0_f32;
     let icon_w = 14.0_f32;
-    let gap = 5.0_f32;
+    let gap = 4.0_f32;
     let total_w = pad_x * 2.0 + icon_w + gap + galley.size().x;
     let (rect, resp) = ui.allocate_exact_size(
         Vec2::new(total_w.ceil(), LayoutMetrics::CONTROL_HEIGHT),

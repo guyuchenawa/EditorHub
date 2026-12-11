@@ -13,6 +13,7 @@ use tracing::warn;
 struct Face {
     name: String,
     bytes: Vec<u8>,
+    index: u32,
 }
 
 /// Builds egui font definitions from the OS. Safe when no candidate file exists.
@@ -73,18 +74,27 @@ pub fn install_system_fonts(ctx: &egui::Context) {
 }
 
 fn insert_face(fonts: &mut FontDefinitions, face: Face) {
-    fonts
-        .font_data
-        .insert(face.name, Arc::new(FontData::from_owned(face.bytes)));
+    let mut data = FontData::from_owned(face.bytes);
+    data.index = face.index;
+    fonts.font_data.insert(face.name, Arc::new(data));
 }
 
 fn load_first(candidates: &[(&str, &str)]) -> Option<Face> {
     for (name, path) in candidates {
         match std::fs::read(path) {
             Ok(bytes) if face_is_readable(&bytes) => {
+                let index = if *name == "nle_cjk"
+                    && bytes.starts_with(b"ttcf")
+                    && FontRef::try_from_slice_and_index(&bytes, 1).is_ok()
+                {
+                    1
+                } else {
+                    0
+                };
                 return Some(Face {
                     name: (*name).to_string(),
                     bytes,
+                    index,
                 });
             }
             Ok(_) => warn!("skipped unreadable font file {path}"),
@@ -178,8 +188,8 @@ fn mono_candidates() -> &'static [(&'static str, &'static str)] {
     #[cfg(target_os = "windows")]
     {
         &[
-            ("nle_mono", r"C:\Windows\Fonts\CascadiaMono.ttf"),
             ("nle_mono", r"C:\Windows\Fonts\consola.ttf"),
+            ("nle_mono", r"C:\Windows\Fonts\CascadiaMono.ttf"),
         ]
     }
     #[cfg(target_os = "macos")]
@@ -213,5 +223,15 @@ mod tests {
     fn system_font_discovery_does_not_panic() {
         let fonts = build_font_definitions();
         assert!(!fonts.families.is_empty());
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_mono_prefers_static_consolas_over_variable_font() {
+        assert!(mono_candidates()[0].1.ends_with("consola.ttf"));
+        let fonts = build_font_definitions();
+        assert!(fonts.font_data.contains_key("nle_latin"));
+        assert!(fonts.font_data.contains_key("nle_cjk"));
+        assert!(fonts.font_data.contains_key("nle_mono"));
     }
 }

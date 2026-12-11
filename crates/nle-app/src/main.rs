@@ -4721,7 +4721,7 @@ impl AppController {
                     .to_string_lossy()
                     .into_owned(),
                 cache_size_bytes: self.cached_cache_bytes,
-                font_status: "Segoe UI + Microsoft YaHei / Cascadia Mono".to_string(),
+                font_status: "Segoe UI + Microsoft YaHei UI / Consolas".to_string(),
                 miniaudio_enabled: AudioEngine::has_miniaudio(),
                 audio_output_devices: vec!["System Default".to_string()],
                 encoder_codecs: self.encoder_probed_codecs.clone(),
