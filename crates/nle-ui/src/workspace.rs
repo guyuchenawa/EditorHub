@@ -1864,6 +1864,7 @@ impl NleWorkspaceUi {
                 ui.horizontal(|ui| {
                     egui::ScrollArea::horizontal()
                         .id_salt("right_tabs_scroll")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .max_width((ui.available_width() - 28.0).max(120.0))
                         .show(ui, |ui| {
                             segmented_control(
