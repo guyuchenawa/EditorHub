@@ -6,6 +6,7 @@ pub mod credentials;
 pub mod frame_capture;
 pub mod manifest;
 pub mod model_manager;
+pub mod model_registry;
 pub mod runner;
 pub mod script_host;
 
@@ -24,6 +25,9 @@ pub use manifest::{
 pub use model_manager::{
     default_model_catalog, ModelCatalogEntry, ModelCategory, ModelDownloadEvent, ModelManager,
     ModelManagerError,
+};
+pub use model_registry::{
+    chat_with_tools, fetch_models, LlmMessage, LlmToolCall, LlmTurnResponse, ModelRegistryError,
 };
 pub use runner::{AiJobEvent, AiJobRequest, AiJobRunner, PluginRunError};
 pub use script_host::{

@@ -1631,6 +1631,36 @@ NleStatus nle_audio_detect_silences(
     size_t* out_count
 );
 
+/* ==================== S_tracks_params_fx: FX & Transition Kernels ABI ==================== */
+
+typedef struct NleFxParams {
+    float p0;
+    float p1;
+    float p2;
+    uint8_t color_r;
+    uint8_t color_g;
+    uint8_t color_b;
+    uint32_t invert_mask;
+} NleFxParams;
+
+NleStatus nle_proc_apply_fx_rgba8(
+    uint32_t fx_kind,
+    const NleFxParams* params,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height
+);
+
+NleStatus nle_proc_apply_transition_rgba8(
+    uint32_t transition_kind,
+    float progress,
+    const uint8_t* from_rgba,
+    const uint8_t* to_rgba,
+    uint8_t* out_rgba,
+    uint32_t width,
+    uint32_t height
+);
+
 #ifdef __cplusplus
 }
 #endif

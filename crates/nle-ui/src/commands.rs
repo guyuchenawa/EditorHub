@@ -301,6 +301,12 @@ pub struct UiSnapshot {
     pub beat_markers: Vec<(i64, bool)>,
     pub detected_bpm: f32,
     pub detected_silences: Vec<(i64, i64)>,
+    pub ai_agent_busy: bool,
+    pub ai_agent_log: Vec<String>,
+    pub ai_agent_tokens: u32,
+    pub ai_agent_elapsed_ms: u64,
+    pub pending_ai_actions: Vec<(String, String, bool)>,
+    pub has_attributes_clipboard: bool,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -827,5 +833,102 @@ pub enum UiCommand {
     SmartCutBatchDeleteFillerCues {
         keywords: Vec<String>,
         ripple_timeline: bool,
+    },
+    ModelFetchList {
+        provider_id: String,
+    },
+    ModelAddManualId {
+        provider_id: String,
+        model_id: String,
+    },
+    ModelSaveProviderKey {
+        key_alias: String,
+        api_key: String,
+    },
+    ModelBindSlot {
+        role: nle_core::ModelRole,
+        provider_id: String,
+        model_id: String,
+    },
+    ModelSetExecutionMode(nle_core::AiExecutionMode),
+    AiAgentSendPrompt {
+        prompt: String,
+    },
+    AiAgentStop,
+    AiAgentConfirmPlan,
+    AiAgentCancelPlan,
+    TrackInsertAt {
+        index: usize,
+        name: String,
+        kind: nle_core::TrackKind,
+    },
+    TrackDelete {
+        track_id: TrackId,
+        force: bool,
+    },
+    TrackRename {
+        track_id: TrackId,
+        new_name: String,
+    },
+    TrackReorder {
+        from_index: usize,
+        to_index: usize,
+    },
+    TrackSetState {
+        track_id: TrackId,
+        visible: Option<bool>,
+        muted: Option<bool>,
+        solo: Option<bool>,
+        locked: Option<bool>,
+        sync_locked: Option<bool>,
+        patch_target: Option<bool>,
+        height_px: Option<f32>,
+    },
+    ClipSetTransformFull {
+        clip_id: ClipId,
+        transform: nle_core::Transform2D,
+    },
+    ClipSetSpeed {
+        clip_id: ClipId,
+        speed: nle_core::ClipSpeedParams,
+    },
+    ClipSetColorFull {
+        clip_id: ClipId,
+        color: nle_core::ColorGradeParams,
+    },
+    ClipUpsertKeyframe {
+        clip_id: ClipId,
+        param_name: String,
+        time_ticks: TimeTicks,
+        value: f32,
+        interpolation: nle_core::InterpolationMode,
+    },
+    ClipAddEffect {
+        clip_id: ClipId,
+        fx_id: String,
+    },
+    ClipToggleEffectBypass {
+        clip_id: ClipId,
+        effect_id: uuid::Uuid,
+    },
+    ClipRemoveEffect {
+        clip_id: ClipId,
+        effect_id: uuid::Uuid,
+    },
+    ClipReorderEffect {
+        clip_id: ClipId,
+        from_index: usize,
+        to_index: usize,
+    },
+    ClipSetTransition {
+        clip_id: ClipId,
+        is_in: bool,
+        transition: Option<nle_core::ClipTransition>,
+    },
+    ClipCopyAttributes {
+        clip_id: ClipId,
+    },
+    ClipPasteAttributes {
+        clip_id: ClipId,
     },
 }

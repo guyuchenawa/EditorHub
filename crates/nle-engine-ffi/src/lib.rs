@@ -4,6 +4,65 @@ pub mod interop;
 pub mod raster_ext;
 pub mod sys;
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FxParams {
+    pub p0: f32,
+    pub p1: f32,
+    pub p2: f32,
+    pub color_rgb: [u8; 3],
+    pub invert_mask: bool,
+}
+
+pub fn apply_fx_rgba8(
+    fx_kind: u32,
+    params: FxParams,
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+) -> Result<(), EngineError> {
+    if rgba.len() < (width as usize) * (height as usize) * 4 {
+        return Err(EngineError::InvalidArg);
+    }
+    let c_params = sys::NleFxParams {
+        p0: params.p0,
+        p1: params.p1,
+        p2: params.p2,
+        color_r: params.color_rgb[0],
+        color_g: params.color_rgb[1],
+        color_b: params.color_rgb[2],
+        invert_mask: u32::from(params.invert_mask),
+    };
+    check_status(unsafe {
+        sys::nle_proc_apply_fx_rgba8(fx_kind, &c_params, rgba.as_mut_ptr(), width, height)
+    })
+}
+
+pub fn apply_transition_rgba8(
+    transition_kind: u32,
+    progress: f32,
+    from_rgba: &[u8],
+    to_rgba: &[u8],
+    out_rgba: &mut [u8],
+    width: u32,
+    height: u32,
+) -> Result<(), EngineError> {
+    let need = (width as usize) * (height as usize) * 4;
+    if from_rgba.len() < need || to_rgba.len() < need || out_rgba.len() < need {
+        return Err(EngineError::InvalidArg);
+    }
+    check_status(unsafe {
+        sys::nle_proc_apply_transition_rgba8(
+            transition_kind,
+            progress,
+            from_rgba.as_ptr(),
+            to_rgba.as_ptr(),
+            out_rgba.as_mut_ptr(),
+            width,
+            height,
+        )
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BeatMarker {
     pub time_sec: f64,

@@ -268,3 +268,8 @@
 ## Wave-6: Smart Beat-Sync & Transcript Rough-Cut (`specs/S_smart_rough_cut.md`)
 
 - [x] **S_smart_rough_cut** ([specs/S_smart_rough_cut.md](specs/S_smart_rough_cut.md)): Classic Apple HIG Solid Dark slider styling, C++20 STFT Beat & Silence Detector (`beat_detector.{hpp,cpp}`) + C11 ABI + CTest, Rust Core atomic `BatchRippleDeleteRangesCommand` / `AutoBeatSyncAssembleCommand` / `DeleteSubtitleCuesCommand` with `Undo/Redo`, and 3-tab Smart Cut UI (`Beat-Sync` / `Silence Cut` / `Text Rough-Cut`) + timeline beat markers.
+
+## Wave-7: API Model Control Center & Multi-Track/Params/FX (`specs/S_api_model_control.md`, `specs/S_tracks_params_fx.md`)
+
+- [x] **S_api_model_control** ([specs/S_api_model_control.md](specs/S_api_model_control.md)): Pure API-Key multi-provider config (`ModelProviderConfig` + OS `keyring`), dynamic `/models` discovery + manual Model IDs, role slot routing, LLM Tool-Calling → atomic `CompositeCommand` bridge (`ai_controller.rs`), Confirm/Auto modes, and AI Model Control panel.
+- [x] **S_tracks_params_fx** ([specs/S_tracks_params_fx.md](specs/S_tracks_params_fx.md)): Multi-type track management (`Video`/`Adjustment`/`Audio`/`Midi`/`Subtitle`), full Video Inspector (Transform + 8-pt Monitor Gizmo, 10-mode Compositing, Speed & Time, Color, Keyframes), C++20 FX & Transition kernels (`fx_kernels.{hpp,cpp}`) + C11 ABI + CTest, and Effects Browser with drag-and-drop.

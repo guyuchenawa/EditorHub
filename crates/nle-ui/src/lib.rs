@@ -3,9 +3,11 @@
 //!
 //! Communicates with engine crates exclusively via non-blocking channels and immutable snapshots.
 
+pub mod ai_control_panel;
 pub mod commands;
 pub mod encoder_view;
 pub mod fonts;
+pub mod fx_browser;
 pub mod home;
 pub mod i18n;
 pub mod icons;
@@ -175,6 +177,12 @@ mod tests {
             beat_markers: vec![],
             detected_bpm: 120.0,
             detected_silences: vec![],
+            ai_agent_busy: false,
+            ai_agent_log: vec![],
+            ai_agent_tokens: 0,
+            ai_agent_elapsed_ms: 0,
+            pending_ai_actions: vec![],
+            has_attributes_clipboard: false,
             encoder_presets: vec![],
             encoder_jobs: vec![],
             encoder_summary: EncoderQueueSummaryView::default(),
@@ -1236,6 +1244,41 @@ mod tests {
         assert!(matches!(
             rx.try_recv(),
             Ok(UiCommand::SmartCutScanSilences { .. })
+        ));
+    }
+
+    #[test]
+    fn wave7_ai_control_tracks_fx_browser_and_inspector_emit_commands() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let mut project = Project::new("Wave7 UI Test");
+        let clip_id = Clip::new_media("Clip1", "synthetic://bars", 0, 2 * TICKS_PER_SECOND).id;
+        let mut c = Clip::new_media("Clip1", "synthetic://bars", 0, 2 * TICKS_PER_SECOND);
+        c.id = clip_id;
+        project.active_sequence_mut().tracks[0].clips.push(c);
+        ui_state.select_clip(Some(clip_id));
+        ui_state.set_panels_visible(true, true);
+
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        let ctx = egui::Context::default();
+        ui_state.set_right_tab(RightPanelTab::AiControl);
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::FetchModelsBtn));
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::ModelFetchList { .. })));
+
+        ui_state.set_right_tab(RightPanelTab::Effects);
+        click_label(&ctx, &mut ui_state, &snap, "+ FX");
+        assert!(matches!(rx.try_recv(), Ok(UiCommand::ClipAddEffect { .. })));
+
+        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::AddAdjustmentTrack));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::TrackInsertAt {
+                kind: nle_core::TrackKind::Adjustment,
+                ..
+            })
         ));
     }
 }

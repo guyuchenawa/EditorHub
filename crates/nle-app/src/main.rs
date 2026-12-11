@@ -3,6 +3,7 @@
 
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
+mod ai_controller;
 mod auto_test;
 mod file_dialog;
 mod settings_store;
@@ -197,8 +198,8 @@ impl EditCommand for SetClipColorGradeCommand {
                 if locked {
                     return Err(CoreError::TrackLocked(track.id));
                 }
-                self.prev_color_grade = Some(clip.transform.color_grade);
-                clip.transform.color_grade = self.color_grade;
+                self.prev_color_grade = Some(clip.transform.color_grade.clone());
+                clip.transform.color_grade = self.color_grade.clone();
                 return Ok(());
             }
         }
@@ -321,6 +322,18 @@ struct AppController {
     beat_markers: Vec<(TimeTicks, bool)>,
     detected_bpm: f32,
     detected_silences: Vec<(TimeTicks, TimeTicks)>,
+    // Wave-7: AI Model Control + Attributes Clipboard
+    ai_agent_busy: bool,
+    ai_agent_log: Vec<String>,
+    ai_agent_tokens: u32,
+    ai_agent_elapsed_ms: u64,
+    pending_ai_plan: Option<ai_controller::PendingAiPlan>,
+    ai_agent_tx: tokio::sync::mpsc::UnboundedSender<ai_controller::AiAgentEvent>,
+    ai_agent_rx: tokio::sync::mpsc::UnboundedReceiver<ai_controller::AiAgentEvent>,
+    ai_agent_cancel_tx: Option<tokio::sync::watch::Sender<bool>>,
+    models_fetch_tx: tokio::sync::mpsc::UnboundedSender<(String, Result<Vec<String>, String>)>,
+    models_fetch_rx: tokio::sync::mpsc::UnboundedReceiver<(String, Result<Vec<String>, String>)>,
+    attributes_clipboard: Option<nle_core::ClipAttributesClipboard>,
     app_screen: AppScreen,
     recent_projects: RecentProjectsList,
     recent_projects_path: PathBuf,
@@ -501,6 +514,8 @@ impl AppController {
             )
         };
 
+        let (ai_agent_tx, ai_agent_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (models_fetch_tx, models_fetch_rx) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             project,
             history,
@@ -583,6 +598,17 @@ impl AppController {
             beat_markers: Vec::new(),
             detected_bpm: 120.0,
             detected_silences: Vec::new(),
+            ai_agent_busy: false,
+            ai_agent_log: Vec::new(),
+            ai_agent_tokens: 0,
+            ai_agent_elapsed_ms: 0,
+            pending_ai_plan: None,
+            ai_agent_tx,
+            ai_agent_rx,
+            ai_agent_cancel_tx: None,
+            models_fetch_tx,
+            models_fetch_rx,
+            attributes_clipboard: None,
             app_screen: AppScreen::Home,
             recent_projects,
             recent_projects_path,
@@ -1319,6 +1345,426 @@ impl AppController {
                         if self.history.execute(&mut self.project, cmd).is_ok() {
                             self.cached_preview_key = None;
                             self.status_banner = format!("Removed {n} filler cues");
+                        }
+                    }
+                }
+                UiCommand::ModelFetchList { provider_id } => {
+                    if let Some(prov) = self
+                        .settings
+                        .model_control
+                        .providers
+                        .iter()
+                        .find(|p| p.id == provider_id)
+                        .cloned()
+                    {
+                        let creds = Arc::clone(&self.credentials);
+                        let tx = self.models_fetch_tx.clone();
+                        self.tokio_rt.spawn(async move {
+                            let res = nle_plugin::model_registry::fetch_models(&prov, creds.as_ref())
+                                .await
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send((provider_id, res));
+                        });
+                        self.status_banner = "Fetching /models...".to_string();
+                    }
+                }
+                UiCommand::ModelAddManualId {
+                    provider_id,
+                    model_id,
+                } => {
+                    let trimmed = model_id.trim().to_string();
+                    if !trimmed.is_empty() {
+                        if let Some(prov) = self
+                            .settings
+                            .model_control
+                            .providers
+                            .iter_mut()
+                            .find(|p| p.id == provider_id)
+                        {
+                            if !prov.manual_models.contains(&trimmed) {
+                                prov.manual_models.push(trimmed.clone());
+                            }
+                        }
+                        let _ = self.settings_store.save(&self.settings);
+                        self.status_banner = format!("Added manual model '{trimmed}'");
+                    }
+                }
+                UiCommand::ModelSaveProviderKey { key_alias, api_key } => {
+                    match self.credentials.set_api_key(&key_alias, &api_key) {
+                        Ok(()) => {
+                            self.status_banner =
+                                format!("Saved API Key in OS Keyring for '{key_alias}'");
+                        }
+                        Err(e) => self.status_banner = format!("Keyring error: {e}"),
+                    }
+                }
+                UiCommand::ModelBindSlot {
+                    role,
+                    provider_id,
+                    model_id,
+                } => {
+                    if let Some(slot) = self
+                        .settings
+                        .model_control
+                        .slots
+                        .iter_mut()
+                        .find(|s| s.role == role)
+                    {
+                        slot.provider_id = provider_id;
+                        slot.model_id = model_id.clone();
+                    } else {
+                        self.settings.model_control.slots.push(nle_core::ModelSlotBinding {
+                            role,
+                            provider_id,
+                            model_id: model_id.clone(),
+                            temperature: 0.2,
+                            max_tokens: 2048,
+                            resolution: "1920x1080".into(),
+                            duration_secs: 5,
+                        });
+                    }
+                    let _ = self.settings_store.save(&self.settings);
+                    self.status_banner = format!("Bound {role:?} -> {model_id}");
+                }
+                UiCommand::ModelSetExecutionMode(mode) => {
+                    self.settings.model_control.execution_mode = mode;
+                    let _ = self.settings_store.save(&self.settings);
+                }
+                UiCommand::AiAgentSendPrompt { prompt } => {
+                    self.ai_agent_busy = true;
+                    self.ai_agent_log.push(format!("User: {prompt}"));
+                    let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+                    self.ai_agent_cancel_tx = Some(cancel_tx);
+
+                    let slot = self
+                        .settings
+                        .model_control
+                        .slots
+                        .iter()
+                        .find(|s| s.role == nle_core::ModelRole::AgentLlm)
+                        .cloned();
+                    let prov = slot.as_ref().and_then(|s| {
+                        self.settings
+                            .model_control
+                            .providers
+                            .iter()
+                            .find(|p| p.id == s.provider_id)
+                            .cloned()
+                    });
+                    let has_key = prov
+                        .as_ref()
+                        .is_some_and(|p| self.credentials.has_api_key(&p.key_alias));
+                    let creds = Arc::clone(&self.credentials);
+                    let first_clip = self
+                        .project
+                        .active_sequence()
+                        .tracks
+                        .iter()
+                        .flat_map(|t| t.clips.iter())
+                        .next()
+                        .map(|c| c.id);
+                    let tx = self.ai_agent_tx.clone();
+                    let proj_snapshot = self.project.clone();
+
+                    self.tokio_rt.spawn(async move {
+                        let start = std::time::Instant::now();
+                        if let (Some(slot), Some(prov), true) = (slot, prov, has_key) {
+                            let tools = ai_controller::editor_tool_schemas();
+                            let mut messages = vec![
+                                nle_plugin::model_registry::LlmMessage {
+                                    role: "system".into(),
+                                    content: "You are EditorHub AI controller. Use tools to edit the timeline.".into(),
+                                    tool_call_id: None,
+                                },
+                                nle_plugin::model_registry::LlmMessage {
+                                    role: "user".into(),
+                                    content: prompt.clone(),
+                                    tool_call_id: None,
+                                },
+                            ];
+                            let mut actions = Vec::new();
+                            let mut total_tokens = 0u32;
+                            for _round in 0..2 {
+                                if *cancel_rx.borrow_and_update() {
+                                    let _ = tx.send(ai_controller::AiAgentEvent::Cancelled);
+                                    return;
+                                }
+                                match nle_plugin::model_registry::chat_with_tools(
+                                    &prov,
+                                    &slot.model_id,
+                                    slot.temperature,
+                                    slot.max_tokens,
+                                    &messages,
+                                    &tools,
+                                    creds.as_ref(),
+                                    cancel_rx.clone(),
+                                )
+                                .await
+                                {
+                                    Ok(resp) => {
+                                        total_tokens += resp.prompt_tokens + resp.completion_tokens;
+                                        let mut err_feedback = Vec::new();
+                                        for tc in resp.tool_calls {
+                                            let act = ai_controller::PlannedToolAction {
+                                                tool_name: tc.name.clone(),
+                                                arguments: tc.arguments.clone(),
+                                                summary: format!("{}({})", tc.name, tc.arguments),
+                                                approved: true,
+                                            };
+                                            if let Err(e) = ai_controller::build_command_for_action(
+                                                &act,
+                                                &proj_snapshot,
+                                            ) {
+                                                err_feedback.push(format!("{}: {e}", tc.name));
+                                            } else {
+                                                actions.push(act);
+                                            }
+                                        }
+                                        if err_feedback.is_empty() {
+                                            break;
+                                        }
+                                        messages.push(nle_plugin::model_registry::LlmMessage {
+                                            role: "user".into(),
+                                            content: format!("Tool validation errors: {}", err_feedback.join("; ")),
+                                            tool_call_id: None,
+                                        });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(ai_controller::AiAgentEvent::Failed(e.to_string()));
+                                        return;
+                                    }
+                                }
+                            }
+                            let _ = tx.send(ai_controller::AiAgentEvent::PlanReady(
+                                ai_controller::PendingAiPlan {
+                                    prompt,
+                                    actions,
+                                    prompt_tokens: total_tokens,
+                                    completion_tokens: 0,
+                                    elapsed_ms: start.elapsed().as_millis() as u64,
+                                },
+                            ));
+                        } else {
+                            // Offline deterministic planner when no API key is configured
+                            let _ = tx.send(ai_controller::AiAgentEvent::StepLog(
+                                "[Offline Demo Planner — set API Key for live LLM]".into(),
+                            ));
+                            let mut actions = Vec::new();
+                            let lower = prompt.to_ascii_lowercase();
+                            if lower.contains("adjustment") || lower.contains("调整") {
+                                actions.push(ai_controller::PlannedToolAction {
+                                    tool_name: "add_track".into(),
+                                    arguments: serde_json::json!({"kind": "adjustment", "name": "AI Adj"}),
+                                    summary: "Add Adjustment track".into(),
+                                    approved: true,
+                                });
+                            }
+                            if let Some(cid) = first_clip {
+                                if lower.contains("vignette") || lower.contains("暗角") {
+                                    actions.push(ai_controller::PlannedToolAction {
+                                        tool_name: "add_fx_to_clip".into(),
+                                        arguments: serde_json::json!({"clip_id": cid.to_string(), "fx_id": "vignette"}),
+                                        summary: "Add Vignette FX".into(),
+                                        approved: true,
+                                    });
+                                }
+                                if lower.contains("fade") || lower.contains("淡入") {
+                                    actions.push(ai_controller::PlannedToolAction {
+                                        tool_name: "add_transition".into(),
+                                        arguments: serde_json::json!({"clip_id": cid.to_string(), "is_in": true, "kind": "cross_dissolve", "duration_ticks": 300_000}),
+                                        summary: "Add Cross Dissolve In".into(),
+                                        approved: true,
+                                    });
+                                }
+                            }
+                            let _ = tx.send(ai_controller::AiAgentEvent::PlanReady(
+                                ai_controller::PendingAiPlan {
+                                    prompt,
+                                    actions,
+                                    prompt_tokens: 0,
+                                    completion_tokens: 0,
+                                    elapsed_ms: start.elapsed().as_millis() as u64,
+                                },
+                            ));
+                        }
+                    });
+                }
+                UiCommand::AiAgentStop => {
+                    if let Some(tx) = self.ai_agent_cancel_tx.take() {
+                        let _ = tx.send(true);
+                    }
+                    self.ai_agent_busy = false;
+                    self.ai_agent_log.push("Stopped by user".into());
+                }
+                UiCommand::AiAgentConfirmPlan => {
+                    if let Some(plan) = self.pending_ai_plan.take() {
+                        match ai_controller::execute_planned_actions_as_composite(
+                            &plan,
+                            &mut self.project,
+                            &mut self.history,
+                        ) {
+                            Ok(n) => {
+                                self.cached_preview_key = None;
+                                self.status_banner = format!("Executed {n} AI actions (1-step Undo)");
+                            }
+                            Err(e) => self.status_banner = format!("AI execute failed: {e}"),
+                        }
+                    }
+                }
+                UiCommand::AiAgentCancelPlan => {
+                    self.pending_ai_plan = None;
+                    self.status_banner = "AI plan cancelled".into();
+                }
+                UiCommand::TrackInsertAt { index, name, kind } => {
+                    let cmd = Box::new(nle_core::InsertTrackAtCommand::new(index, name, kind));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::TrackDelete { track_id, force } => {
+                    let cmd = Box::new(nle_core::DeleteTrackCommand::new(track_id, force));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::TrackRename { track_id, new_name } => {
+                    let cmd = Box::new(nle_core::RenameTrackCommand::new(track_id, new_name));
+                    let _ = self.history.execute(&mut self.project, cmd);
+                }
+                UiCommand::TrackReorder { from_index, to_index } => {
+                    let cmd = Box::new(nle_core::ReorderTrackCommand::new(from_index, to_index));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::TrackSetState {
+                    track_id,
+                    visible,
+                    muted,
+                    solo,
+                    locked,
+                    sync_locked,
+                    patch_target,
+                    height_px,
+                } => {
+                    let cmd = Box::new(nle_core::SetTrackStateCommand::new(
+                        track_id,
+                        nle_core::TrackStatePatch {
+                            visible,
+                            muted,
+                            solo,
+                            locked,
+                            sync_locked,
+                            patch_target,
+                            height_px,
+                            color_tag: None,
+                        },
+                    ));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipSetTransformFull { clip_id, transform } => {
+                    let cmd = Box::new(nle_core::SetClipTransformFullCommand::new(clip_id, transform));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipSetSpeed { clip_id, speed } => {
+                    let cmd = Box::new(nle_core::SetClipSpeedCommand::new(clip_id, speed));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipSetColorFull { clip_id, color } => {
+                    let cmd = Box::new(nle_core::SetClipColorFullCommand::new(clip_id, color));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipUpsertKeyframe {
+                    clip_id,
+                    param_name,
+                    time_ticks,
+                    value,
+                    interpolation,
+                } => {
+                    let cmd = Box::new(nle_core::UpsertClipKeyframeCommand::new(
+                        clip_id,
+                        param_name,
+                        time_ticks,
+                        value,
+                        interpolation,
+                    ));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipAddEffect { clip_id, fx_id } => {
+                    if let Some(entry) = nle_core::builtin_fx_catalog()
+                        .iter()
+                        .find(|e| e.id == fx_id)
+                    {
+                        let fx = nle_core::EffectInstance::new(entry.kind.clone(), entry.name_en);
+                        let cmd = Box::new(nle_core::AddClipEffectCommand::new(clip_id, fx));
+                        if self.history.execute(&mut self.project, cmd).is_ok() {
+                            self.cached_preview_key = None;
+                        }
+                    }
+                }
+                UiCommand::ClipToggleEffectBypass { clip_id, effect_id } => {
+                    let cmd = Box::new(nle_core::ToggleClipEffectBypassCommand::new(
+                        clip_id, effect_id,
+                    ));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipRemoveEffect { clip_id, effect_id } => {
+                    let cmd = Box::new(nle_core::RemoveClipEffectCommand::new(clip_id, effect_id));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipReorderEffect {
+                    clip_id,
+                    from_index,
+                    to_index,
+                } => {
+                    let cmd = Box::new(nle_core::ReorderClipEffectCommand::new(
+                        clip_id, from_index, to_index,
+                    ));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipSetTransition {
+                    clip_id,
+                    is_in,
+                    transition,
+                } => {
+                    let cmd = Box::new(nle_core::SetClipTransitionCommand::new(
+                        clip_id, is_in, transition,
+                    ));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::ClipCopyAttributes { clip_id } => {
+                    if let Some((_, c)) = self.project.active_sequence().find_clip(clip_id) {
+                        self.attributes_clipboard = Some(nle_core::ClipAttributesClipboard {
+                            transform: Some(c.transform.clone()),
+                            color_grade: Some(c.transform.color_grade.clone()),
+                            effects: Some(c.effects.clone()),
+                        });
+                        self.status_banner = "Copied clip attributes".into();
+                    }
+                }
+                UiCommand::ClipPasteAttributes { clip_id } => {
+                    if let Some(cb) = self.attributes_clipboard.clone() {
+                        let cmd = Box::new(nle_core::PasteClipAttributesCommand::new(clip_id, cb));
+                        if self.history.execute(&mut self.project, cmd).is_ok() {
+                            self.cached_preview_key = None;
                         }
                     }
                 }
@@ -3817,7 +4263,7 @@ impl AppController {
                     // Inner sequence layers were already appended into `plan.layers` before this node.
                     if let Some((_, _, ref mut inner_xform, _)) = top_media {
                         if layer.evaluated_transform.color_grade != ColorGradeParams::default() {
-                            inner_xform.color_grade = layer.evaluated_transform.color_grade;
+                            inner_xform.color_grade = layer.evaluated_transform.color_grade.clone();
                         }
                         inner_xform.opacity =
                             (inner_xform.opacity * layer.evaluated_transform.opacity).clamp(0.0, 1.0);
@@ -3933,6 +4379,52 @@ impl AppController {
                         }
                     }
 
+                    // Wave-7: Per-clip FX stack + Transitions
+                    if let Some(clip) = self.project.active_sequence().clip(clip_id) {
+                        for fx in &clip.effects {
+                            if !fx.enabled {
+                                continue;
+                            }
+                            if let Some(kid) = fx.kind.kernel_id() {
+                                let params = nle_engine_ffi::FxParams {
+                                    p0: *fx.params.get("p0").or_else(|| fx.params.get("radius")).or_else(|| fx.params.get("amount")).unwrap_or(&0.5),
+                                    p1: *fx.params.get("p1").or_else(|| fx.params.get("feather")).unwrap_or(&0.5),
+                                    p2: *fx.params.get("p2").unwrap_or(&0.5),
+                                    color_rgb: [0, 177, 64],
+                                    invert_mask: false,
+                                };
+                                let _ = nle_engine_ffi::apply_fx_rgba8(
+                                    kid,
+                                    params,
+                                    &mut rgba,
+                                    frame_w,
+                                    frame_h,
+                                );
+                            }
+                        }
+                        let local_pts = (pts - clip.timeline_start).max(0);
+                        if let Some(tr) = &clip.transition_in {
+                            if tr.duration_ticks > 0 && local_pts < tr.duration_ticks {
+                                let prog = (local_pts as f32 / tr.duration_ticks as f32).clamp(0.0, 1.0);
+                                let bg_val = if tr.kind == nle_core::TransitionKind::DipToWhite { 255u8 } else { 0u8 };
+                                let mut from_buf = vec![bg_val; rgba.len()];
+                                for px in from_buf.chunks_exact_mut(4) {
+                                    px[3] = 255;
+                                }
+                                let to_buf = rgba.clone();
+                                let _ = nle_engine_ffi::apply_transition_rgba8(
+                                    tr.kind as u32,
+                                    prog,
+                                    &from_buf,
+                                    &to_buf,
+                                    &mut rgba,
+                                    frame_w,
+                                    frame_h,
+                                );
+                            }
+                        }
+                    }
+
                     // Phase 4: Sandboxed Script Effect Runtime
                     if let Some(ref fx_id) = self.active_script_effect {
                         if let Some(fx) = self.script_effects.iter().find(|f| f.id == *fx_id) {
@@ -3993,7 +4485,63 @@ impl AppController {
         placeholder_hud
     }
 
+    fn poll_wave7_async_events(&mut self) {
+        while let Ok((provider_id, res)) = self.models_fetch_rx.try_recv() {
+            match res {
+                Ok(models) => {
+                    let count = models.len();
+                    if let Some(prov) = self
+                        .settings
+                        .model_control
+                        .providers
+                        .iter_mut()
+                        .find(|p| p.id == provider_id)
+                    {
+                        prov.cached_models = models;
+                    }
+                    let _ = self.settings_store.save(&self.settings);
+                    self.status_banner = format!("Fetched {count} models for '{provider_id}'");
+                }
+                Err(e) => {
+                    self.status_banner = format!("Fetch /models failed: {e}");
+                }
+            }
+        }
+        while let Ok(ev) = self.ai_agent_rx.try_recv() {
+            match ev {
+                ai_controller::AiAgentEvent::StepLog(msg) => self.ai_agent_log.push(msg),
+                ai_controller::AiAgentEvent::PlanReady(plan) => {
+                    self.ai_agent_busy = false;
+                    self.ai_agent_tokens = plan.prompt_tokens + plan.completion_tokens;
+                    self.ai_agent_elapsed_ms = plan.elapsed_ms;
+                    self.ai_agent_log.push(format!("Plan ready: {} actions", plan.actions.len()));
+                    if self.settings.model_control.execution_mode == nle_core::AiExecutionMode::Auto {
+                        if let Ok(n) = ai_controller::execute_planned_actions_as_composite(
+                            &plan,
+                            &mut self.project,
+                            &mut self.history,
+                        ) {
+                            self.cached_preview_key = None;
+                            self.status_banner = format!("Auto-executed {n} AI actions");
+                        }
+                    } else {
+                        self.pending_ai_plan = Some(plan);
+                    }
+                }
+                ai_controller::AiAgentEvent::Failed(e) => {
+                    self.ai_agent_busy = false;
+                    self.ai_agent_log.push(format!("Error: {e}"));
+                    self.status_banner = format!("AI Agent failed: {e}");
+                }
+                ai_controller::AiAgentEvent::Cancelled => {
+                    self.ai_agent_busy = false;
+                }
+            }
+        }
+    }
+
     fn build_snapshot(&mut self) -> UiSnapshot {
+        self.poll_wave7_async_events();
         let active_placeholder_overlay = self.evaluate_preview_frame();
         let plugins = self
             .manifests
@@ -4181,6 +4729,21 @@ impl AppController {
                 bundle_budget_note: "< 400 MiB Verified (~102.6 MiB Unpacked)".to_string(),
             },
             last_interop_report: self.last_interop_report.clone(),
+            ai_agent_busy: self.ai_agent_busy,
+            ai_agent_log: self.ai_agent_log.clone(),
+            ai_agent_tokens: self.ai_agent_tokens,
+            ai_agent_elapsed_ms: self.ai_agent_elapsed_ms,
+            pending_ai_actions: self
+                .pending_ai_plan
+                .as_ref()
+                .map(|p| {
+                    p.actions
+                        .iter()
+                        .map(|a| (a.tool_name.clone(), a.summary.clone(), a.approved))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            has_attributes_clipboard: self.attributes_clipboard.is_some(),
         }
     }
 
@@ -5628,6 +6191,7 @@ mod tests {
             gain: [1.2, 1.0, 0.95],
             saturation: 1.3,
             temperature: 0.2,
+            ..Default::default()
         };
         ctrl.cmd_tx
             .send(UiCommand::SetClipBlendMode {
@@ -5638,7 +6202,7 @@ mod tests {
         ctrl.cmd_tx
             .send(UiCommand::SetClipColorGrade {
                 clip_id: c1_id,
-                color_grade: custom_grade,
+                color_grade: custom_grade.clone(),
             })
             .unwrap();
         ctrl.process_ui_commands();
@@ -5830,6 +6394,10 @@ mod tests {
                 lut_intensity: 0.6,
             }),
             transform: Transform2D::default(),
+            speed: nle_core::ClipSpeedParams::default(),
+            effects: Vec::new(),
+            transition_in: None,
+            transition_out: None,
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
         };
@@ -6871,6 +7439,79 @@ DOMAIN_MAX 1.0 1.0 1.0
             .unwrap();
         ctrl.process_ui_commands();
         assert!(ctrl.project.active_sequence().subtitles.cues.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wave7_ai_tool_calling_composite_undo_tracks_and_fx_end_to_end() {
+        let dir = make_temp_project_dir("wave7_e2e");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        // 1. Track insert, reorder, state toggle
+        ctrl.cmd_tx
+            .send(UiCommand::TrackInsertAt {
+                index: 0,
+                name: "Adj1".into(),
+                kind: TrackKind::Adjustment,
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.project.active_sequence().tracks[0].kind, TrackKind::Adjustment);
+
+        // 2. AI CompositeCommand 1-step Undo
+        let cid = ctrl.project.active_sequence().tracks[1].clips[0].id;
+        let plan = ai_controller::PendingAiPlan {
+            prompt: "Add vignette and transition".into(),
+            actions: vec![
+                ai_controller::PlannedToolAction {
+                    tool_name: "add_fx_to_clip".into(),
+                    arguments: serde_json::json!({"clip_id": cid.to_string(), "fx_id": "vignette"}),
+                    summary: "Vignette".into(),
+                    approved: true,
+                },
+                ai_controller::PlannedToolAction {
+                    tool_name: "add_transition".into(),
+                    arguments: serde_json::json!({"clip_id": cid.to_string(), "is_in": true, "kind": "cross_dissolve", "duration_ticks": 300_000}),
+                    summary: "Dissolve".into(),
+                    approved: true,
+                },
+            ],
+            ..Default::default()
+        };
+        let n = ai_controller::execute_planned_actions_as_composite(
+            &plan,
+            &mut ctrl.project,
+            &mut ctrl.history,
+        )
+        .unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(ctrl.project.active_sequence().clip(cid).unwrap().effects.len(), 1);
+        assert!(ctrl.project.active_sequence().clip(cid).unwrap().transition_in.is_some());
+
+        // Render preview with FX + transition
+        ctrl.cached_preview_key = None;
+        let snap = ctrl.build_snapshot();
+        assert!(snap.preview_frame.is_some());
+
+        // Single Undo rolls back BOTH AI actions
+        ctrl.history.undo(&mut ctrl.project).unwrap();
+        assert!(ctrl.project.active_sequence().clip(cid).unwrap().effects.is_empty());
+        assert!(ctrl.project.active_sequence().clip(cid).unwrap().transition_in.is_none());
+
+        // 3. Keyring secret isolation
+        ctrl.cmd_tx
+            .send(UiCommand::ModelSaveProviderKey {
+                key_alias: "openai-compat".into(),
+                api_key: "sk-wave7-ultra-secret-999".into(),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        let settings_json = serde_json::to_string(&ctrl.settings).unwrap();
+        let proj_json = serde_json::to_string(&ctrl.project).unwrap();
+        assert!(!settings_json.contains("sk-wave7-ultra-secret-999"));
+        assert!(!proj_json.contains("sk-wave7-ultra-secret-999"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

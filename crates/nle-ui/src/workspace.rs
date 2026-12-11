@@ -37,6 +37,8 @@ use crate::widgets::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
     AiPlugins,
+    AiControl,
+    Effects,
     AudioMixer,
     Subtitles,
     SmartCut,
@@ -89,6 +91,9 @@ pub struct NleWorkspaceUi {
     text_cut_link_ripple: bool,
     locale: Locale,
     last_zoom_pct: u32,
+    ai_control: crate::ai_control_panel::AiControlPanelState,
+    fx_browser: crate::fx_browser::FxBrowserState,
+    gizmo_drag_start: Option<(ClipId, Pos2, nle_core::Transform2D)>,
     #[cfg(test)]
     pub tool_button_rects: HashMap<TimelineTool, Rect>,
 }
@@ -137,6 +142,9 @@ impl NleWorkspaceUi {
             text_cut_link_ripple: true,
             locale: i18n::load_persisted_locale(),
             last_zoom_pct: 100,
+            ai_control: crate::ai_control_panel::AiControlPanelState::default(),
+            fx_browser: crate::fx_browser::FxBrowserState::default(),
+            gizmo_drag_start: None,
             #[cfg(test)]
             tool_button_rects: HashMap::new(),
         }
@@ -678,7 +686,6 @@ impl NleWorkspaceUi {
                                 }
                             });
                         });
-
                         ui.menu_button(t(I18nKey::Edit), |ui| {
                             let undo_txt = snap
                                 .undo_label
@@ -1282,6 +1289,18 @@ impl NleWorkspaceUi {
                 ui.horizontal(|ui| {
                     panel_section_header(ui, t(I18nKey::ClipInspector));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add_enabled(
+                                snap.has_attributes_clipboard,
+                                egui::Button::new(t(I18nKey::PasteAttributes)).small(),
+                            )
+                            .clicked()
+                        {
+                            self.emit(UiCommand::ClipPasteAttributes { clip_id: clip.id });
+                        }
+                        if ui.small_button(t(I18nKey::CopyAttributes)).clicked() {
+                            self.emit(UiCommand::ClipCopyAttributes { clip_id: clip.id });
+                        }
                         let track_name = snap
                             .sequence
                             .track(track_id)
@@ -1323,6 +1342,11 @@ impl NleWorkspaceUi {
                         (BlendMode::Multiply, t(I18nKey::Multiply)),
                         (BlendMode::Screen, t(I18nKey::Screen)),
                         (BlendMode::Overlay, t(I18nKey::Overlay)),
+                        (BlendMode::SoftLight, "Soft"),
+                        (BlendMode::HardLight, "Hard"),
+                        (BlendMode::Darken, "Dark"),
+                        (BlendMode::Lighten, "Light"),
+                        (BlendMode::Difference, "Diff"),
                         (BlendMode::Add, t(I18nKey::Add)),
                     ] {
                         if ui
@@ -1357,7 +1381,7 @@ impl NleWorkspaceUi {
                     });
                 });
 
-                let mut grade = clip.transform.color_grade;
+                let mut grade = clip.transform.color_grade.clone();
                 let mut changed = false;
 
                 for (label, vals, range) in [
@@ -1407,12 +1431,147 @@ impl NleWorkspaceUi {
                     "",
                     2,
                 );
+                changed |= inspector_slider(
+                    ui,
+                    "grade_exp",
+                    t(I18nKey::ExposureLabel),
+                    &mut grade.exposure,
+                    -4.0..=4.0,
+                    0.0,
+                    " EV",
+                    2,
+                );
+                changed |= inspector_slider(
+                    ui,
+                    "grade_con",
+                    t(I18nKey::ContrastLabel),
+                    &mut grade.contrast,
+                    -1.0..=1.0,
+                    0.0,
+                    "",
+                    2,
+                );
+                changed |= inspector_slider(
+                    ui,
+                    "grade_sharpen",
+                    t(I18nKey::SharpenLabel),
+                    &mut grade.sharpen,
+                    0.0..=1.0,
+                    0.0,
+                    "",
+                    2,
+                );
 
                 if changed && grade != clip.transform.color_grade {
-                    self.emit(UiCommand::SetClipColorGrade {
+                    self.emit(UiCommand::ClipSetColorFull {
                         clip_id: clip.id,
-                        color_grade: grade,
+                        color: grade,
                     });
+                }
+
+                // Transform + Keyframes + Speed + FX Stack
+                hairline_divider(ui);
+                let local_pts = (snap.sequence.playhead - clip.timeline_start).max(0);
+                let mut xform = clip.transform.clone();
+                let mut xform_changed = false;
+                xform_changed |= inspector_slider(ui, "xf_px", "Pos X", &mut xform.pos_x, -1.0..=1.0, 0.0, "", 3);
+                xform_changed |= inspector_slider(ui, "xf_py", "Pos Y", &mut xform.pos_y, -1.0..=1.0, 0.0, "", 3);
+                xform_changed |= inspector_slider(ui, "xf_sx", "Scale X", &mut xform.scale_x, 0.1..=4.0, 1.0, "x", 2);
+                xform_changed |= inspector_slider(ui, "xf_rot", "Rotate", &mut xform.rotation_deg, -360.0..=360.0, 0.0, "°", 1);
+                xform_changed |= inspector_slider(ui, "xf_op", "Opacity", &mut xform.opacity, 0.0..=1.0, 1.0, "", 2);
+                if xform_changed {
+                    if xform.scale_locked {
+                        xform.scale_y = xform.scale_x;
+                    }
+                    self.emit(UiCommand::ClipSetTransformFull {
+                        clip_id: clip.id,
+                        transform: xform.clone(),
+                    });
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("◆ PosX").clicked() {
+                        self.emit(UiCommand::ClipUpsertKeyframe {
+                            clip_id: clip.id,
+                            param_name: "pos_x".into(),
+                            time_ticks: local_pts,
+                            value: xform.pos_x,
+                            interpolation: nle_core::InterpolationMode::Linear,
+                        });
+                    }
+                    if ui.small_button("◆ Scale").clicked() {
+                        self.emit(UiCommand::ClipUpsertKeyframe {
+                            clip_id: clip.id,
+                            param_name: "scale_x".into(),
+                            time_ticks: local_pts,
+                            value: xform.scale_x,
+                            interpolation: nle_core::InterpolationMode::Linear,
+                        });
+                    }
+                    if ui.small_button("◆ Opacity").clicked() {
+                        self.emit(UiCommand::ClipUpsertKeyframe {
+                            clip_id: clip.id,
+                            param_name: "opacity".into(),
+                            time_ticks: local_pts,
+                            value: xform.opacity,
+                            interpolation: nle_core::InterpolationMode::Linear,
+                        });
+                    }
+                });
+
+                let mut spd = clip.speed.clone();
+                let mut spd_changed = inspector_slider(
+                    ui,
+                    "clip_spd",
+                    t(I18nKey::SpeedRate),
+                    &mut spd.rate,
+                    0.1..=10.0,
+                    1.0,
+                    "x",
+                    2,
+                );
+                ui.horizontal(|ui| {
+                    spd_changed |= ui.checkbox(&mut spd.reversed, t(I18nKey::ReverseClip)).changed();
+                    let mut frozen = spd.freeze_frame_ticks.is_some();
+                    if ui.checkbox(&mut frozen, t(I18nKey::FreezeFrame)).changed() {
+                        spd.freeze_frame_ticks = if frozen { Some(local_pts) } else { None };
+                        spd_changed = true;
+                    }
+                });
+                if spd_changed {
+                    self.emit(UiCommand::ClipSetSpeed {
+                        clip_id: clip.id,
+                        speed: spd,
+                    });
+                }
+
+                if !clip.effects.is_empty() {
+                    hairline_divider(ui);
+                    for (idx, fx) in clip.effects.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let mut enabled = fx.enabled;
+                            if ui.checkbox(&mut enabled, &fx.name).changed() {
+                                self.emit(UiCommand::ClipToggleEffectBypass {
+                                    clip_id: clip.id,
+                                    effect_id: fx.id,
+                                });
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.small_button("×").clicked() {
+                                    self.emit(UiCommand::ClipRemoveEffect {
+                                        clip_id: clip.id,
+                                        effect_id: fx.id,
+                                    });
+                                }
+                                if idx > 0 && ui.small_button("↑").clicked() {
+                                    self.emit(UiCommand::ClipReorderEffect {
+                                        clip_id: clip.id,
+                                        from_index: idx,
+                                        to_index: idx - 1,
+                                    });
+                                }
+                            });
+                        });
+                    }
                 }
 
                 hairline_divider(ui);
@@ -1703,18 +1862,25 @@ impl NleWorkspaceUi {
             .show(ctx, |ui| {
                 // Recessed Segmented Control for right-panel tabs + compact Close button
                 ui.horizontal(|ui| {
-                    segmented_control(
-                        ui,
-                        "right_panel_tabs",
-                        &mut self.right_tab,
-                        &[
-                            (RightPanelTab::AiPlugins, None, t(I18nKey::AiTab)),
-                            (RightPanelTab::AudioMixer, None, t(I18nKey::Mixer)),
-                            (RightPanelTab::Subtitles, None, t(I18nKey::CaptionsTab)),
-                            (RightPanelTab::SmartCut, None, t(I18nKey::SmartCut)),
-                            (RightPanelTab::Ecosystem, None, t(I18nKey::EcosystemTab)),
-                        ],
-                    );
+                    egui::ScrollArea::horizontal()
+                        .id_salt("right_tabs_scroll")
+                        .max_width((ui.available_width() - 28.0).max(120.0))
+                        .show(ui, |ui| {
+                            segmented_control(
+                                ui,
+                                "right_panel_tabs",
+                                &mut self.right_tab,
+                                &[
+                                    (RightPanelTab::AiPlugins, None, t(I18nKey::AiTab)),
+                                    (RightPanelTab::AiControl, None, t(I18nKey::AiControlTab)),
+                                    (RightPanelTab::Effects, None, t(I18nKey::EffectsTab)),
+                                    (RightPanelTab::AudioMixer, None, t(I18nKey::Mixer)),
+                                    (RightPanelTab::Subtitles, None, t(I18nKey::CaptionsTab)),
+                                    (RightPanelTab::SmartCut, None, t(I18nKey::SmartCut)),
+                                    (RightPanelTab::Ecosystem, None, t(I18nKey::EcosystemTab)),
+                                ],
+                            );
+                        });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ghost_icon_button(ui, Icon::Close, false, true, t(I18nKey::ClosePanel))
                             .clicked()
@@ -1726,6 +1892,25 @@ impl NleWorkspaceUi {
                 hairline_divider(ui);
 
                 match self.right_tab {
+                    RightPanelTab::AiControl => {
+                        crate::ai_control_panel::render_ai_control_panel(
+                            ui,
+                            &mut self.ai_control,
+                            snap,
+                            &self.cmd_tx,
+                        );
+                        return;
+                    }
+                    RightPanelTab::Effects => {
+                        crate::fx_browser::render_fx_browser(
+                            ui,
+                            &mut self.fx_browser,
+                            snap,
+                            self.selected_clip,
+                            &self.cmd_tx,
+                        );
+                        return;
+                    }
                     RightPanelTab::AudioMixer => {
                         self.render_audio_mixer_tab(ui, snap);
                         return;
@@ -2168,7 +2353,6 @@ impl NleWorkspaceUi {
                                 }
                             });
                         });
-
                         let tid = track.id.to_string();
                         changed |= inspector_slider(
                             ui,
@@ -2548,6 +2732,56 @@ impl NleWorkspaceUi {
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         Color32::WHITE,
                     );
+
+                // Interactive 8-point Transform Gizmo for selected Video/Adjustment clip
+                if let Some((tid, clip)) = self.selected_clip.and_then(|id| snap.sequence.find_clip(id)) {
+                    if snap.sequence.track(tid).is_some_and(|t| matches!(t.kind, TrackKind::Video | TrackKind::Adjustment)) {
+                        let cx = video_rect.center().x + clip.transform.pos_x * (video_rect.width() * 0.5);
+                        let cy = video_rect.center().y + clip.transform.pos_y * (video_rect.height() * 0.5);
+                        let gw = (video_rect.width() * clip.transform.scale_x.abs()).clamp(24.0, video_rect.width() * 2.0);
+                        let gh = (video_rect.height() * clip.transform.scale_y.abs()).clamp(18.0, video_rect.height() * 2.0);
+                        let gizmo_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(gw, gh));
+                        painter.rect_stroke(
+                            gizmo_rect,
+                            CornerRadius::ZERO,
+                            Stroke::new(1.0_f32, FluentPalette::ACCENT_LIGHT),
+                            egui::StrokeKind::Outside,
+                        );
+                        for pt in [
+                            gizmo_rect.left_top(),
+                            gizmo_rect.center_top(),
+                            gizmo_rect.right_top(),
+                            gizmo_rect.right_center(),
+                            gizmo_rect.right_bottom(),
+                            gizmo_rect.center_bottom(),
+                            gizmo_rect.left_bottom(),
+                            gizmo_rect.left_center(),
+                        ] {
+                            painter.rect_filled(
+                                Rect::from_center_size(pt, Vec2::splat(6.0)),
+                                CornerRadius::same(1),
+                                FluentPalette::ACCENT_LIGHT,
+                            );
+                        }
+                        let gizmo_resp = ui.interact(gizmo_rect, ui.id().with("monitor_gizmo"), Sense::drag());
+                        if gizmo_resp.drag_started() {
+                            if let Some(pos) = gizmo_resp.interact_pointer_pos() {
+                                self.gizmo_drag_start = Some((clip.id, pos, clip.transform.clone()));
+                            }
+                        } else if gizmo_resp.dragged() {
+                            if let (Some((cid, start_pos, orig)), Some(pos)) = (&self.gizmo_drag_start, gizmo_resp.interact_pointer_pos()) {
+                                if *cid == clip.id {
+                                    let mut next = orig.clone();
+                                    next.pos_x = orig.pos_x + (pos.x - start_pos.x) / (video_rect.width() * 0.5).max(1.0);
+                                    next.pos_y = orig.pos_y + (pos.y - start_pos.y) / (video_rect.height() * 0.5).max(1.0);
+                                    self.emit(UiCommand::ClipSetTransformFull { clip_id: clip.id, transform: next });
+                                }
+                            }
+                        } else if gizmo_resp.drag_stopped() {
+                            self.gizmo_drag_start = None;
+                        }
+                    }
+                }
                 } else {
                     painter.text(
                         video_rect.center(),
@@ -2724,6 +2958,36 @@ impl NleWorkspaceUi {
                                 .show_value(false)
                                 .text(t(I18nKey::ZoomLabel)),
                         );
+                        if ui.small_button(t(I18nKey::AddSubtitleTrack)).clicked() {
+                            self.emit(UiCommand::TrackInsertAt {
+                                index: snap.sequence.tracks.len(),
+                                name: "Sub".into(),
+                                kind: TrackKind::Subtitle,
+                            });
+                        }
+                        if ui.small_button(t(I18nKey::AddAdjustmentTrack)).clicked() {
+                            self.emit(UiCommand::TrackInsertAt {
+                                index: 0,
+                                name: "Adj".into(),
+                                kind: TrackKind::Adjustment,
+                            });
+                        }
+                        for (lbl, h) in [("L", 92.0_f32), ("M", 56.0_f32), ("S", 38.0_f32)] {
+                            if ui.small_button(lbl).clicked() {
+                                for tr in &snap.sequence.tracks {
+                                    self.emit(UiCommand::TrackSetState {
+                                        track_id: tr.id,
+                                        visible: None,
+                                        muted: None,
+                                        solo: None,
+                                        locked: None,
+                                        sync_locked: None,
+                                        patch_target: None,
+                                        height_px: Some(h),
+                                    });
+                                }
+                            }
+                        }
                     });
                 });
 
@@ -2780,14 +3044,19 @@ impl NleWorkspaceUi {
 
                 ui.add_space(4.0);
 
-                let header_w = 132.0;
+                let header_w = 152.0;
                 let ruler_h = 26.0;
-                let track_h = 46.0;
                 let total_secs = (seconds_from_ticks(snap.sequence.duration_ticks()) as f32 + 6.0).max(16.0);
                 let content_w = (total_secs * self.pixels_per_second).max(ui.available_width() - header_w);
 
                 egui::ScrollArea::both().show(ui, |ui| {
-                    let total_h = ruler_h + (snap.sequence.tracks.len() as f32) * track_h + 12.0;
+                    let tracks_total_h: f32 = snap
+                        .sequence
+                        .tracks
+                        .iter()
+                        .map(|t| t.height_px.clamp(32.0, 140.0))
+                        .sum();
+                    let total_h = ruler_h + tracks_total_h + 12.0;
                     let (full_rect, _) = ui.allocate_exact_size(
                         Vec2::new(header_w + content_w, total_h),
                         Sense::hover(),
@@ -2833,8 +3102,12 @@ impl NleWorkspaceUi {
                     }
 
                     // 2. Tracks & Clips
+                    let mut y_cursor = full_rect.top() + ruler_h;
+                    let track_count = snap.sequence.tracks.len();
                     for (t_idx, track) in snap.sequence.tracks.iter().enumerate() {
-                        let y_top = full_rect.top() + ruler_h + (t_idx as f32) * track_h;
+                        let track_h = track.height_px.clamp(32.0, 140.0);
+                        let y_top = y_cursor;
+                        y_cursor += track_h;
                         let header_rect = Rect::from_min_size(
                             Pos2::new(full_rect.left(), y_top),
                             Vec2::new(header_w - 4.0, track_h - 3.0),
@@ -2868,8 +3141,10 @@ impl NleWorkspaceUi {
                                     .size(LayoutMetrics::PANEL_TITLE_SIZE)
                                     .color(match track.kind {
                                         TrackKind::Video => FluentPalette::ACCENT_LIGHT,
+                                        TrackKind::Adjustment => FluentPalette::CLIP_AI_PENDING_ACCENT,
                                         TrackKind::Audio => FluentPalette::CLIP_AUDIO_ACCENT,
                                         TrackKind::Midi => FluentPalette::CLIP_MIDI_ACCENT,
+                                        TrackKind::Subtitle => Color32::from_rgb(100, 210, 220),
                                     }),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2898,6 +3173,61 @@ impl NleWorkspaceUi {
                                 }
                             });
                         });
+                        // Track header context menu & bottom-edge drag height resize
+                        let hdr_resp = ui.interact(header_rect, ui.id().with(("track_hdr_ctx", track.id)), Sense::click());
+                        hdr_resp.context_menu(|ui| {
+                            if ui.button("Insert Video Above").clicked() {
+                                self.emit(UiCommand::TrackInsertAt { index: t_idx, name: "V+".into(), kind: TrackKind::Video });
+                                ui.close_menu();
+                            }
+                            if ui.button("Insert Audio Below").clicked() {
+                                self.emit(UiCommand::TrackInsertAt { index: t_idx + 1, name: "A+".into(), kind: TrackKind::Audio });
+                                ui.close_menu();
+                            }
+                            if t_idx > 0 && ui.button("Move Up").clicked() {
+                                self.emit(UiCommand::TrackReorder { from_index: t_idx, to_index: t_idx - 1 });
+                                ui.close_menu();
+                            }
+                            if t_idx + 1 < track_count && ui.button("Move Down").clicked() {
+                                self.emit(UiCommand::TrackReorder { from_index: t_idx, to_index: t_idx + 1 });
+                                ui.close_menu();
+                            }
+                            if ui.button("Toggle Visible").clicked() {
+                                self.emit(UiCommand::TrackSetState {
+                                    track_id: track.id,
+                                    visible: Some(!track.visible),
+                                    muted: None,
+                                    solo: None,
+                                    locked: None,
+                                    sync_locked: None,
+                                    patch_target: None,
+                                    height_px: None,
+                                });
+                                ui.close_menu();
+                            }
+                            if ui.button("Delete Track").clicked() {
+                                self.emit(UiCommand::TrackDelete { track_id: track.id, force: true });
+                                ui.close_menu();
+                            }
+                        });
+                        let resize_rect = Rect::from_min_max(
+                            Pos2::new(header_rect.left(), header_rect.bottom() - 4.0),
+                            Pos2::new(header_rect.right(), header_rect.bottom() + 2.0),
+                        );
+                        let resize_resp = ui.interact(resize_rect, ui.id().with(("track_resize", track.id)), Sense::drag());
+                        if resize_resp.dragged() {
+                            let new_h = (track_h + resize_resp.drag_delta().y).clamp(32.0, 140.0);
+                            self.emit(UiCommand::TrackSetState {
+                                track_id: track.id,
+                                visible: None,
+                                muted: None,
+                                solo: None,
+                                locked: None,
+                                sync_locked: None,
+                                patch_target: None,
+                                height_px: Some(new_h),
+                            });
+                        }
 
                         // Collect snap targets (origin, playhead, all other clip starts/ends)
                         let mut snap_targets: Vec<TimeTicks> = vec![0, snap.sequence.playhead];

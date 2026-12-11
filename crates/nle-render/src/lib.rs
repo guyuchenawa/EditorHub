@@ -89,7 +89,7 @@ impl EvaluatedTransform {
                 .evaluate(local_pts, transform.opacity)
                 .clamp(0.0, 1.0),
             blend_mode: transform.blend_mode,
-            color_grade: transform.color_grade,
+            color_grade: transform.color_grade.clone(),
             hsl_secondary: transform.hsl_secondary,
             bezier_mask_enabled: transform.bezier_mask.enabled,
             smart_matte_enabled: transform.smart_matte.enabled,
@@ -178,7 +178,10 @@ fn append_sequence_layers(
     let mut prev_node_id: Option<usize> = None;
 
     for (track_index, track) in seq.tracks.iter().enumerate() {
-        if track.kind != TrackKind::Video || track.muted {
+        if !matches!(track.kind, TrackKind::Video | TrackKind::Adjustment)
+            || track.muted
+            || !track.visible
+        {
             continue;
         }
         let Some(clip) = track.clip_at(pts) else {
@@ -192,10 +195,21 @@ fn append_sequence_layers(
         let mut inputs: Vec<usize> = prev_node_id.into_iter().collect();
 
         let source = match &clip.kind {
-            ClipKind::Media(media) => RenderLayerSource::MediaFrame {
-                asset_path: media.asset_path.clone(),
-                source_pts: media.source_in + local_pts,
-            },
+            ClipKind::Media(media) => {
+                let speed_rate = f64::from(clip.speed.rate.clamp(0.1, 10.0));
+                let effective_local = if let Some(ft) = clip.speed.freeze_frame_ticks {
+                    ft
+                } else if clip.speed.reversed {
+                    let rev = (clip.duration - local_pts).max(0);
+                    ((rev as f64) * speed_rate).round() as TimeTicks
+                } else {
+                    ((local_pts as f64) * speed_rate).round() as TimeTicks
+                };
+                RenderLayerSource::MediaFrame {
+                    asset_path: media.asset_path.clone(),
+                    source_pts: media.source_in + effective_local,
+                }
+            }
             ClipKind::PendingPlaceholder(ph) => RenderLayerSource::PlaceholderOverlay {
                 progress: ph.progress,
                 status_message: ph.status_message.clone(),
@@ -371,6 +385,7 @@ mod tests {
             gain: [1.2, 1.0, 0.95],
             saturation: 1.35,
             temperature: 0.25,
+            ..Default::default()
         };
         clip.transform.pos_x_keyframes.insert(Keyframe {
             time: 0,
@@ -451,6 +466,10 @@ mod tests {
                 lut_intensity: 0.85,
             }),
             transform: Transform2D::default(),
+            speed: nle_core::ClipSpeedParams::default(),
+            effects: Vec::new(),
+            transition_in: None,
+            transition_out: None,
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
         };

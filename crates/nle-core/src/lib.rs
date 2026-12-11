@@ -4,10 +4,13 @@
 //! Strictly pure Rust with zero GPU, UI, FFI, audio, media, or network dependencies.
 
 pub mod commands;
+pub mod commands_ext;
 pub mod encoder;
+pub mod fx;
 pub mod interop;
 pub mod midi;
 pub mod model;
+pub mod model_control;
 pub mod photo;
 pub mod rough_cut;
 pub mod settings;
@@ -38,6 +41,24 @@ pub use midi::{
 pub use photo::{
     PhotoAdjustmentKind, PhotoAdjustmentParams, PhotoAiEditMode, PhotoBlendMode, PhotoFilterKind,
     PhotoHistoryEntry, PhotoLayerKind, PhotoSelectionOp, PhotoToolKind, PHOTO_LIVE_ASSET_URI,
+};
+pub use commands_ext::{
+    AddClipEffectCommand, BatchAddTracksCommand, CompositeCommand, DeleteTrackCommand,
+    InsertTrackAtCommand, PasteClipAttributesCommand, RemoveClipEffectCommand,
+    RemoveClipKeyframeCommand, RenameTrackCommand, ReorderClipEffectCommand, ReorderTrackCommand,
+    ResetClipEffectCommand, SetClipColorFullCommand, SetClipSpeedCommand,
+    SetClipTransformFullCommand, SetClipTransitionCommand, SetTrackStateCommand,
+    ToggleClipEffectBypassCommand, TrackStatePatch, UpdateClipEffectCommand,
+    UpsertClipKeyframeCommand,
+};
+pub use fx::{
+    builtin_fx_catalog, BuiltinEffectKind, ClipAttributesClipboard, ClipSpeedParams,
+    ClipTransition, EffectCatalogEntry, EffectCategory, EffectInstance, EffectPreset,
+    TransitionKind,
+};
+pub use model_control::{
+    AiExecutionMode, ModelControlSettings, ModelProviderConfig, ModelRole, ModelSlotBinding,
+    ProviderProtocol,
 };
 pub use rough_cut::{
     AutoBeatSyncAssembleCommand, BatchRippleDeleteRangesCommand, BeatSyncInterval,
@@ -307,6 +328,7 @@ mod tests {
             gain: [1.1, 1.0, 0.9],
             saturation: 1.2,
             temperature: -0.15,
+            ..Default::default()
         };
         nested_clip.transform.pos_x_keyframes.insert(Keyframe {
             time: 0,
@@ -668,6 +690,10 @@ mod tests {
             transform: Transform2D::default(),
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
+            speed: ClipSpeedParams::default(),
+            effects: Vec::new(),
+            transition_in: None,
+            transition_out: None,
         };
         let title_id = title_clip.id;
 
@@ -1089,5 +1115,54 @@ mod tests {
         assert_eq!(project.active_sequence().tracks[0].clips.len(), 4);
         undo.undo(&mut project).unwrap();
         assert_eq!(project.active_sequence().tracks[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn wave7_tracks_composite_fx_keyframes_and_model_control_zero_secret() {
+        let mut project = Project::new("Wave7 Core");
+        let mut undo = UndoStack::default();
+
+        // 1. Track CRUD + Reorder + Undo/Redo
+        let ins = InsertTrackAtCommand::new(0, "Adj 1", TrackKind::Adjustment);
+        let adj_id = ins.created_id;
+        undo.execute(&mut project, Box::new(ins)).unwrap();
+        assert_eq!(project.active_sequence().tracks[0].kind, TrackKind::Adjustment);
+        undo.execute(&mut project, Box::new(RenameTrackCommand::new(adj_id, "Master Grade"))).unwrap();
+        assert_eq!(project.active_sequence().tracks[0].name, "Master Grade");
+        undo.undo(&mut project).unwrap();
+        assert_eq!(project.active_sequence().tracks[0].name, "Adj 1");
+
+        // 2. CompositeCommand atomic 1-step Undo
+        let v_track = project.active_sequence().tracks[1].id;
+        let clip = Clip::new_media("Hero", "hero.mp4", 0, 4 * TICKS_PER_SECOND);
+        let cid = clip.id;
+        undo.execute(&mut project, Box::new(AddClipCommand::new(v_track, clip))).unwrap();
+
+        let fx1 = EffectInstance::new(BuiltinEffectKind::Vignette, "Vignette");
+        let fx2 = EffectInstance::new(BuiltinEffectKind::GaussianBlur, "Blur");
+        let comp = CompositeCommand::new(
+            "AI: Add FX & Keyframe",
+            vec![
+                Box::new(AddClipEffectCommand::new(cid, fx1)),
+                Box::new(AddClipEffectCommand::new(cid, fx2)),
+                Box::new(UpsertClipKeyframeCommand::new(cid, "opacity", 0, 0.2, InterpolationMode::Linear)),
+                Box::new(UpsertClipKeyframeCommand::new(cid, "opacity", 2 * TICKS_PER_SECOND, 1.0, InterpolationMode::Bezier { in_tangent: (0.42, 0.0), out_tangent: (0.58, 1.0) })),
+            ],
+        );
+        undo.execute(&mut project, Box::new(comp)).unwrap();
+        assert_eq!(project.active_sequence().clip(cid).unwrap().effects.len(), 2);
+        let mid_op = project.active_sequence().clip(cid).unwrap().transform.opacity_keyframes.evaluate(TICKS_PER_SECOND, 1.0);
+        assert!((mid_op - 0.6).abs() < 0.05);
+
+        // Single Ctrl+Z rolls back all 4 inner commands!
+        undo.undo(&mut project).unwrap();
+        assert!(project.active_sequence().clip(cid).unwrap().effects.is_empty());
+        assert!(project.active_sequence().clip(cid).unwrap().transform.opacity_keyframes.keyframes.is_empty());
+
+        // 3. ModelControlSettings zero-secret serialization
+        let mc = ModelControlSettings::default();
+        let json = serde_json::to_string(&mc).unwrap().to_ascii_lowercase();
+        assert!(!json.contains("sk-"));
+        assert!(!json.contains("api_key"));
     }
 }

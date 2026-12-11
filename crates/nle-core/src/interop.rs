@@ -155,9 +155,9 @@ impl InteropTimeline {
                 continue;
             }
             let kind = match tr.kind {
-                TrackKind::Video => "video",
-                TrackKind::Audio => "audio",
-                TrackKind::Midi => "audio",
+                TrackKind::Video | TrackKind::Adjustment => "video",
+                TrackKind::Audio | TrackKind::Midi => "audio",
+                TrackKind::Subtitle => "subtitle",
             }
             .to_string();
             let mut clips = Vec::new();

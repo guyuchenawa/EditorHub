@@ -104,8 +104,10 @@ impl RecentProjectsList {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrackKind {
     Video,
+    Adjustment,
     Audio,
     Midi,
+    Subtitle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,15 +203,36 @@ pub enum BlendMode {
     Screen,
     Overlay,
     Add,
+    SoftLight,
+    HardLight,
+    Darken,
+    Lighten,
+    Difference,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColorGradeParams {
     pub lift: [f32; 3],
     pub gamma: [f32; 3],
     pub gain: [f32; 3],
     pub saturation: f32,
     pub temperature: f32,
+    #[serde(default)]
+    pub exposure: f32,
+    #[serde(default)]
+    pub contrast: f32,
+    #[serde(default)]
+    pub highlights: f32,
+    #[serde(default)]
+    pub shadows: f32,
+    #[serde(default)]
+    pub tint: f32,
+    #[serde(default)]
+    pub sharpen: f32,
+    #[serde(default)]
+    pub lut_path: Option<String>,
+    #[serde(default)]
+    pub lut_intensity: f32,
 }
 
 impl Default for ColorGradeParams {
@@ -220,6 +243,14 @@ impl Default for ColorGradeParams {
             gain: [1.0, 1.0, 1.0],
             saturation: 1.0,
             temperature: 0.0,
+            exposure: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            tint: 0.0,
+            sharpen: 0.0,
+            lut_path: None,
+            lut_intensity: 1.0,
         }
     }
 }
@@ -583,6 +614,32 @@ pub struct Transform2D {
     pub bezier_mask: BezierMaskData,
     #[serde(default)]
     pub smart_matte: SmartMatteParams,
+    #[serde(default)]
+    pub anchor_x: f32,
+    #[serde(default)]
+    pub anchor_y: f32,
+    #[serde(default)]
+    pub scale_locked: bool,
+    #[serde(default)]
+    pub crop_top: f32,
+    #[serde(default)]
+    pub crop_bottom: f32,
+    #[serde(default)]
+    pub crop_left: f32,
+    #[serde(default)]
+    pub crop_right: f32,
+    #[serde(default)]
+    pub anchor_x_keyframes: KeyframeTrack,
+    #[serde(default)]
+    pub anchor_y_keyframes: KeyframeTrack,
+    #[serde(default)]
+    pub crop_top_keyframes: KeyframeTrack,
+    #[serde(default)]
+    pub crop_bottom_keyframes: KeyframeTrack,
+    #[serde(default)]
+    pub crop_left_keyframes: KeyframeTrack,
+    #[serde(default)]
+    pub crop_right_keyframes: KeyframeTrack,
 }
 
 impl Default for Transform2D {
@@ -605,6 +662,19 @@ impl Default for Transform2D {
             hsl_secondary: HslSecondaryParams::default(),
             bezier_mask: BezierMaskData::default(),
             smart_matte: SmartMatteParams::default(),
+            anchor_x: 0.5,
+            anchor_y: 0.5,
+            scale_locked: true,
+            crop_top: 0.0,
+            crop_bottom: 0.0,
+            crop_left: 0.0,
+            crop_right: 0.0,
+            anchor_x_keyframes: KeyframeTrack::default(),
+            anchor_y_keyframes: KeyframeTrack::default(),
+            crop_top_keyframes: KeyframeTrack::default(),
+            crop_bottom_keyframes: KeyframeTrack::default(),
+            crop_left_keyframes: KeyframeTrack::default(),
+            crop_right_keyframes: KeyframeTrack::default(),
         }
     }
 }
@@ -623,6 +693,14 @@ pub struct Clip {
     pub audio_fade_in_ticks: TimeTicks,
     #[serde(default)]
     pub audio_fade_out_ticks: TimeTicks,
+    #[serde(default)]
+    pub speed: crate::fx::ClipSpeedParams,
+    #[serde(default)]
+    pub effects: Vec<crate::fx::EffectInstance>,
+    #[serde(default)]
+    pub transition_in: Option<crate::fx::ClipTransition>,
+    #[serde(default)]
+    pub transition_out: Option<crate::fx::ClipTransition>,
 }
 
 impl Clip {
@@ -646,6 +724,10 @@ impl Clip {
             transform: Transform2D::default(),
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
+            speed: crate::fx::ClipSpeedParams::default(),
+            effects: Vec::new(),
+            transition_in: None,
+            transition_out: None,
         }
     }
 
@@ -670,6 +752,10 @@ impl Clip {
             transform: Transform2D::default(),
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
+            speed: crate::fx::ClipSpeedParams::default(),
+            effects: Vec::new(),
+            transition_in: None,
+            transition_out: None,
         }
     }
 
@@ -691,6 +777,10 @@ impl Clip {
             transform: Transform2D::default(),
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
+            speed: crate::fx::ClipSpeedParams::default(),
+            effects: Vec::new(),
+            transition_in: None,
+            transition_out: None,
         }
     }
 
@@ -709,6 +799,10 @@ impl Clip {
             transform: Transform2D::default(),
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
+            speed: crate::fx::ClipSpeedParams::default(),
+            effects: Vec::new(),
+            transition_in: None,
+            transition_out: None,
         }
     }
 
@@ -739,7 +833,31 @@ pub struct Track {
     pub mixer: AudioTrackMixerState,
     #[serde(default)]
     pub vst3_slots: Vec<Vst3PluginSlot>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default = "default_true")]
+    pub sync_locked: bool,
+    #[serde(default)]
+    pub patch_target: bool,
+    #[serde(default = "default_track_color")]
+    pub color_tag: [u8; 3],
+    #[serde(default = "default_track_height")]
+    pub height_px: f32,
     pub clips: Vec<Clip>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_track_color() -> [u8; 3] {
+    [64, 156, 255]
+}
+
+fn default_track_height() -> f32 {
+    56.0
 }
 
 impl Track {
@@ -752,6 +870,12 @@ impl Track {
             locked: false,
             mixer: AudioTrackMixerState::default(),
             vst3_slots: Vec::new(),
+            visible: true,
+            solo: false,
+            sync_locked: true,
+            patch_target: false,
+            color_tag: default_track_color(),
+            height_px: default_track_height(),
             clips: Vec::new(),
         }
     }

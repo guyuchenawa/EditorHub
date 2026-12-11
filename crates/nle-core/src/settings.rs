@@ -324,6 +324,7 @@ pub struct AppSettings {
     pub ai_plugins: AiPluginsSettings,
     pub export: ExportSettings,
     pub shortcuts: ShortcutMap,
+    pub model_control: crate::model_control::ModelControlSettings,
 }
 
 impl Default for AppSettings {
@@ -336,6 +337,7 @@ impl Default for AppSettings {
             ai_plugins: AiPluginsSettings::default(),
             export: ExportSettings::default(),
             shortcuts: ShortcutMap::default(),
+            model_control: crate::model_control::ModelControlSettings::default(),
         }
     }
 }

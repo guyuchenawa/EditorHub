@@ -1401,6 +1401,38 @@ extern "C" {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
+pub struct NleFxParams {
+    pub p0: f32,
+    pub p1: f32,
+    pub p2: f32,
+    pub color_r: u8,
+    pub color_g: u8,
+    pub color_b: u8,
+    pub invert_mask: u32,
+}
+
+extern "C" {
+    pub fn nle_proc_apply_fx_rgba8(
+        fx_kind: u32,
+        params: *const NleFxParams,
+        rgba: *mut u8,
+        width: u32,
+        height: u32,
+    ) -> NleStatus;
+
+    pub fn nle_proc_apply_transition_rgba8(
+        transition_kind: u32,
+        progress: f32,
+        from_rgba: *const u8,
+        to_rgba: *const u8,
+        out_rgba: *mut u8,
+        width: u32,
+        height: u32,
+    ) -> NleStatus;
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct NleDirtyRect {
     pub x: u32,
     pub y: u32,

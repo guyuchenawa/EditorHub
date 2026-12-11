@@ -1,5 +1,6 @@
 #include "nle_engine_c_api.h"
 
+#include "processing/fx_kernels.hpp"
 #include "audio/beat_detector.hpp"
 #include "audio/audio_engine.hpp"
 #include "audio/spectral_engine.hpp"
@@ -2605,6 +2606,37 @@ NleStatus nle_audio_detect_silences(
         }
         *out_count = ranges.size();
         return NLE_OK;
+    });
+}
+
+NleStatus nle_proc_apply_fx_rgba8(
+    uint32_t fx_kind,
+    const NleFxParams* params,
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height) {
+    if (!params || !rgba || width == 0 || height == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::apply_fx_rgba8(fx_kind, *params, rgba, width, height);
+    });
+}
+
+NleStatus nle_proc_apply_transition_rgba8(
+    uint32_t transition_kind,
+    float progress,
+    const uint8_t* from_rgba,
+    const uint8_t* to_rgba,
+    uint8_t* out_rgba,
+    uint32_t width,
+    uint32_t height) {
+    if (!from_rgba || !to_rgba || !out_rgba || width == 0 || height == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::apply_transition_rgba8(
+            transition_kind, progress, from_rgba, to_rgba, out_rgba, width, height);
     });
 }
 
