@@ -261,10 +261,6 @@
 
 ## Wave-5: Photoshop-Class Picture Engine & Workspace (`specs/S_ps_01`–`S_ps_03`)
 
-- [ ] **S_ps_01** ([specs/S_ps_01_tile_layer_core.md](specs/S_ps_01_tile_layer_core.md)) — C++20 `256×256` CoW sparse tile store, dirty-rect partial compositor, full non-destructive layer tree (Raster/Group/SolidFill/GradientFill/Text/Adjustment), 12 blend modes, layer/clipping masks, locks, multi-format PNG/JPG/BMP/TGA/PSD I/O, histogram & pure C11 ABI + CTest.
-- [ ] **S_ps_02** ([specs/S_ps_02_brush_selection_filters.md](specs/S_ps_02_brush_selection_filters.md)) — C++20 Catmull-Rom brush/pencil/eraser/clone stamp/spot healing/flood fill/gradient/eyedropper engine, 8-bit selection engine (Rect/Ellipse/Lasso/Magic Wand/Color Range/boolean/feather/expand/invert/Marching Ants contours), crop/resize/free-transform, filters (Gaussian/Motion Blur, USM, High Pass, Denoise, Vignette) & Subject-Matte-to-Mask + CTest.
-- [x] **S_ps_03** ([specs/S_ps_03_ui_canvas_and_linkage.md](specs/S_ps_03_ui_canvas_and_linkage.md)) — Rust FFI & `PhotoDocument` CoW commands, Classic Solid Dark Photoshop-class Picture workspace (always-visible 40px vector tool rail, 34px contextual options bar, checkerboard zoom/pan canvas with live brush cursor/Marching Ants/Crop/Free Transform handles, docked Color+Histogram/Properties/Layers/History inspector, pro hotkeys), Video zero-copy live link & frame retouch round-trip, and AI Inpaint/Outpaint + Subject Matting.
-
 ## Wave-6: Smart Beat-Sync & Transcript Rough-Cut (`specs/S_smart_rough_cut.md`)
 
 - [x] **S_smart_rough_cut** ([specs/S_smart_rough_cut.md](specs/S_smart_rough_cut.md)): Classic Apple HIG Solid Dark slider styling, C++20 STFT Beat & Silence Detector (`beat_detector.{hpp,cpp}`) + C11 ABI + CTest, Rust Core atomic `BatchRippleDeleteRangesCommand` / `AutoBeatSyncAssembleCommand` / `DeleteSubtitleCuesCommand` with `Undo/Redo`, and 3-tab Smart Cut UI (`Beat-Sync` / `Silence Cut` / `Text Rough-Cut`) + timeline beat markers.
@@ -273,3 +269,9 @@
 
 - [x] **S_api_model_control** ([specs/S_api_model_control.md](specs/S_api_model_control.md)): Pure API-Key multi-provider config (`ModelProviderConfig` + OS `keyring`), dynamic `/models` discovery + manual Model IDs, role slot routing, LLM Tool-Calling → atomic `CompositeCommand` bridge (`ai_controller.rs`), Confirm/Auto modes, and AI Model Control panel.
 - [x] **S_tracks_params_fx** ([specs/S_tracks_params_fx.md](specs/S_tracks_params_fx.md)): Multi-type track management (`Video`/`Adjustment`/`Audio`/`Midi`/`Subtitle`), full Video Inspector (Transform + 8-pt Monitor Gizmo, 10-mode Compositing, Speed & Time, Color, Keyframes), C++20 FX & Transition kernels (`fx_kernels.{hpp,cpp}`) + C11 ABI + CTest, and Effects Browser with drag-and-drop.
+
+## Wave-8: 7-Hour Autonomous Marathon (`specs/ROADMAP_7H.md`)
+- [x] **M1**: Panel order fix, collapsible Inspector, per-FX parameter sliders & keyframe controls.
+- [ ] **M2–M6**: Live multi-turn LLM tool-calling, provider CRUD, cross-module integration & final 8-stage gate.
+- [ ] **CURSOR_05** ([specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md](specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md)): C++20 2D affine transform & 10-mode blend compositor + CTest.
+- [ ] **CURSOR_06** ([specs/CURSOR_06_wave567_security_audit_and_fuzz.md](specs/CURSOR_06_wave567_security_audit_and_fuzz.md)): Wave-5/6/7 four-redline audit & fuzz/boundary tests.

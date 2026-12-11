@@ -1,12 +1,15 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "COMPLETED",
-    "current_spec":  "PROGRESS.md",
-    "current_step":  "Idle checkpoint",
+    "status":  "RUNNING",
+    "current_spec":  "M1",
+    "current_step":  "Wave 1: 7H bootstrap, Cursor dispatch, panel order & collapsible inspector",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "fae7aed4a2a92a7165cf5f0d634903a642c5d67d",
-    "last_heartbeat_utc":  "2026-12-11T11:39:53Z",
+    "last_checkpoint_commit":  "d6858f9",
+    "last_heartbeat_utc":  "2026-12-11T14:44:02Z",
+    "session_start_time":  "2026-12-11T22:44:02+08:00",
+    "session_end_time":  "2026-12-12T05:44:02+08:00",
+    "elapsed_minutes":  5,
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Continue next unfinished item in PROGRESS.md"
+    "next_exact_action":  "Complete M1 and check Cursor inbox"
 }

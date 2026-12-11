@@ -1738,6 +1738,42 @@ impl AppController {
                         self.cached_preview_key = None;
                     }
                 }
+                UiCommand::ClipUpdateEffectParam {
+                    clip_id,
+                    effect_id,
+                    param_key,
+                    value,
+                } => {
+                    if let Some(mut next_params) = self
+                        .project
+                        .active_sequence()
+                        .clip(clip_id)
+                        .and_then(|c| c.effects.iter().find(|e| e.id == effect_id))
+                        .map(|e| e.params.clone())
+                    {
+                        next_params.insert(param_key, value);
+                        let cmd = Box::new(nle_core::UpdateClipEffectCommand::new(
+                            clip_id,
+                            effect_id,
+                            next_params,
+                        ));
+                        if self.history.execute(&mut self.project, cmd).is_ok() {
+                            self.cached_preview_key = None;
+                        }
+                    }
+                }
+                UiCommand::ClipRemoveKeyframe {
+                    clip_id,
+                    param_name,
+                    time_ticks,
+                } => {
+                    let cmd = Box::new(nle_core::RemoveClipKeyframeCommand::new(
+                        clip_id, param_name, time_ticks,
+                    ));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
                 UiCommand::ClipSetTransition {
                     clip_id,
                     is_in,

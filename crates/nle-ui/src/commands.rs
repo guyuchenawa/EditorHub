@@ -920,6 +920,17 @@ pub enum UiCommand {
         from_index: usize,
         to_index: usize,
     },
+    ClipUpdateEffectParam {
+        clip_id: ClipId,
+        effect_id: uuid::Uuid,
+        param_key: String,
+        value: f32,
+    },
+    ClipRemoveKeyframe {
+        clip_id: ClipId,
+        param_name: String,
+        time_ticks: TimeTicks,
+    },
     ClipSetTransition {
         clip_id: ClipId,
         is_in: bool,

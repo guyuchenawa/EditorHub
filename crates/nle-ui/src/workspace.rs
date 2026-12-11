@@ -101,6 +101,7 @@ pub struct NleWorkspaceUi {
     ai_control: crate::ai_control_panel::AiControlPanelState,
     fx_browser: crate::fx_browser::FxBrowserState,
     gizmo_drag_start: Option<(ClipId, Pos2, nle_core::Transform2D)>,
+    keyframe_interp_mode: nle_core::InterpolationMode,
     #[cfg(test)]
     pub tool_button_rects: HashMap<TimelineTool, Rect>,
     #[cfg(test)]
@@ -155,6 +156,7 @@ impl NleWorkspaceUi {
             ai_control: crate::ai_control_panel::AiControlPanelState::default(),
             fx_browser: crate::fx_browser::FxBrowserState::default(),
             gizmo_drag_start: None,
+            keyframe_interp_mode: nle_core::InterpolationMode::Linear,
             #[cfg(test)]
             tool_button_rects: HashMap::new(),
             #[cfg(test)]
@@ -1428,7 +1430,7 @@ impl NleWorkspaceUi {
     }
 
     fn render_clip_inspector(
-        &self,
+        &mut self,
         ui: &mut Ui,
         snap: &UiSnapshot,
         track_id: nle_core::TrackId,
@@ -1489,6 +1491,7 @@ impl NleWorkspaceUi {
                         .size(LayoutMetrics::CAPTION_SIZE)
                         .color(FluentPalette::TEXT_SECONDARY),
                 );
+                let is_zh = i18n::active_locale() == Locale::ZhCn;
                 let current_blend = clip.transform.blend_mode;
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
@@ -1497,11 +1500,11 @@ impl NleWorkspaceUi {
                         (BlendMode::Multiply, t(I18nKey::Multiply)),
                         (BlendMode::Screen, t(I18nKey::Screen)),
                         (BlendMode::Overlay, t(I18nKey::Overlay)),
-                        (BlendMode::SoftLight, "Soft"),
-                        (BlendMode::HardLight, "Hard"),
-                        (BlendMode::Darken, "Dark"),
-                        (BlendMode::Lighten, "Light"),
-                        (BlendMode::Difference, "Diff"),
+                        (BlendMode::SoftLight, if is_zh { "柔光" } else { "Soft" }),
+                        (BlendMode::HardLight, if is_zh { "强光" } else { "Hard" }),
+                        (BlendMode::Darken, if is_zh { "变暗" } else { "Dark" }),
+                        (BlendMode::Lighten, if is_zh { "变亮" } else { "Light" }),
+                        (BlendMode::Difference, if is_zh { "差值" } else { "Diff" }),
                         (BlendMode::Add, t(I18nKey::Add)),
                     ] {
                         if ui
@@ -1624,16 +1627,19 @@ impl NleWorkspaceUi {
                     });
                 }
 
-                // Transform + Keyframes + Speed + FX Stack
+                // Transform + Keyframes + Collapsible Speed & FX Stack
                 hairline_divider(ui);
                 let local_pts = (snap.sequence.playhead - clip.timeline_start).max(0);
                 let mut xform = clip.transform.clone();
                 let mut xform_changed = false;
-                xform_changed |= inspector_slider(ui, "xf_px", "Pos X", &mut xform.pos_x, -1.0..=1.0, 0.0, "", 3);
-                xform_changed |= inspector_slider(ui, "xf_py", "Pos Y", &mut xform.pos_y, -1.0..=1.0, 0.0, "", 3);
-                xform_changed |= inspector_slider(ui, "xf_sx", "Scale X", &mut xform.scale_x, 0.1..=4.0, 1.0, "x", 2);
-                xform_changed |= inspector_slider(ui, "xf_rot", "Rotate", &mut xform.rotation_deg, -360.0..=360.0, 0.0, "°", 1);
-                xform_changed |= inspector_slider(ui, "xf_op", "Opacity", &mut xform.opacity, 0.0..=1.0, 1.0, "", 2);
+                xform_changed |= inspector_slider(ui, "xf_px", if is_zh { "位置 X" } else { "Pos X" }, &mut xform.pos_x, -1.0..=1.0, 0.0, "", 3);
+                xform_changed |= inspector_slider(ui, "xf_py", if is_zh { "位置 Y" } else { "Pos Y" }, &mut xform.pos_y, -1.0..=1.0, 0.0, "", 3);
+                xform_changed |= inspector_slider(ui, "xf_sx", if is_zh { "缩放 X" } else { "Scale X" }, &mut xform.scale_x, 0.1..=4.0, 1.0, "x", 2);
+                if !xform.scale_locked {
+                    xform_changed |= inspector_slider(ui, "xf_sy", if is_zh { "缩放 Y" } else { "Scale Y" }, &mut xform.scale_y, 0.1..=4.0, 1.0, "x", 2);
+                }
+                xform_changed |= inspector_slider(ui, "xf_rot", if is_zh { "旋转" } else { "Rotate" }, &mut xform.rotation_deg, -360.0..=360.0, 0.0, "°", 1);
+                xform_changed |= inspector_slider(ui, "xf_op", if is_zh { "不透明度" } else { "Opacity" }, &mut xform.opacity, 0.0..=1.0, 1.0, "", 2);
                 if xform_changed {
                     if xform.scale_locked {
                         xform.scale_y = xform.scale_x;
@@ -1643,14 +1649,31 @@ impl NleWorkspaceUi {
                         transform: xform.clone(),
                     });
                 }
-                ui.horizontal(|ui| {
+
+                // Keyframe interpolation + Add / Prev / Next / Remove controls
+                ui.horizontal_wrapped(|ui| {
+                    for (mode, lbl) in [
+                        (nle_core::InterpolationMode::Linear, if is_zh { "线性" } else { "Lin" }),
+                        (
+                            nle_core::InterpolationMode::Bezier {
+                                in_tangent: (0.42, 0.0),
+                                out_tangent: (0.58, 1.0),
+                            },
+                            if is_zh { "缓动" } else { "Ease" },
+                        ),
+                        (nle_core::InterpolationMode::Hold, if is_zh { "定格" } else { "Hold" }),
+                    ] {
+                        if ui.selectable_label(self.keyframe_interp_mode == mode, lbl).clicked() {
+                            self.keyframe_interp_mode = mode;
+                        }
+                    }
                     if ui.small_button("◆ PosX").clicked() {
                         self.emit(UiCommand::ClipUpsertKeyframe {
                             clip_id: clip.id,
                             param_name: "pos_x".into(),
                             time_ticks: local_pts,
                             value: xform.pos_x,
-                            interpolation: nle_core::InterpolationMode::Linear,
+                            interpolation: self.keyframe_interp_mode,
                         });
                     }
                     if ui.small_button("◆ Scale").clicked() {
@@ -1659,7 +1682,7 @@ impl NleWorkspaceUi {
                             param_name: "scale_x".into(),
                             time_ticks: local_pts,
                             value: xform.scale_x,
-                            interpolation: nle_core::InterpolationMode::Linear,
+                            interpolation: self.keyframe_interp_mode,
                         });
                     }
                     if ui.small_button("◆ Opacity").clicked() {
@@ -1668,66 +1691,133 @@ impl NleWorkspaceUi {
                             param_name: "opacity".into(),
                             time_ticks: local_pts,
                             value: xform.opacity,
-                            interpolation: nle_core::InterpolationMode::Linear,
+                            interpolation: self.keyframe_interp_mode,
                         });
                     }
-                });
-
-                let mut spd = clip.speed.clone();
-                let mut spd_changed = inspector_slider(
-                    ui,
-                    "clip_spd",
-                    t(I18nKey::SpeedRate),
-                    &mut spd.rate,
-                    0.1..=10.0,
-                    1.0,
-                    "x",
-                    2,
-                );
-                ui.horizontal(|ui| {
-                    spd_changed |= ui.checkbox(&mut spd.reversed, t(I18nKey::ReverseClip)).changed();
-                    let mut frozen = spd.freeze_frame_ticks.is_some();
-                    if ui.checkbox(&mut frozen, t(I18nKey::FreezeFrame)).changed() {
-                        spd.freeze_frame_ticks = if frozen { Some(local_pts) } else { None };
-                        spd_changed = true;
+                    if ui.small_button("× ◆").clicked() {
+                        self.emit(UiCommand::ClipRemoveKeyframe {
+                            clip_id: clip.id,
+                            param_name: "pos_x".into(),
+                            time_ticks: local_pts,
+                        });
+                    }
+                    let mut all_kf_times: Vec<TimeTicks> = clip
+                        .transform
+                        .pos_x_keyframes
+                        .keyframes
+                        .iter()
+                        .chain(clip.transform.scale_x_keyframes.keyframes.iter())
+                        .chain(clip.transform.opacity_keyframes.keyframes.iter())
+                        .map(|k| k.time)
+                        .collect();
+                    all_kf_times.sort_unstable();
+                    all_kf_times.dedup();
+                    if ui.small_button("◀ ◆").clicked() {
+                        if let Some(prev) = all_kf_times.iter().rev().find(|&&t| t < local_pts) {
+                            self.emit(UiCommand::Seek(clip.timeline_start + *prev));
+                        }
+                    }
+                    if ui.small_button("◆ ▶").clicked() {
+                        if let Some(next) = all_kf_times.iter().find(|&&t| t > local_pts) {
+                            self.emit(UiCommand::Seek(clip.timeline_start + *next));
+                        }
                     }
                 });
-                if spd_changed {
-                    self.emit(UiCommand::ClipSetSpeed {
-                        clip_id: clip.id,
-                        speed: spd,
-                    });
-                }
 
-                if !clip.effects.is_empty() {
-                    hairline_divider(ui);
-                    for (idx, fx) in clip.effects.iter().enumerate() {
+                egui::CollapsingHeader::new(t(I18nKey::SpeedRate))
+                    .id_salt(("insp_speed", clip.id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let mut spd = clip.speed.clone();
+                        let mut spd_changed = inspector_slider(
+                            ui,
+                            "clip_spd",
+                            t(I18nKey::SpeedRate),
+                            &mut spd.rate,
+                            0.1..=10.0,
+                            1.0,
+                            "x",
+                            2,
+                        );
                         ui.horizontal(|ui| {
-                            let mut enabled = fx.enabled;
-                            if ui.checkbox(&mut enabled, &fx.name).changed() {
-                                self.emit(UiCommand::ClipToggleEffectBypass {
-                                    clip_id: clip.id,
-                                    effect_id: fx.id,
-                                });
+                            spd_changed |= ui.checkbox(&mut spd.reversed, t(I18nKey::ReverseClip)).changed();
+                            let mut frozen = spd.freeze_frame_ticks.is_some();
+                            if ui.checkbox(&mut frozen, t(I18nKey::FreezeFrame)).changed() {
+                                spd.freeze_frame_ticks = if frozen { Some(local_pts) } else { None };
+                                spd_changed = true;
                             }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.small_button("×").clicked() {
-                                    self.emit(UiCommand::ClipRemoveEffect {
+                        });
+                        if spd_changed {
+                            self.emit(UiCommand::ClipSetSpeed {
+                                clip_id: clip.id,
+                                speed: spd,
+                            });
+                        }
+                    });
+
+                egui::CollapsingHeader::new("FX")
+                    .id_salt(("insp_fx", clip.id))
+                    .default_open(!clip.effects.is_empty())
+                    .show(ui, |ui| {
+                        if clip.effects.is_empty() {
+                            ui.label(
+                                RichText::new(if is_zh { "暂无特效" } else { "No FX" })
+                                    .size(LayoutMetrics::CAPTION_SIZE)
+                                    .color(FluentPalette::TEXT_MUTED),
+                            );
+                        }
+                        for (idx, fx) in clip.effects.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let mut enabled = fx.enabled;
+                                if ui.checkbox(&mut enabled, &fx.name).changed() {
+                                    self.emit(UiCommand::ClipToggleEffectBypass {
                                         clip_id: clip.id,
                                         effect_id: fx.id,
                                     });
                                 }
-                                if idx > 0 && ui.small_button("↑").clicked() {
-                                    self.emit(UiCommand::ClipReorderEffect {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.small_button("×").clicked() {
+                                        self.emit(UiCommand::ClipRemoveEffect {
+                                            clip_id: clip.id,
+                                            effect_id: fx.id,
+                                        });
+                                    }
+                                    if idx > 0 && ui.small_button("↑").clicked() {
+                                        self.emit(UiCommand::ClipReorderEffect {
+                                            clip_id: clip.id,
+                                            from_index: idx,
+                                            to_index: idx - 1,
+                                        });
+                                    }
+                                });
+                            });
+                            for (p_key, p_val) in &fx.params {
+                                let mut val = *p_val;
+                                let max_r = if p_key.contains("radius") || p_key.contains("px") || p_key.contains("distance") {
+                                    40.0
+                                } else {
+                                    2.0
+                                };
+                                if inspector_slider(
+                                    ui,
+                                    &format!("fx_{}_{}", fx.id, p_key),
+                                    p_key,
+                                    &mut val,
+                                    0.0..=max_r,
+                                    *p_val,
+                                    "",
+                                    2,
+                                ) {
+                                    self.emit(UiCommand::ClipUpdateEffectParam {
                                         clip_id: clip.id,
-                                        from_index: idx,
-                                        to_index: idx - 1,
+                                        effect_id: fx.id,
+                                        param_key: p_key.clone(),
+                                        value: val,
                                     });
                                 }
-                            });
-                        });
-                    }
-                }
+                            }
+                        }
+                    });
 
                 hairline_divider(ui);
 
