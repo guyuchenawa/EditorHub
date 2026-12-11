@@ -88,6 +88,7 @@ struct PreviewCacheKey {
     opacity_bits: u32,
     blend_mode: BlendMode,
     grade_bits: ([u32; 3], [u32; 3], [u32; 3], u32, u32),
+    extra_hash: u64,
 }
 
 impl PreviewCacheKey {
@@ -98,8 +99,55 @@ impl PreviewCacheKey {
         lut_intensity: f32,
         adj_intensity: f32,
         transform: &EvaluatedTransform,
+        clip_opt: Option<&Clip>,
+        local_pts: TimeTicks,
     ) -> Self {
         let g = &transform.color_grade;
+        let mut h: u64 = 0xcbf29ce484222325;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        };
+        mix(&g.exposure.to_bits().to_le_bytes());
+        mix(&g.contrast.to_bits().to_le_bytes());
+        mix(&g.highlights.to_bits().to_le_bytes());
+        mix(&g.shadows.to_bits().to_le_bytes());
+        mix(&g.tint.to_bits().to_le_bytes());
+        mix(&g.sharpen.to_bits().to_le_bytes());
+        if let Some(c) = clip_opt {
+            mix(&c.speed.rate.to_bits().to_le_bytes());
+            mix(&[u8::from(c.speed.reversed)]);
+            for fx in &c.effects {
+                mix(fx.id.as_bytes());
+                mix(&[u8::from(fx.enabled)]);
+                for (k, v) in &fx.params {
+                    mix(k.as_bytes());
+                    mix(&v.to_bits().to_le_bytes());
+                }
+            }
+            let in_tr = c
+                .transition_in
+                .as_ref()
+                .is_some_and(|t| t.duration_ticks > 0 && local_pts < t.duration_ticks);
+            let rem = (c.duration - local_pts).max(0);
+            let out_tr = c
+                .transition_out
+                .as_ref()
+                .is_some_and(|t| t.duration_ticks > 0 && rem < t.duration_ticks);
+            if in_tr || out_tr {
+                mix(&((local_pts / 20_000) * 20_000).to_le_bytes());
+            }
+            if let Some(t) = &c.transition_in {
+                mix(&(t.kind as u32).to_le_bytes());
+                mix(&t.duration_ticks.to_le_bytes());
+            }
+            if let Some(t) = &c.transition_out {
+                mix(&(t.kind as u32).to_le_bytes());
+                mix(&t.duration_ticks.to_le_bytes());
+            }
+        }
         Self {
             asset_path,
             quantized_pts: (source_pts / 20_000) * 20_000,
@@ -115,6 +163,7 @@ impl PreviewCacheKey {
                 g.saturation.to_bits(),
                 g.temperature.to_bits(),
             ),
+            extra_hash: h,
         }
     }
 }
@@ -4363,6 +4412,10 @@ impl AppController {
         }
 
         if let Some((asset_path, source_pts, eval_xform, clip_id)) = top_media {
+            let clip_ref = self.project.active_sequence().clip(clip_id);
+            let local_pts_for_key = clip_ref
+                .map(|c| (pts - c.timeline_start).max(0))
+                .unwrap_or(0);
             let key = PreviewCacheKey::from_parts(
                 asset_path.clone(),
                 source_pts,
@@ -4370,6 +4423,8 @@ impl AppController {
                 self.lut_intensity,
                 adj_lut_intensity,
                 &eval_xform,
+                clip_ref,
+                local_pts_for_key,
             );
 
             if self.cached_preview_key.as_ref() != Some(&key) {
@@ -4416,6 +4471,19 @@ impl AppController {
                         frame_w,
                         frame_h,
                     );
+                    if eval_xform.color_grade.exposure.abs() > 1e-4
+                        || eval_xform.color_grade.contrast.abs() > 1e-4
+                    {
+                        let exp_gain = 2.0_f32.powf(eval_xform.color_grade.exposure.clamp(-4.0, 4.0));
+                        let con_factor = (1.0 + eval_xform.color_grade.contrast.clamp(-1.0, 1.0)).max(0.0);
+                        for px in rgba.chunks_exact_mut(4) {
+                            for ch in 0..3 {
+                                let mut v = (px[ch] as f32 / 255.0) * exp_gain;
+                                v = (v - 0.5) * con_factor + 0.5;
+                                px[ch] = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                            }
+                        }
+                    }
 
                     // Phase 3: C++20 HSL Secondary grading
                     if eval_xform.hsl_secondary.enabled {
@@ -4499,6 +4567,27 @@ impl AppController {
                                     px[3] = 255;
                                 }
                                 let to_buf = rgba.clone();
+                                let _ = nle_engine_ffi::apply_transition_rgba8(
+                                    tr.kind as u32,
+                                    prog,
+                                    &from_buf,
+                                    &to_buf,
+                                    &mut rgba,
+                                    frame_w,
+                                    frame_h,
+                                );
+                            }
+                        }
+                        let remaining = (clip.duration - local_pts).max(0);
+                        if let Some(tr) = &clip.transition_out {
+                            if tr.duration_ticks > 0 && remaining < tr.duration_ticks {
+                                let prog = (1.0 - (remaining as f32 / tr.duration_ticks as f32)).clamp(0.0, 1.0);
+                                let bg_val = if tr.kind == nle_core::TransitionKind::DipToWhite { 255u8 } else { 0u8 };
+                                let mut to_buf = vec![bg_val; rgba.len()];
+                                for px in to_buf.chunks_exact_mut(4) {
+                                    px[3] = 255;
+                                }
+                                let from_buf = rgba.clone();
                                 let _ = nle_engine_ffi::apply_transition_rgba8(
                                     tr.kind as u32,
                                     prog,
@@ -7673,6 +7762,57 @@ DOMAIN_MAX 1.0 1.0 1.0
 
         ctrl.history.undo(&mut ctrl.project).unwrap();
         assert!(ctrl.project.active_sequence().clip(cid).unwrap().effects.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m3_preview_cache_invalidation_fx_params_exposure_and_transition_out() {
+        let dir = make_temp_project_dir("m3_preview");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+        let cid = ctrl.project.active_sequence().tracks[0].clips[0].id;
+
+        let base_bytes = ctrl.build_snapshot().preview_frame.unwrap().rgba;
+
+        // 1. Exposure change invalidates PreviewCacheKey automatically
+        let mut cg = ctrl.project.active_sequence().clip(cid).unwrap().transform.color_grade.clone();
+        cg.exposure = 1.5;
+        ctrl.cmd_tx.send(UiCommand::ClipSetColorFull { clip_id: cid, color: cg }).unwrap();
+        ctrl.process_ui_commands();
+        let exp_bytes = ctrl.build_snapshot().preview_frame.unwrap().rgba;
+        assert_ne!(*base_bytes, *exp_bytes);
+
+        // 2. FX add + param update invalidates PreviewCacheKey automatically
+        ctrl.cmd_tx.send(UiCommand::ClipAddEffect { clip_id: cid, fx_id: "vignette".into() }).unwrap();
+        ctrl.process_ui_commands();
+        let fx_id = ctrl.project.active_sequence().clip(cid).unwrap().effects[0].id;
+        let fx_bytes1 = ctrl.build_snapshot().preview_frame.unwrap().rgba;
+        ctrl.cmd_tx.send(UiCommand::ClipUpdateEffectParam {
+            clip_id: cid,
+            effect_id: fx_id,
+            param_key: "amount".into(),
+            value: 0.95,
+        }).unwrap();
+        ctrl.process_ui_commands();
+        let fx_bytes2 = ctrl.build_snapshot().preview_frame.unwrap().rgba;
+        assert_ne!(*fx_bytes1, *fx_bytes2);
+
+        // 3. transition_out DipToBlack darkens frame near clip end
+        ctrl.cmd_tx.send(UiCommand::ClipSetTransition {
+            clip_id: cid,
+            is_in: false,
+            transition: Some(nle_core::ClipTransition {
+                kind: nle_core::TransitionKind::DipToBlack,
+                duration_ticks: TICKS_PER_SECOND,
+            }),
+        }).unwrap();
+        let dur = ctrl.project.active_sequence().clip(cid).unwrap().duration;
+        ctrl.cmd_tx.send(UiCommand::Seek(dur - 50_000)).unwrap();
+        ctrl.process_ui_commands();
+        let out_bytes = ctrl.build_snapshot().preview_frame.unwrap().rgba;
+        let avg_luma: u64 = out_bytes.chunks_exact(4).map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>() / (out_bytes.len() as u64 / 4);
+        assert!(avg_luma < 80, "DipToBlack near end should darken frame, got avg_luma={avg_luma}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -3243,8 +3243,13 @@ impl NleWorkspaceUi {
                                 kind: TrackKind::Adjustment,
                             });
                         }
-                        for (lbl, h) in [("L", 92.0_f32), ("M", 56.0_f32), ("S", 38.0_f32)] {
-                            if ui.small_button(lbl).clicked() {
+                        let is_zh_h = i18n::active_locale() == Locale::ZhCn;
+                        for (lbl, h, tip) in [
+                            ("L", 92.0_f32, if is_zh_h { "展开" } else { "Expanded" }),
+                            ("M", 56.0_f32, if is_zh_h { "标准" } else { "Standard" }),
+                            ("S", 38.0_f32, if is_zh_h { "紧凑" } else { "Compact" }),
+                        ] {
+                            if ui.small_button(lbl).on_hover_text(tip).clicked() {
                                 for tr in &snap.sequence.tracks {
                                     self.emit(UiCommand::TrackSetState {
                                         track_id: tr.id,
@@ -3561,6 +3566,14 @@ impl NleWorkspaceUi {
                                     FluentPalette::CLIP_AUDIO_BG,
                                     FluentPalette::CLIP_AUDIO_ACCENT,
                                 ),
+                                _ if track.kind == TrackKind::Adjustment => (
+                                    Color32::from_rgb(66, 52, 22),
+                                    FluentPalette::CLIP_AI_PENDING_ACCENT,
+                                ),
+                                _ if track.kind == TrackKind::Subtitle => (
+                                    Color32::from_rgb(20, 56, 62),
+                                    Color32::from_rgb(100, 210, 220),
+                                ),
                                 ClipKind::Midi(_) | _ if track.kind == TrackKind::Midi => (
                                     FluentPalette::CLIP_MIDI_BG,
                                     FluentPalette::CLIP_MIDI_ACCENT,
@@ -3597,6 +3610,74 @@ impl NleWorkspaceUi {
                                 FontId::proportional(11.5),
                                 FluentPalette::TEXT_PRIMARY,
                             );
+
+                            // Audio waveform bars inside expanded Audio clips
+                            if track.kind == TrackKind::Audio
+                                && track_h >= 48.0
+                                && !snap.audio_waveform_peaks.is_empty()
+                                && clip_w >= 28.0
+                            {
+                                let bar_count = ((clip_w / 4.0) as usize).clamp(4, 48);
+                                let wave_top = clip_rect.top() + 24.0;
+                                let wave_h = (clip_rect.bottom() - wave_top - 4.0).max(6.0);
+                                let step_x = (clip_w - 8.0) / bar_count as f32;
+                                let col = Color32::from_rgba_unmultiplied(48, 209, 88, 115);
+                                for i in 0..bar_count {
+                                    let peak_idx = (i * snap.audio_waveform_peaks.len()) / bar_count;
+                                    let amp = snap.audio_waveform_peaks[peak_idx].clamp(0.08, 1.0);
+                                    let bh = wave_h * amp;
+                                    let bx = clip_rect.left() + 4.0 + (i as f32) * step_x;
+                                    painter.rect_filled(
+                                        Rect::from_min_size(
+                                            Pos2::new(bx, clip_rect.bottom() - 4.0 - bh),
+                                            Vec2::new((step_x - 1.0).max(1.5), bh),
+                                        ),
+                                        CornerRadius::ZERO,
+                                        col,
+                                    );
+                                }
+                            }
+
+                            // Compact clip status badges (FX / Speed / Reverse / Transition)
+                            if clip_w >= 64.0 {
+                                let mut badges: Vec<String> = Vec::new();
+                                if clip.effects.iter().any(|e| e.enabled) {
+                                    badges.push("FX".into());
+                                }
+                                if (clip.speed.rate - 1.0).abs() > 0.05 {
+                                    badges.push(format!("{:.1}x", clip.speed.rate));
+                                }
+                                if clip.speed.reversed {
+                                    badges.push("REV".into());
+                                }
+                                if clip.transition_in.is_some() || clip.transition_out.is_some() {
+                                    badges.push("T".into());
+                                }
+                                if !badges.is_empty() {
+                                    painter.text(
+                                        clip_rect.right_top() + Vec2::new(-6.0, 8.0),
+                                        egui::Align2::RIGHT_TOP,
+                                        badges.join("·"),
+                                        FontId::monospace(9.5),
+                                        accent,
+                                    );
+                                }
+                            }
+
+                            // Accept FX drag-and-drop onto this clip
+                            if ui.input(|i| i.pointer.any_released()) {
+                                if let Some(ptr) = ui.input(|i| i.pointer.interact_pos()) {
+                                    if clip_rect.contains(ptr) {
+                                        if let Some(fx_id) = egui::DragAndDrop::payload::<String>(ui.ctx()) {
+                                            self.emit(UiCommand::ClipAddEffect {
+                                                clip_id: clip.id,
+                                                fx_id: (*fx_id).clone(),
+                                            });
+                                            egui::DragAndDrop::clear_payload(ui.ctx());
+                                        }
+                                    }
+                                }
+                            }
 
                             // Live progress bar inside PendingPlaceholder clip
                             if let ClipKind::PendingPlaceholder(p) = &clip.kind {

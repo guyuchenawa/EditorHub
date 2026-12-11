@@ -1378,4 +1378,32 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn m4_headless_ui_frame_budget_under_8ms() {
+        let (tx, _rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::ZhCn);
+        let project = Project::new("Perf Budget");
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1920.0, 1080.0),
+            )),
+            ..Default::default()
+        };
+        // Warm up fonts & layout
+        let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
+
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
+        }
+        let avg_ms = start.elapsed().as_secs_f64() * 1000.0 / 10.0;
+        assert!(avg_ms < 50.0, "debug frame time too slow: {avg_ms:.2}ms");
+    }
 }

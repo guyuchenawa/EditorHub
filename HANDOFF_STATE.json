@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "RUNNING",
-    "current_spec":  "M2",
-    "current_step":  "M1 complete; starting M2",
+    "current_spec":  "M3",
+    "current_step":  "M2 complete; polling Cursor \u0026 starting M3",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "ef3236676c8fbd914a84fcfb8050fbdcc0fa0954",
-    "last_heartbeat_utc":  "2026-12-11T14:49:15Z",
+    "last_checkpoint_commit":  "ac915adca5e0299da8a4d902169c9d4b3eaa09cd",
+    "last_heartbeat_utc":  "2026-12-11T14:53:24Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Implement M2 (multi-turn LLM tool-calling + provider CRUD)"
+    "next_exact_action":  "Merge Cursor if ready, then implement M3"
 }
