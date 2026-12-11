@@ -177,6 +177,7 @@ impl SettingsDialogState {
             .order(egui::Order::Middle)
             .fixed_pos(screen.min)
             .movable(false)
+            .fade_in(false)
             .interactable(true)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
@@ -191,6 +192,7 @@ impl SettingsDialogState {
             .order(egui::Order::Foreground)
             .fixed_pos(modal_pos)
             .movable(false)
+            .fade_in(false)
             .constrain(true)
             .interactable(true)
             .show(ctx, |ui| {
@@ -669,7 +671,7 @@ impl SettingsDialogState {
                         ui.selectable_value(
                             &mut self.draft.audio_midi.sample_rate_hz,
                             sr,
-                            format!("{sr} Hz"),
+                            RichText::new(format!("{sr} Hz")).monospace(),
                         );
                     }
                 });
@@ -867,7 +869,7 @@ impl SettingsDialogState {
                         .speed(2.0),
                 );
                 ui.label(
-                    RichText::new("frames")
+                    RichText::new(t(I18nKey::SetFramesUnit))
                         .monospace()
                         .size(LayoutMetrics::CAPTION_SIZE)
                         .color(FluentPalette::TEXT_MUTED),
@@ -1031,7 +1033,7 @@ impl SettingsDialogState {
                         .or_default();
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new("Base URL")
+                            RichText::new(t(I18nKey::SetBaseUrlLabel))
                                 .size(LayoutMetrics::CAPTION_SIZE)
                                 .color(FluentPalette::TEXT_SECONDARY),
                         );
@@ -1137,11 +1139,25 @@ impl SettingsDialogState {
         section_heading(ui, t(I18nKey::SetCatExport));
 
         form_row(ui, t(I18nKey::SetDefaultExportDir), |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.draft.export.default_export_dir)
-                    .hint_text("Default: <Project>/encoder_output")
-                    .desired_width(ui.available_width().max(180.0)),
-            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.draft.export.default_export_dir)
+                        .hint_text("Default: <Project>/encoder_output")
+                        .desired_width((ui.available_width() - 70.0).max(140.0)),
+                );
+                if secondary_button(
+                    ui,
+                    Some(Icon::Folder),
+                    t(I18nKey::SetOpenDir),
+                    !self.draft.export.default_export_dir.trim().is_empty(),
+                )
+                .clicked()
+                {
+                    let _ = cmd_tx.send(UiCommand::OpenDirectoryPath(
+                        self.draft.export.default_export_dir.trim().into(),
+                    ));
+                }
+            });
         });
 
         form_row(ui, t(I18nKey::SetNamingPolicy), |ui| {
@@ -1170,7 +1186,7 @@ impl SettingsDialogState {
                         ui.selectable_value(
                             &mut self.draft.export.max_concurrent_jobs,
                             n,
-                            format!("{n} worker(s)"),
+                            format!("{n} {}", t(I18nKey::SetWorkersUnit)),
                         );
                     }
                 });
@@ -1181,7 +1197,7 @@ impl SettingsDialogState {
                 if ui
                     .checkbox(
                         &mut self.draft.export.watch_folders_enabled,
-                        format!("({} active)", snap.encoder_watch_folders.len()),
+                        format!("({} {})", snap.encoder_watch_folders.len(), t(I18nKey::SetActiveCount)),
                     )
                     .changed()
                 {

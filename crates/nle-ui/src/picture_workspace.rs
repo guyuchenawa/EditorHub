@@ -283,7 +283,7 @@ impl PictureWorkspaceState {
                 Stroke::new(1.0_f32, Color32::WHITE),
                 egui::StrokeKind::Inside,
             );
-            if swatch_resp.on_hover_text("Swap FG/BG (X)").clicked() {
+            if swatch_resp.on_hover_text(i18n::t(Key::PsSwapFgBgTip)).clicked() {
                 std::mem::swap(&mut self.fg_rgba, &mut self.bg_rgba);
             }
         });
@@ -300,8 +300,28 @@ impl PictureWorkspaceState {
 
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            let is_zh = i18n::active_locale() == i18n::Locale::ZhCn;
+            let tool_label = match self.active_tool {
+                PhotoToolKind::Move => i18n::t(Key::Select),
+                PhotoToolKind::MarqueeRect => i18n::t(Key::Select),
+                PhotoToolKind::MarqueeEllipse => i18n::t(Key::PsEllipseSelect),
+                PhotoToolKind::Gradient => if is_zh { "渐变" } else { "Gradient" },
+                PhotoToolKind::Lasso => if is_zh { "套索" } else { "Lasso" },
+                PhotoToolKind::MagicWand => if is_zh { "魔棒" } else { "Wand" },
+                PhotoToolKind::Crop => if is_zh { "裁切" } else { "Crop" },
+                PhotoToolKind::Eyedropper => if is_zh { "吸管" } else { "Picker" },
+                PhotoToolKind::SpotHealing => if is_zh { "修复" } else { "Heal" },
+                PhotoToolKind::Brush => i18n::t(Key::Brush),
+                PhotoToolKind::Pencil => i18n::t(Key::Brush),
+                PhotoToolKind::CloneStamp => if is_zh { "仿制图章" } else { "Clone" },
+                PhotoToolKind::Eraser => i18n::t(Key::Eraser),
+                PhotoToolKind::FloodFill => if is_zh { "油漆桶" } else { "Fill" },
+                PhotoToolKind::Text => if is_zh { "文字" } else { "Text" },
+                PhotoToolKind::Hand => if is_zh { "抓手" } else { "Hand" },
+                PhotoToolKind::Zoom => if is_zh { "缩放" } else { "Zoom" },
+            };
             ui.label(
-                egui::RichText::new(format!("{:?}", self.active_tool))
+                egui::RichText::new(tool_label)
                     .strong()
                     .color(FluentPalette::TEXT_PRIMARY),
             );
@@ -313,30 +333,42 @@ impl PictureWorkspaceState {
                 | PhotoToolKind::Eraser
                 | PhotoToolKind::SpotHealing
                 | PhotoToolKind::CloneStamp => {
-                    ui.label("Size");
+                    ui.label(i18n::t(Key::PsSize));
                     ui.add(
                         egui::Slider::new(&mut self.brush_size_px, 1.0..=200.0).show_value(true),
                     );
-                    ui.label("Hardness");
+                    ui.label(i18n::t(Key::PsHardness));
                     ui.add(
                         egui::Slider::new(&mut self.brush_hardness, 0.0..=1.0).show_value(false),
                     );
-                    ui.label("Opacity");
+                    ui.label(i18n::t(Key::PsOpacity));
                     ui.add(
                         egui::Slider::new(&mut self.brush_opacity, 0.05..=1.0).show_value(false),
                     );
                     ui.checkbox(&mut self.paint_mask, i18n::t(Key::PsAddMask));
                 }
                 PhotoToolKind::MagicWand | PhotoToolKind::FloodFill => {
-                    ui.label("Tolerance");
+                    ui.label(i18n::t(Key::PsTolerance));
                     ui.add(egui::Slider::new(&mut self.wand_tolerance, 0..=128));
+                }
+                PhotoToolKind::MarqueeRect => {
+                    ui.label(egui::RichText::new(format!("{doc_w}×{doc_h}")).monospace());
+                    if ui.button(i18n::t(Key::PsEllipseSelect)).clicked() {
+                        cmds.push(UiCommand::PhotoSelectEllipse {
+                            x: doc_w / 4,
+                            y: doc_h / 4,
+                            w: doc_w / 2,
+                            h: doc_h / 2,
+                            op: nle_core::PhotoSelectionOp::Replace,
+                        });
+                    }
                 }
                 PhotoToolKind::Text => {
                     ui.text_edit_singleline(&mut self.text_draft);
                     ui.add(egui::DragValue::new(&mut self.text_font_size).range(8.0..=240.0));
                 }
                 _ => {
-                    ui.label(format!("{doc_w}×{doc_h}"));
+                    ui.label(egui::RichText::new(format!("{doc_w}×{doc_h}")).monospace());
                 }
             }
 
@@ -417,7 +449,7 @@ impl PictureWorkspaceState {
         }
 
         ui.add_space(10.0);
-        ui.label(egui::RichText::new("Histogram").strong());
+        ui.label(egui::RichText::new(i18n::t(Key::PsHistogram)).strong());
         let (hist_rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 80.0), egui::Sense::hover());
         ui.painter()
@@ -560,6 +592,7 @@ impl PictureWorkspaceState {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(
                                 egui::RichText::new(format!("{:.0}%", layer.opacity * 100.0))
+                                    .monospace()
                                     .small()
                                     .color(FluentPalette::TEXT_MUTED),
                             );
@@ -573,7 +606,7 @@ impl PictureWorkspaceState {
             ui.add_space(6.0);
             let mut op = layer.opacity;
             if ui
-                .add(egui::Slider::new(&mut op, 0.0..=1.0).text("Opacity"))
+                .add(egui::Slider::new(&mut op, 0.0..=1.0).text(i18n::t(Key::PsOpacity)))
                 .changed()
             {
                 cmds.push(UiCommand::PhotoSetLayerExt {
@@ -589,8 +622,19 @@ impl PictureWorkspaceState {
                 });
             }
             let mut bm = PhotoBlendMode::from_u32(layer.blend_mode);
-            egui::ComboBox::from_label("Blend")
-                .selected_text(format!("{:?}", bm))
+            let blend_name = |m: PhotoBlendMode| -> &'static str {
+                match m {
+                    PhotoBlendMode::Normal => i18n::t(Key::Normal),
+                    PhotoBlendMode::Multiply => i18n::t(Key::Multiply),
+                    PhotoBlendMode::Screen => i18n::t(Key::Screen),
+                    PhotoBlendMode::Overlay => i18n::t(Key::Overlay),
+                    PhotoBlendMode::SoftLight => if i18n::active_locale() == i18n::Locale::ZhCn { "柔光" } else { "SoftLight" },
+                    PhotoBlendMode::ColorDodge => if i18n::active_locale() == i18n::Locale::ZhCn { "颜色减淡" } else { "ColorDodge" },
+                    _ => i18n::t(Key::Normal),
+                }
+            };
+            egui::ComboBox::from_label(i18n::t(Key::PsBlend))
+                .selected_text(blend_name(bm))
                 .show_ui(ui, |ui| {
                     for mode in [
                         PhotoBlendMode::Normal,
@@ -601,7 +645,7 @@ impl PictureWorkspaceState {
                         PhotoBlendMode::ColorDodge,
                     ] {
                         if ui
-                            .selectable_value(&mut bm, mode, format!("{:?}", mode))
+                            .selectable_value(&mut bm, mode, blend_name(mode))
                             .clicked()
                         {
                             cmds.push(UiCommand::PhotoSetLayerExt {
@@ -618,6 +662,26 @@ impl PictureWorkspaceState {
                         }
                     }
                 });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button(i18n::t(Key::PsTransformLayer)).clicked() {
+                    cmds.push(UiCommand::PhotoTransformLayer {
+                        layer_index: self.selected_layer,
+                        dx: 0.0,
+                        dy: 0.0,
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                        angle_deg: 0.0,
+                        flip_h: false,
+                        flip_v: false,
+                    });
+                }
+                if ui.button(i18n::t(Key::PsRemoveMask)).clicked() {
+                    cmds.push(UiCommand::PhotoRemoveMask {
+                        layer_index: self.selected_layer,
+                    });
+                }
+            });
         }
     }
 

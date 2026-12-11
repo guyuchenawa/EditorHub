@@ -60,7 +60,7 @@ pub fn render_ai_control_panel(
     let is_zh = active_locale() == Locale::ZhCn;
     let providers = &snap.settings.model_control.providers;
     if providers.is_empty() {
-        ui.label(RichText::new("No model providers configured.").color(FluentPalette::TEXT_MUTED));
+        ui.label(RichText::new(t(I18nKey::AiNoProviders)).color(FluentPalette::TEXT_MUTED));
         return;
     }
     if state.selected_provider_idx >= providers.len() {

@@ -5,6 +5,7 @@
 
 mod ai_controller;
 mod auto_test;
+mod screenshot_audit;
 mod file_dialog;
 mod settings_store;
 
@@ -6152,6 +6153,24 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
         return Ok(());
     }
+    if let Some(pos) = args.iter().position(|a| a == "--dump-ui-screenshots") {
+        let out_dir = args
+            .get(pos + 1)
+            .filter(|s| !s.starts_with("--"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("artifacts").join("ui_audit"));
+        let locale = args
+            .windows(2)
+            .find(|w| w[0] == "--locale")
+            .and_then(|w| match w[1].to_ascii_lowercase().as_str() {
+                "en" | "en_us" | "en-us" => Some(nle_ui::i18n::Locale::EnUs),
+                "zh" | "zh_cn" | "zh-cn" => Some(nle_ui::i18n::Locale::ZhCn),
+                _ => None,
+            })
+            .unwrap_or(nle_ui::i18n::Locale::ZhCn);
+        screenshot_audit::run_dump_ui_screenshots(&out_dir, locale)?;
+        return Ok(());
+    }
     if args.iter().any(|a| a == "--headless-smoke") {
         let mut ctrl = AppController::new(resolve_project_dir())?;
         // 1. Default startup screen is Home Hub (idle, zero decode)
@@ -6221,6 +6240,7 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         viewport: egui::ViewportBuilder::default()
             .with_title("EditorHub")
             .with_decorations(false)
+            .with_transparent(false)
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1024.0, 680.0]),
         ..Default::default()

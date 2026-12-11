@@ -205,6 +205,10 @@ impl NleWorkspaceUi {
         self.settings_dialog.open_with(current);
     }
 
+    pub fn close_settings(&mut self) {
+        self.settings_dialog.open = false;
+    }
+
     pub fn set_right_tab(&mut self, tab: RightPanelTab) {
         self.right_tab = tab;
     }
@@ -3072,7 +3076,7 @@ impl NleWorkspaceUi {
                     painter.rect_filled(
                         badge_rect,
                         CornerRadius::same(8),
-                        Color32::from_rgba_unmultiplied(20, 20, 24, 225),
+                        Color32::from_rgb(20, 20, 24),
                     );
                     let border_col = if *failed {
                         FluentPalette::CLIP_AI_FAILED_ACCENT
@@ -3112,7 +3116,13 @@ impl NleWorkspaceUi {
                     painter.rect_filled(
                         pill_rect,
                         CornerRadius::same(5),
-                        Color32::from_rgba_unmultiplied(12, 12, 14, 200),
+                        Color32::from_rgb(12, 12, 14),
+                    );
+                    painter.rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(5),
+                        Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE),
+                        egui::StrokeKind::Inside,
                     );
                     painter.text(
                         sub_center,
@@ -3479,6 +3489,13 @@ impl NleWorkspaceUi {
                                     sync_locked: None,
                                     patch_target: None,
                                     height_px: None,
+                                });
+                                ui.close_menu();
+                            }
+                            if ui.button(t(I18nKey::TrackRename)).clicked() {
+                                self.emit(UiCommand::TrackRename {
+                                    track_id: track.id,
+                                    new_name: format!("{} *", track.name),
                                 });
                                 ui.close_menu();
                             }

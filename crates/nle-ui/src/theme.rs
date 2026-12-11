@@ -101,9 +101,9 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     visuals.window_corner_radius = CornerRadius::same(8);
     visuals.menu_corner_radius = CornerRadius::same(6);
 
-    // Flat crisp studio chrome (zero neon glow, minimal popup depth)
+    // Flat crisp studio chrome (zero neon glow, zero blur)
     visuals.window_shadow.blur = 0;
-    visuals.popup_shadow.blur = 6;
+    visuals.popup_shadow.blur = 0;
     visuals.popup_shadow.spread = 0;
     visuals.popup_shadow.color = Color32::from_black_alpha(120);
 

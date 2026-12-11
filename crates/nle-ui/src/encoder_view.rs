@@ -353,14 +353,14 @@ impl EncoderWorkspaceState {
                                                 let _ = cmd_tx.send(UiCommand::EncoderOpenOutputFolder(job.output_path.clone()));
                                             }
                                             if idx + 1 < job_count
-                                                && secondary_button(ui, None, "Dn", true).clicked()
+                                                && secondary_button(ui, None, t(I18nKey::EncMoveDown), true).clicked()
                                             {
                                                 let _ = cmd_tx.send(UiCommand::EncoderMoveJob {
                                                     job_id: job.job_id,
                                                     target_index: idx + 1,
                                                 });
                                             }
-                                            if idx > 0 && secondary_button(ui, None, "Up", true).clicked() {
+                                            if idx > 0 && secondary_button(ui, None, t(I18nKey::EncMoveUp), true).clicked() {
                                                 let _ = cmd_tx.send(UiCommand::EncoderMoveJob {
                                                     job_id: job.job_id,
                                                     target_index: idx - 1,
@@ -388,7 +388,7 @@ impl EncoderWorkspaceState {
                                                         let _ = cmd_tx.send(UiCommand::EncoderResumeJob(job.job_id));
                                                     }
                                                 } else if job.is_running {
-                                                    if secondary_button(ui, Some(Icon::Pause), "Pause", true).clicked() {
+                                                    if secondary_button(ui, Some(Icon::Pause), t(I18nKey::EncPause), true).clicked() {
                                                         let _ = cmd_tx.send(UiCommand::EncoderPauseJob(job.job_id));
                                                     }
                                                 }
