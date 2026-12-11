@@ -828,24 +828,116 @@ impl NleWorkspaceUi {
                             self.emit(UiCommand::SwitchWorkspace(WorkspaceMode::Encoder));
                         }
 
-                        ui.add_space(6.0);
-                        let (maj, min, pat) = snap.engine_version;
-                        let ff = if snap.ffmpeg_enabled {
-                            t(I18nKey::FfmpegHw)
-                        } else {
-                            t(I18nKey::CoreEngine)
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "C++20 v{maj}.{min}.{pat} · {ff} · VRAM {:.0}/{:.0} MB (Reuse {:.0}%)",
-                                snap.vram_pool.allocated_mb,
-                                snap.vram_pool.budget_mb,
-                                snap.vram_pool.reuse_pct
-                            ))
-                            .monospace()
-                            .size(LayoutMetrics::CAPTION_SIZE)
-                            .color(FluentPalette::TEXT_MUTED),
-                        );
+                        // Unified info chips in the middle-top bar: project path (truncated + full hover) & concise resource usage
+                        let info_budget = ui.available_width();
+                        if info_budget > 140.0 {
+                            let is_zh = i18n::active_locale() == Locale::ZhCn;
+                            ui.add_space(6.0);
+
+                            let path_w = (info_budget - 175.0).clamp(80.0, 320.0);
+                            let (path_display, full_path_tip) = match snap.current_project_path.as_deref() {
+                                Some(p) if !p.trim().is_empty() => (
+                                    p.to_string(),
+                                    if snap.status_banner.trim().is_empty() {
+                                        p.to_string()
+                                    } else {
+                                        format!("{p}\n{}", snap.status_banner)
+                                    },
+                                ),
+                                _ => {
+                                    let unsaved = if is_zh {
+                                        format!("未保存 · {}", snap.project_name)
+                                    } else {
+                                        format!("Unsaved · {}", snap.project_name)
+                                    };
+                                    let tip = if snap.status_banner.trim().is_empty() {
+                                        unsaved.clone()
+                                    } else {
+                                        format!("{unsaved}\n{}", snap.status_banner)
+                                    };
+                                    (unsaved, tip)
+                                }
+                            };
+                            let path_chip = Frame::new()
+                                .fill(FluentPalette::WELL_BG)
+                                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(path_w, 16.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&path_display)
+                                                        .size(LayoutMetrics::CAPTION_SIZE)
+                                                        .color(FluentPalette::TEXT_SECONDARY),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::hover()),
+                                            )
+                                            .on_hover_text(&full_path_tip);
+                                        },
+                                    );
+                                });
+                            path_chip.response.on_hover_text(full_path_tip);
+
+                            let (maj, min, pat) = snap.engine_version;
+                            let ff = if snap.ffmpeg_enabled {
+                                t(I18nKey::FfmpegHw)
+                            } else {
+                                t(I18nKey::CoreEngine)
+                            };
+                            let res_short = if is_zh {
+                                format!(
+                                    "{} · 显存 {:.0}/{:.0}M",
+                                    if snap.ffmpeg_enabled { "硬编" } else { "软编" },
+                                    snap.vram_pool.allocated_mb,
+                                    snap.vram_pool.budget_mb,
+                                )
+                            } else {
+                                format!(
+                                    "{} · VRAM {:.0}/{:.0}M",
+                                    if snap.ffmpeg_enabled { "HW" } else { "SW" },
+                                    snap.vram_pool.allocated_mb,
+                                    snap.vram_pool.budget_mb,
+                                )
+                            };
+                            let res_tip = if is_zh {
+                                format!(
+                                    "C++20 v{maj}.{min}.{pat} · {ff}\n显存: {:.0}/{:.0} MB (复用 {:.0}%)",
+                                    snap.vram_pool.allocated_mb,
+                                    snap.vram_pool.budget_mb,
+                                    snap.vram_pool.reuse_pct,
+                                )
+                            } else {
+                                format!(
+                                    "C++20 v{maj}.{min}.{pat} · {ff}\nVRAM: {:.0}/{:.0} MB (Reuse {:.0}%)",
+                                    snap.vram_pool.allocated_mb,
+                                    snap.vram_pool.budget_mb,
+                                    snap.vram_pool.reuse_pct,
+                                )
+                            };
+                            let res_chip = Frame::new()
+                                .fill(FluentPalette::WELL_BG)
+                                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
+                                .corner_radius(CornerRadius::same(4))
+                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .show(ui, |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(res_short)
+                                                .monospace()
+                                                .size(LayoutMetrics::CAPTION_SIZE)
+                                                .color(FluentPalette::TEXT_SECONDARY),
+                                        )
+                                        .sense(Sense::hover()),
+                                    )
+                                    .on_hover_text(&res_tip);
+                                });
+                            res_chip.response.on_hover_text(res_tip);
+                        }
                     });
                 });
             });
@@ -1133,19 +1225,6 @@ impl NleWorkspaceUi {
                         self.show_right_panel = true;
                         self.right_tab = RightPanelTab::SmartCut;
                     }
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.available_width() > 90.0 {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&snap.status_banner)
-                                        .size(LayoutMetrics::CAPTION_SIZE)
-                                        .color(FluentPalette::TEXT_MUTED),
-                                )
-                                .truncate(),
-                            );
-                        }
-                    });
                 });
             });
     }

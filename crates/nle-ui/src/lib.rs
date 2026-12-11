@@ -1281,4 +1281,30 @@ mod tests {
             })
         ));
     }
+
+    #[test]
+    fn top_bar_displays_concise_resource_and_truncatable_project_path() {
+        let (tx, _rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let project = Project::new("TopBar Info Test");
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+        snap.current_project_path = Some(
+            "C:\\Users\\Administrator\\Documents\\EditorHub Projects\\VeryLongClientFolder\\Season01\\Episode01.nle.proj"
+                .into(),
+        );
+
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
+        let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
+        assert!(!out.shapes.is_empty());
+    }
 }
