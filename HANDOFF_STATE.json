@@ -1,11 +1,11 @@
 {
-    "active_lead":  "antigravity",
+    "active_lead":  "antigravity-lead",
     "status":  "COMPLETED",
     "current_spec":  "PROGRESS.md",
     "current_step":  "Idle checkpoint",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "e9271b95057c939d088602ae0a3b0ba2db254733",
-    "last_heartbeat_utc":  "2026-12-06T14:22:53Z",
+    "last_checkpoint_commit":  "fae7aed4a2a92a7165cf5f0d634903a642c5d67d",
+    "last_heartbeat_utc":  "2026-12-11T11:39:53Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
     "next_exact_action":  "Continue next unfinished item in PROGRESS.md"
