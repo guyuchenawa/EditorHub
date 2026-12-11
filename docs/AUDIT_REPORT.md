@@ -144,3 +144,12 @@ S05–S08 behavior already in the workspace suite stayed green, including `s05_a
 | --- | --- |
 | `cargo test --workspace` | PASS, 74 tests, 0 failed |
 | `cargo run -p nle-app -- --headless-smoke` | PASS, `plugins=3`, preview 640×360, engine 1.0.1 |
+
+
+## Wave-5 / Wave-6 / Wave-7 Four-Redline Audit Addendum (2026-12-11)
+- **Scope**: `cpp/nle-engine/src/raster/`, `cpp/nle-engine/src/interop/`, `cpp/nle-engine/src/audio/beat_detector.cpp`, `cpp/nle-engine/src/processing/{fx_kernels,transform_compositor}.cpp`, `crates/nle-plugin/src/model_registry.rs`, `crates/nle-app/src/ai_controller.rs`.
+- **Redline 1 (Dependency & `< 400 MiB` Footprint)**: PASS — `nle-core` remains strictly 4 pure-Rust deps (`serde`, `serde_json`, `thiserror`, `uuid`); `openssl-sys` absent; unpacked portable bundle `~104.5 MiB < 400 MiB`.
+- **Redline 2 (C11 ABI & C++ Exception Isolation)**: PASS — All `nle_raster_*`, `nle_interop_*`, `nle_audio_detect_*`, `nle_proc_apply_fx_rgba8`, `nle_proc_apply_transition_rgba8`, `nle_proc_composite_transform_rgba8` endpoints guard null/zero-size/NaN inputs and wrap C++ calls in `ffi_guard`; `gcc -std=c11 -Wall -Wextra -Wpedantic -Werror` passes with 0 warnings.
+- **Redline 3 (Real-Time Audio Safety)**: PASS — `beat_detector.cpp`, `fx_kernels.cpp`, and `transform_compositor.cpp` never execute inside the `miniaudio` real-time callback.
+- **Redline 4 (API Key Zero-Persistence)**: PASS — `model_registry.rs` redacts raw API keys from HTTP/parse errors (`redact_error`); `ModelProviderConfig` stores `key_alias` only; verified by `model_registry_edge_cases.rs` and `wave7_ai_tool_calling_composite_undo_tracks_and_fx_end_to_end`.
+- **Status**: **0 REDLINE**, **0 HIGH**.

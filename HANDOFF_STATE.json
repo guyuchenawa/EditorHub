@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "RUNNING",
-    "current_spec":  "M5",
-    "current_step":  "M3+M4 complete; syncing Cursor \u0026 starting M5",
+    "current_spec":  "M5B",
+    "current_step":  "M5A complete; starting M5B (audit, fuzz, presets \u0026 final gate)",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "f65185b770d6d7917161179ca4b6f2e02a132e31",
-    "last_heartbeat_utc":  "2026-12-11T15:00:19Z",
+    "last_checkpoint_commit":  "13766cb625d4c42205443478de88658394693a0d",
+    "last_heartbeat_utc":  "2026-12-11T15:10:38Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Complete M5+M6, run 8-stage gate, package \u0026 write SESSION_7H_REPORT.md"
+    "next_exact_action":  "Complete M5B+M6, run 8-stage gate, package \u0026 write SESSION_7H_REPORT.md"
 }

@@ -1,0 +1,15 @@
+{
+  "name": "Clean Luma Key",
+  "effects": [
+    {
+      "id": "00000000-0000-0000-0000-000000000105",
+      "kind": "LumaKey",
+      "name": "Luma Key",
+      "enabled": true,
+      "params": { "threshold": 0.12, "softness": 0.08 },
+      "param_keyframes": {},
+      "color_rgba": [0, 0, 0, 255],
+      "invert_mask": false
+    }
+  ]
+}

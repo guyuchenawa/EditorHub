@@ -1,0 +1,15 @@
+{
+  "name": "Sharp Portrait USM",
+  "effects": [
+    {
+      "id": "00000000-0000-0000-0000-000000000106",
+      "kind": "UsmSharpen",
+      "name": "USM Sharpen",
+      "enabled": true,
+      "params": { "amount": 1.25, "radius": 1.5 },
+      "param_keyframes": {},
+      "color_rgba": [255, 255, 255, 255],
+      "invert_mask": false
+    }
+  ]
+}

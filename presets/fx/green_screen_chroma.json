@@ -1,0 +1,15 @@
+{
+  "name": "Green Screen Chroma Key",
+  "effects": [
+    {
+      "id": "00000000-0000-0000-0000-000000000104",
+      "kind": "ChromaKey",
+      "name": "Chroma Key",
+      "enabled": true,
+      "params": { "tolerance": 0.35, "softness": 0.15, "spill": 0.4 },
+      "param_keyframes": {},
+      "color_rgba": [0, 177, 64, 255],
+      "invert_mask": false
+    }
+  ]
+}
