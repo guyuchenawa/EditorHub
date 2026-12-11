@@ -1,15 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
     "status":  "RUNNING",
-    "current_spec":  "M1",
-    "current_step":  "Wave 1: 7H bootstrap, Cursor dispatch, panel order & collapsible inspector",
+    "current_spec":  "M2",
+    "current_step":  "M1 complete; starting M2",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "d6858f9",
-    "last_heartbeat_utc":  "2026-12-11T14:44:02Z",
-    "session_start_time":  "2026-12-11T22:44:02+08:00",
-    "session_end_time":  "2026-12-12T05:44:02+08:00",
-    "elapsed_minutes":  5,
+    "last_checkpoint_commit":  "ef3236676c8fbd914a84fcfb8050fbdcc0fa0954",
+    "last_heartbeat_utc":  "2026-12-11T14:49:15Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Complete M1 and check Cursor inbox"
+    "next_exact_action":  "Implement M2 (multi-turn LLM tool-calling + provider CRUD)"
 }

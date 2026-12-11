@@ -1,6 +1,6 @@
 use crossbeam_channel::Sender;
 use egui::{Align, CornerRadius, Frame, Layout, RichText, Ui};
-use nle_core::{AiExecutionMode, ModelRole};
+use nle_core::{AiExecutionMode, ModelProviderConfig, ModelRole, ProviderProtocol};
 
 use crate::commands::{UiCommand, UiSnapshot};
 use crate::i18n::{active_locale, t, Key as I18nKey, Locale};
@@ -26,6 +26,10 @@ pub struct AiControlPanelState {
     pub manual_model_draft: String,
     pub prompt_draft: String,
     pub selected_role: ModelRole,
+    pub show_add_provider: bool,
+    pub new_prov_name: String,
+    pub new_prov_url: String,
+    pub new_prov_protocol: ProviderProtocol,
 }
 
 impl Default for AiControlPanelState {
@@ -36,6 +40,10 @@ impl Default for AiControlPanelState {
             manual_model_draft: String::new(),
             prompt_draft: String::new(),
             selected_role: ModelRole::AgentLlm,
+            show_add_provider: false,
+            new_prov_name: String::new(),
+            new_prov_url: "https://api.openai.com/v1".into(),
+            new_prov_protocol: ProviderProtocol::OpenAiCompat,
         }
     }
 }
@@ -81,7 +89,76 @@ pub fn render_ai_control_panel(
                             provider_id: active_provider.id.clone(),
                         });
                     }
+                    if ui.small_button("+").clicked() {
+                        state.show_add_provider = !state.show_add_provider;
+                    }
+                    if providers.len() > 1 && ui.small_button("×").clicked() {
+                        let _ = cmd_tx.send(UiCommand::ModelDeleteProvider {
+                            provider_id: active_provider.id.clone(),
+                        });
+                    }
                 });
+
+                if state.show_add_provider {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_prov_name)
+                                .desired_width(90.0)
+                                .hint_text(if is_zh { "名称" } else { "Name" }),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut state.new_prov_url)
+                                .desired_width(120.0)
+                                .hint_text("https://.../v1"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        egui::ComboBox::from_id_salt("new_prov_proto")
+                            .selected_text(format!("{:?}", state.new_prov_protocol))
+                            .width(120.0)
+                            .show_ui(ui, |ui| {
+                                for proto in [
+                                    ProviderProtocol::OpenAiCompat,
+                                    ProviderProtocol::GeminiCompat,
+                                    ProviderProtocol::AnthropicCompat,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut state.new_prov_protocol,
+                                        proto,
+                                        format!("{proto:?}"),
+                                    );
+                                }
+                            });
+                        if secondary_button(
+                            ui,
+                            None,
+                            if is_zh { "添加" } else { "Add" },
+                            !state.new_prov_name.trim().is_empty() && !state.new_prov_url.trim().is_empty(),
+                        )
+                        .clicked()
+                        {
+                            let slug = state
+                                .new_prov_name
+                                .trim()
+                                .to_ascii_lowercase()
+                                .replace(' ', "-");
+                            let _ = cmd_tx.send(UiCommand::ModelUpsertProvider(ModelProviderConfig {
+                                id: slug.clone(),
+                                name: state.new_prov_name.trim().to_string(),
+                                base_url: state.new_prov_url.trim().to_string(),
+                                protocol: state.new_prov_protocol,
+                                key_alias: slug,
+                                custom_headers: Default::default(),
+                                timeout_secs: 30,
+                                cached_models: Vec::new(),
+                                manual_models: Vec::new(),
+                            }));
+                            state.new_prov_name.clear();
+                            state.show_add_provider = false;
+                        }
+                    });
+                }
 
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -272,12 +349,14 @@ pub fn render_ai_control_panel(
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    for (tool, summary, approved) in &snap.pending_ai_actions {
-                        let prefix = if *approved { "[OK]" } else { "[SKIP]" };
-                        ui.label(
-                            RichText::new(format!("{prefix} {tool}: {summary}"))
-                                .size(LayoutMetrics::CAPTION_SIZE),
-                        );
+                    for (idx, (tool, summary, approved)) in snap.pending_ai_actions.iter().enumerate() {
+                        let mut checked = *approved;
+                        if ui
+                            .checkbox(&mut checked, format!("{tool}: {summary}"))
+                            .changed()
+                        {
+                            let _ = cmd_tx.send(UiCommand::AiAgentTogglePlanAction { index: idx });
+                        }
                     }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {

@@ -434,3 +434,102 @@ pub fn execute_planned_actions_as_composite(
         .map_err(|e| e.to_string())?;
     Ok(count)
 }
+
+/// Executes read-only inspection tools against `project` so an LLM can inspect
+/// sequence state in multi-turn tool-calling before emitting edit commands.
+pub fn execute_read_only_tool(
+    tool_name: &str,
+    project: &Project,
+    selected_clip: Option<ClipId>,
+) -> Option<Value> {
+    let seq = project.active_sequence();
+    match tool_name {
+        "get_timeline_summary" => Some(json!({
+            "sequence_name": seq.name,
+            "width": seq.width,
+            "height": seq.height,
+            "fps": seq.fps.as_f64(),
+            "playhead_ticks": seq.playhead,
+            "duration_ticks": seq.duration_ticks(),
+            "track_count": seq.tracks.len(),
+            "clip_count": seq.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+        })),
+        "list_tracks" => {
+            let tracks: Vec<Value> = seq
+                .tracks
+                .iter()
+                .map(|t| {
+                    let clips: Vec<Value> = t
+                        .clips
+                        .iter()
+                        .map(|c| {
+                            json!({
+                                "clip_id": c.id.to_string(),
+                                "name": c.name,
+                                "start_ticks": c.timeline_start,
+                                "duration_ticks": c.duration,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "track_id": t.id.to_string(),
+                        "name": t.name,
+                        "kind": format!("{:?}", t.kind),
+                        "visible": t.visible,
+                        "muted": t.muted,
+                        "solo": t.solo,
+                        "locked": t.locked,
+                        "clips": clips,
+                    })
+                })
+                .collect();
+            Some(Value::Array(tracks))
+        }
+        "get_selected_clips" => {
+            let target = selected_clip.and_then(|id| seq.find_clip(id)).or_else(|| {
+                seq.tracks
+                    .iter()
+                    .find_map(|t| t.clips.first().map(|c| (t.id, c)))
+            });
+            let arr: Vec<Value> = target
+                .into_iter()
+                .map(|(tid, c)| {
+                    let effects: Vec<Value> = c
+                        .effects
+                        .iter()
+                        .map(|e| {
+                            json!({
+                                "effect_id": e.id.to_string(),
+                                "name": e.name,
+                                "enabled": e.enabled,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "clip_id": c.id.to_string(),
+                        "name": c.name,
+                        "track_id": tid.to_string(),
+                        "start_ticks": c.timeline_start,
+                        "duration_ticks": c.duration,
+                        "effects": effects,
+                    })
+                })
+                .collect();
+            Some(Value::Array(arr))
+        }
+        "list_available_fx" => {
+            let fx: Vec<Value> = builtin_fx_catalog()
+                .iter()
+                .map(|e| {
+                    json!({
+                        "id": e.id,
+                        "name_en": e.name_en,
+                        "name_zh": e.name_zh,
+                    })
+                })
+                .collect();
+            Some(Value::Array(fx))
+        }
+        _ => None,
+    }
+}

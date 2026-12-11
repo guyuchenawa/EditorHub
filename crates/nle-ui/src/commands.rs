@@ -851,6 +851,13 @@ pub enum UiCommand {
         model_id: String,
     },
     ModelSetExecutionMode(nle_core::AiExecutionMode),
+    ModelUpsertProvider(nle_core::ModelProviderConfig),
+    ModelDeleteProvider {
+        provider_id: String,
+    },
+    AiAgentTogglePlanAction {
+        index: usize,
+    },
     AiAgentSendPrompt {
         prompt: String,
     },

@@ -77,6 +77,21 @@ impl AudioWorkspaceState {
     ) {
         self.sync_texture(ctx, snap.spectrogram_frame.as_ref());
 
+        // Bottom Panel: Embedded Piano Roll for seamless Audio + MIDI work
+        egui::TopBottomPanel::bottom("au_bottom_piano_roll")
+            .resizable(true)
+            .default_height(248.0)
+            .min_height(170.0)
+            .frame(
+                Frame::new()
+                    .fill(FluentPalette::SURFACE_LAYER1)
+                    .inner_margin(egui::Margin::same(10)),
+            )
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                piano_roll.render(ui, snap, selected_clip, cmd_tx);
+            });
+
         // Right Panel: EBU R128 Loudness & Spectral Repair Controls (280px default, closeable)
         if self.show_right_panel {
         egui::SidePanel::right("au_mastering_panel")
@@ -208,21 +223,6 @@ impl AudioWorkspaceState {
                 }
             });
         }
-
-        // Bottom Panel: Embedded Piano Roll for seamless Audio + MIDI work
-        egui::TopBottomPanel::bottom("au_bottom_piano_roll")
-            .resizable(true)
-            .default_height(248.0)
-            .min_height(170.0)
-            .frame(
-                Frame::new()
-                    .fill(FluentPalette::SURFACE_LAYER1)
-                    .inner_margin(egui::Margin::same(10)),
-            )
-            .show_separator_line(true)
-            .show(ctx, |ui| {
-                piano_roll.render(ui, snap, selected_clip, cmd_tx);
-            });
 
         // Center Panel: Interactive STFT Spectrogram Heatmap
         egui::CentralPanel::default()

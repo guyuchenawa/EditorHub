@@ -272,6 +272,7 @@
 
 ## Wave-8: 7-Hour Autonomous Marathon (`specs/ROADMAP_7H.md`)
 - [x] **M1**: Panel order fix, collapsible Inspector, per-FX parameter sliders & keyframe controls.
-- [ ] **M2–M6**: Live multi-turn LLM tool-calling, provider CRUD, cross-module integration & final 8-stage gate.
+- [x] **M2**: Live multi-turn read-tool LLM execution, provider CRUD, per-action plan approval & panel order cleanup.
+- [ ] **M3–M6**: C++20 2D Transform + 10-mode compositor, cross-module integration & final 8-stage gate.
 - [ ] **CURSOR_05** ([specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md](specs/CURSOR_05_cpp_transform_blend_and_fx_tests.md)): C++20 2D affine transform & 10-mode blend compositor + CTest.
 - [ ] **CURSOR_06** ([specs/CURSOR_06_wave567_security_audit_and_fuzz.md](specs/CURSOR_06_wave567_security_audit_and_fuzz.md)): Wave-5/6/7 four-redline audit & fuzz/boundary tests.

@@ -130,27 +130,6 @@ impl EncoderWorkspaceState {
             }
         }
 
-        // Left Panel: Preset Browser & Watch Folders (300px default, closeable)
-        if self.show_left_panel {
-        egui::SidePanel::left("encoder_presets_watch_panel")
-            .resizable(true)
-            .default_width(300.0)
-            .min_width(250.0)
-            .frame(
-                Frame::new()
-                    .fill(FluentPalette::SURFACE_LAYER1)
-                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
-            )
-            .show_separator_line(true)
-            .show(ctx, |ui| {
-                ScrollArea::vertical().id_salt("enc_left_scroll").show(ui, |ui| {
-                    self.render_preset_browser(ui, snap, cmd_tx);
-                    hairline_divider(ui);
-                    self.render_watch_folders(ui, snap, cmd_tx);
-                });
-            });
-        }
-
         // Bottom Compact Queue Control Bar (44px)
         egui::TopBottomPanel::bottom("encoder_bottom_bar")
             .exact_height(44.0)
@@ -207,6 +186,27 @@ impl EncoderWorkspaceState {
                     });
                 });
             });
+
+        // Left Panel: Preset Browser & Watch Folders (300px default, closeable)
+        if self.show_left_panel {
+        egui::SidePanel::left("encoder_presets_watch_panel")
+            .resizable(true)
+            .default_width(300.0)
+            .min_width(250.0)
+            .frame(
+                Frame::new()
+                    .fill(FluentPalette::SURFACE_LAYER1)
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
+            )
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                ScrollArea::vertical().id_salt("enc_left_scroll").show(ui, |ui| {
+                    self.render_preset_browser(ui, snap, cmd_tx);
+                    hairline_divider(ui);
+                    self.render_watch_folders(ui, snap, cmd_tx);
+                });
+            });
+        }
 
         // Main Area: Queue List & Quick Enqueue Strip
         egui::CentralPanel::default()

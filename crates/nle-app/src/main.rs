@@ -1430,6 +1430,38 @@ impl AppController {
                     self.settings.model_control.execution_mode = mode;
                     let _ = self.settings_store.save(&self.settings);
                 }
+                UiCommand::ModelUpsertProvider(cfg) => {
+                    if let Some(existing) = self
+                        .settings
+                        .model_control
+                        .providers
+                        .iter_mut()
+                        .find(|p| p.id == cfg.id)
+                    {
+                        *existing = cfg.clone();
+                    } else {
+                        self.settings.model_control.providers.push(cfg.clone());
+                    }
+                    let _ = self.settings_store.save(&self.settings);
+                    self.status_banner = format!("Saved provider '{}'", cfg.name);
+                }
+                UiCommand::ModelDeleteProvider { provider_id } => {
+                    if self.settings.model_control.providers.len() > 1 {
+                        self.settings
+                            .model_control
+                            .providers
+                            .retain(|p| p.id != provider_id);
+                        let _ = self.settings_store.save(&self.settings);
+                        self.status_banner = format!("Deleted provider '{provider_id}'");
+                    }
+                }
+                UiCommand::AiAgentTogglePlanAction { index } => {
+                    if let Some(plan) = self.pending_ai_plan.as_mut() {
+                        if let Some(act) = plan.actions.get_mut(index) {
+                            act.approved = !act.approved;
+                        }
+                    }
+                }
                 UiCommand::AiAgentSendPrompt { prompt } => {
                     self.ai_agent_busy = true;
                     self.ai_agent_log.push(format!("User: {prompt}"));
@@ -1484,7 +1516,7 @@ impl AppController {
                             ];
                             let mut actions = Vec::new();
                             let mut total_tokens = 0u32;
-                            for _round in 0..2 {
+                            for _round in 0..3 {
                                 if *cancel_rx.borrow_and_update() {
                                     let _ = tx.send(ai_controller::AiAgentEvent::Cancelled);
                                     return;
@@ -1504,7 +1536,24 @@ impl AppController {
                                     Ok(resp) => {
                                         total_tokens += resp.prompt_tokens + resp.completion_tokens;
                                         let mut err_feedback = Vec::new();
+                                        let mut had_read_tools = false;
                                         for tc in resp.tool_calls {
+                                            if let Some(read_val) = ai_controller::execute_read_only_tool(
+                                                &tc.name,
+                                                &proj_snapshot,
+                                                first_clip,
+                                            ) {
+                                                let _ = tx.send(ai_controller::AiAgentEvent::StepLog(
+                                                    format!("Read {}: ok", tc.name),
+                                                ));
+                                                messages.push(nle_plugin::model_registry::LlmMessage {
+                                                    role: "user".into(),
+                                                    content: format!("Tool {} result: {}", tc.name, read_val),
+                                                    tool_call_id: None,
+                                                });
+                                                had_read_tools = true;
+                                                continue;
+                                            }
                                             let act = ai_controller::PlannedToolAction {
                                                 tool_name: tc.name.clone(),
                                                 arguments: tc.arguments.clone(),
@@ -1520,14 +1569,16 @@ impl AppController {
                                                 actions.push(act);
                                             }
                                         }
-                                        if err_feedback.is_empty() {
+                                        if !had_read_tools && err_feedback.is_empty() {
                                             break;
                                         }
-                                        messages.push(nle_plugin::model_registry::LlmMessage {
-                                            role: "user".into(),
-                                            content: format!("Tool validation errors: {}", err_feedback.join("; ")),
-                                            tool_call_id: None,
-                                        });
+                                        if !err_feedback.is_empty() {
+                                            messages.push(nle_plugin::model_registry::LlmMessage {
+                                                role: "user".into(),
+                                                content: format!("Tool validation errors: {}", err_feedback.join("; ")),
+                                                tool_call_id: None,
+                                            });
+                                        }
                                     }
                                     Err(e) => {
                                         let _ = tx.send(ai_controller::AiAgentEvent::Failed(e.to_string()));
@@ -7548,6 +7599,80 @@ DOMAIN_MAX 1.0 1.0 1.0
         let proj_json = serde_json::to_string(&ctrl.project).unwrap();
         assert!(!settings_json.contains("sk-wave7-ultra-secret-999"));
         assert!(!proj_json.contains("sk-wave7-ultra-secret-999"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m2_read_only_tools_provider_crud_and_selective_plan_approval() {
+        let dir = make_temp_project_dir("m2_e2e");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        let cid = ctrl.project.active_sequence().tracks[0].clips[0].id;
+
+        // 1. All 4 read-only tools return accurate JSON
+        let sum = ai_controller::execute_read_only_tool("get_timeline_summary", &ctrl.project, Some(cid))
+            .expect("summary");
+        assert!(sum["track_count"].as_u64().unwrap() >= 4);
+        assert!(ai_controller::execute_read_only_tool("list_tracks", &ctrl.project, None).is_some());
+        assert!(ai_controller::execute_read_only_tool("get_selected_clips", &ctrl.project, Some(cid)).is_some());
+        assert!(ai_controller::execute_read_only_tool("list_available_fx", &ctrl.project, None).is_some());
+        assert!(ai_controller::execute_read_only_tool("add_track", &ctrl.project, None).is_none());
+
+        // 2. Provider CRUD
+        let initial_len = ctrl.settings.model_control.providers.len();
+        ctrl.cmd_tx
+            .send(UiCommand::ModelUpsertProvider(nle_core::ModelProviderConfig {
+                id: "custom-llm".into(),
+                name: "Custom LLM".into(),
+                base_url: "https://example.com/v1".into(),
+                protocol: nle_core::ProviderProtocol::OpenAiCompat,
+                key_alias: "custom-llm".into(),
+                custom_headers: Default::default(),
+                timeout_secs: 30,
+                cached_models: Vec::new(),
+                manual_models: Vec::new(),
+            }))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.settings.model_control.providers.len(), initial_len + 1);
+
+        ctrl.cmd_tx
+            .send(UiCommand::ModelDeleteProvider {
+                provider_id: "custom-llm".into(),
+            })
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert_eq!(ctrl.settings.model_control.providers.len(), initial_len);
+
+        // 3. Selective plan approval + 1-step Undo
+        ctrl.pending_ai_plan = Some(ai_controller::PendingAiPlan {
+            prompt: "Add vignette and transition".into(),
+            actions: vec![
+                ai_controller::PlannedToolAction {
+                    tool_name: "add_fx_to_clip".into(),
+                    arguments: serde_json::json!({"clip_id": cid.to_string(), "fx_id": "vignette"}),
+                    summary: "Vignette".into(),
+                    approved: true,
+                },
+                ai_controller::PlannedToolAction {
+                    tool_name: "add_transition".into(),
+                    arguments: serde_json::json!({"clip_id": cid.to_string(), "is_in": true, "kind": "cross_dissolve", "duration_ticks": 300_000}),
+                    summary: "Dissolve".into(),
+                    approved: true,
+                },
+            ],
+            ..Default::default()
+        });
+        ctrl.cmd_tx.send(UiCommand::AiAgentTogglePlanAction { index: 1 }).unwrap();
+        ctrl.cmd_tx.send(UiCommand::AiAgentConfirmPlan).unwrap();
+        ctrl.process_ui_commands();
+
+        let clip = ctrl.project.active_sequence().clip(cid).unwrap();
+        assert_eq!(clip.effects.len(), 1);
+        assert!(clip.transition_in.is_none(), "unchecked action #1 must be skipped");
+
+        ctrl.history.undo(&mut ctrl.project).unwrap();
+        assert!(ctrl.project.active_sequence().clip(cid).unwrap().effects.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
