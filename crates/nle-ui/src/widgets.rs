@@ -566,7 +566,8 @@ pub fn right_aligned_row(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
 pub fn window_chrome_controls(ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-    let btn_size = Vec2::new(34.0, 26.0);
+    let btn_size = Vec2::new(38.0, LayoutMetrics::TOOLBAR_HEIGHT);
+    ui.spacing_mut().item_spacing.x = 0.0;
 
     // 1. Close (far right)
     let (close_rect, close_resp) = ui.allocate_exact_size(btn_size, Sense::click());
@@ -577,7 +578,7 @@ pub fn window_chrome_controls(ui: &mut Ui) {
     };
     if close_bg != Color32::TRANSPARENT {
         ui.painter()
-            .rect_filled(close_rect, CornerRadius::same(4), close_bg);
+            .rect_filled(close_rect, CornerRadius::ZERO, close_bg);
     }
     let c = close_rect.center();
     let d = 4.2_f32;
@@ -599,7 +600,7 @@ pub fn window_chrome_controls(ui: &mut Ui) {
     };
     if max_bg != Color32::TRANSPARENT {
         ui.painter()
-            .rect_filled(max_rect, CornerRadius::same(4), max_bg);
+            .rect_filled(max_rect, CornerRadius::ZERO, max_bg);
     }
     let mc = max_rect.center();
     let ms = Stroke::new(1.25_f32, max_fg);
@@ -639,7 +640,7 @@ pub fn window_chrome_controls(ui: &mut Ui) {
     };
     if min_bg != Color32::TRANSPARENT {
         ui.painter()
-            .rect_filled(min_rect, CornerRadius::same(4), min_bg);
+            .rect_filled(min_rect, CornerRadius::ZERO, min_bg);
     }
     let nc = min_rect.center();
     ui.painter().line_segment(

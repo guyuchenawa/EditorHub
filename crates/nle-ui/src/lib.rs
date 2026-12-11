@@ -1059,7 +1059,7 @@ mod tests {
         // 2. Opening side panels displays them, and closing hides them again
         ui_state.set_panels_visible(true, true);
         let out_open = ctx.run(make_in(), |ctx| ui_state.render(ctx, &snap));
-        assert!(find_text_center(&out_open.shapes, "PROJECT MEDIA").is_some());
+        assert!(find_text_center(&out_open.shapes, "Project Media").is_some());
         assert!(find_text_center(&out_open.shapes, "AI VIDEO GENERATION").is_some());
 
         ui_state.set_panels_visible(false, false);
@@ -1233,7 +1233,8 @@ mod tests {
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
 
         let ctx = egui::Context::default();
-        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::SmartCut));
+        ui_state.set_panels_visible(false, true);
+        ui_state.set_right_tab(RightPanelTab::SmartCut);
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::AnalyzeBeats));
         assert!(matches!(
             rx.try_recv(),
@@ -1305,6 +1306,76 @@ mod tests {
         };
         let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
         let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
-        assert!(!out.shapes.is_empty());
+        assert!(find_text_center(&out.shapes, "VRAM 32/512M").is_some());
+        assert!(find_text_center(&out.shapes, "Episode01").is_some());
+    }
+
+    #[test]
+    fn layout_geometry_bounds_and_non_overlap_across_all_pages_720p_and_1080p() {
+        for (w, h) in [(1280.0_f32, 720.0_f32), (1920.0_f32, 1080.0_f32)] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+            for app_screen in [
+                AppScreen::Home,
+                AppScreen::Workspace(WorkspaceMode::Video),
+                AppScreen::Workspace(WorkspaceMode::Audio),
+                AppScreen::Workspace(WorkspaceMode::Picture),
+                AppScreen::Workspace(WorkspaceMode::Encoder),
+            ] {
+                let (tx, _rx) = unbounded();
+                let mut ui_state = NleWorkspaceUi::new(tx);
+                ui_state.set_locale(crate::i18n::Locale::EnUs);
+                let project = Project::new("Geometry Audit");
+                let mut snap = base_snapshot(&project);
+                snap.app_screen = app_screen;
+                snap.current_project_path = Some("C:\\Projects\\Demo\\Movie.nle.proj".into());
+
+                let ctx = egui::Context::default();
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
+                let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
+                assert!(!out.shapes.is_empty());
+
+                if matches!(app_screen, AppScreen::Workspace(_)) {
+                    let (left, center, right) = ui_state.last_top_bar_rects;
+                    assert!(left.width() > 0.0 && right.width() > 0.0);
+                    assert!(screen.contains_rect(left.shrink(1.0)));
+                    assert!(screen.contains_rect(right.shrink(1.0)));
+                    assert!(!left.intersects(right), "left {left:?} intersects right {right:?}");
+                    if center.width() > 0.0 {
+                        assert!(!left.intersects(center));
+                        assert!(!center.intersects(right));
+                        assert!(screen.contains_rect(center.shrink(1.0)));
+                    }
+                }
+            }
+
+            // Settings modal vertical stacking (zero horizontal collision)
+            let (tx, _rx) = unbounded();
+            let mut ui_state = NleWorkspaceUi::new(tx);
+            ui_state.set_locale(crate::i18n::Locale::EnUs);
+            let project = Project::new("Settings Geometry");
+            let snap = base_snapshot(&project);
+            ui_state.open_settings(&snap.settings);
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
+            let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
+            let p_lang = find_text_center(&out.shapes, en(crate::i18n::Key::SetLanguage))
+                .expect("SetLanguage");
+            let p_start = find_text_center(&out.shapes, en(crate::i18n::Key::SetStartupBehavior))
+                .expect("SetStartupBehavior");
+            let p_auto = find_text_center(&out.shapes, en(crate::i18n::Key::SetAutoSave))
+                .expect("SetAutoSave");
+            assert!(
+                p_lang.y < p_start.y && p_start.y < p_auto.y,
+                "Settings rows must stack vertically: lang={p_lang:?} start={p_start:?} auto={p_auto:?}"
+            );
+        }
     }
 }

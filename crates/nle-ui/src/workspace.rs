@@ -35,6 +35,12 @@ use crate::widgets::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftPanelTab {
+    Media,
+    Effects,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RightPanelTab {
     AiPlugins,
     AiControl,
@@ -70,6 +76,7 @@ pub struct NleWorkspaceUi {
     snap_enabled: bool,
     show_shortcuts_modal: bool,
     show_left_panel: bool,
+    left_tab: LeftPanelTab,
     show_right_panel: bool,
     right_tab: RightPanelTab,
     workspace_mode: WorkspaceMode,
@@ -96,6 +103,8 @@ pub struct NleWorkspaceUi {
     gizmo_drag_start: Option<(ClipId, Pos2, nle_core::Transform2D)>,
     #[cfg(test)]
     pub tool_button_rects: HashMap<TimelineTool, Rect>,
+    #[cfg(test)]
+    pub last_top_bar_rects: (Rect, Rect, Rect),
 }
 
 impl NleWorkspaceUi {
@@ -121,6 +130,7 @@ impl NleWorkspaceUi {
             snap_enabled: true,
             show_shortcuts_modal: false,
             show_left_panel: false,
+            left_tab: LeftPanelTab::Media,
             show_right_panel: false,
             right_tab: RightPanelTab::AiPlugins,
             workspace_mode: WorkspaceMode::Video,
@@ -147,6 +157,8 @@ impl NleWorkspaceUi {
             gizmo_drag_start: None,
             #[cfg(test)]
             tool_button_rects: HashMap::new(),
+            #[cfg(test)]
+            last_top_bar_rects: (Rect::NOTHING, Rect::NOTHING, Rect::NOTHING),
         }
     }
 
@@ -590,37 +602,42 @@ impl NleWorkspaceUi {
     }
 
     fn render_top_menu_and_toolbar(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
-        // Row 1: Fixed 38px Unified Frameless Title Bar — Home + Segmented Suite Switcher + Menus + Telemetry + Window Controls
+        // Row 1: Fixed 36px Unified Frameless Title Bar — 3-Zone Anti-Collision Layout
         let top_bar_resp = egui::TopBottomPanel::top("nle_top_bar")
             .exact_height(LayoutMetrics::TOOLBAR_HEIGHT)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
                     .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 6,
+                        left: 10,
+                        right: 0,
                         top: 0,
                         bottom: 0,
                     }),
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if ghost_icon_text_button(
-                        ui,
-                        Icon::Home,
-                        t(I18nKey::Home),
-                        false,
-                        t(I18nKey::ReturnHomeTip),
-                    )
-                    .clicked()
-                    {
-                        self.emit(UiCommand::ReturnHome);
-                    }
+                let bar_rect = ui.max_rect();
 
-                    ui.add_space(6.0);
-
-                    egui::menu::bar(ui, |ui| {
+                // 1. Left Zone: Home + File/Edit/View/Help
+                let left_resp = ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(bar_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        if ghost_icon_text_button(
+                            ui,
+                            Icon::Home,
+                            t(I18nKey::Home),
+                            false,
+                            t(I18nKey::ReturnHomeTip),
+                        )
+                        .clicked()
+                        {
+                            self.emit(UiCommand::ReturnHome);
+                        }
+                        ui.add_space(4.0);
                         ui.menu_button(t(I18nKey::File), |ui| {
                             if ui.button(t(I18nKey::NewProjectMenu)).clicked() {
                                 self.new_project_dialog.open_for(
@@ -776,11 +793,18 @@ impl NleWorkspaceUi {
                                 ui.close_menu();
                             }
                         });
-                    });
+                    },
+                );
+                let left_rect = left_resp.response.rect;
 
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // 2. Right Zone: Flush Window Controls + Settings + Merged Queue/Status Icon + Export Icon
+                let right_resp = ui.allocate_new_ui(
+                    egui::UiBuilder::new()
+                        .max_rect(bar_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                    |ui| {
                         window_chrome_controls(ui);
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         if ghost_icon_button(
                             ui,
                             Icon::Settings,
@@ -792,15 +816,17 @@ impl NleWorkspaceUi {
                         {
                             self.settings_dialog.toggle_with(&snap.settings);
                         }
-                        ui.add_space(4.0);
-                        let _ = i18n::locale_toggle(ui, &mut self.locale);
-                        ui.add_space(8.0);
+
                         let q = snap.encoder_summary;
-                        let q_text = if q.total == 0 {
-                            t(I18nKey::QueueIdle).to_string()
-                        } else if q.active > 0 {
+                        let (maj, min, pat) = snap.engine_version;
+                        let ff = if snap.ffmpeg_enabled {
+                            t(I18nKey::FfmpegHw)
+                        } else {
+                            t(I18nKey::CoreEngine)
+                        };
+                        let q_tip = if q.active > 0 {
                             format!(
-                                "{}: {}/{} · {:.0}%",
+                                "{}: {}/{} · {:.0}%\nC++20 v{maj}.{min}.{pat} · {ff}",
                                 t(I18nKey::QueueWord),
                                 q.completed,
                                 q.total,
@@ -808,19 +834,16 @@ impl NleWorkspaceUi {
                             )
                         } else {
                             format!(
-                                "{}: {}/{} {}",
-                                t(I18nKey::QueueWord),
-                                q.completed,
-                                q.total,
-                                t(I18nKey::Done)
+                                "{}\nC++20 v{maj}.{min}.{pat} · {ff}",
+                                t(I18nKey::OpenEncoderTip)
                             )
                         };
-                        if ghost_icon_text_button(
+                        if ghost_icon_button(
                             ui,
                             Icon::Encoder,
-                            &q_text,
                             self.workspace_mode == WorkspaceMode::Encoder || q.active > 0,
-                            t(I18nKey::OpenEncoderTip),
+                            true,
+                            &q_tip,
                         )
                         .clicked()
                         {
@@ -828,41 +851,123 @@ impl NleWorkspaceUi {
                             self.emit(UiCommand::SwitchWorkspace(WorkspaceMode::Encoder));
                         }
 
-                        // Unified info chips in the middle-top bar: project path (truncated + full hover) & concise resource usage
-                        let info_budget = ui.available_width();
-                        if info_budget > 140.0 {
-                            let is_zh = i18n::active_locale() == Locale::ZhCn;
-                            ui.add_space(6.0);
+                        if ghost_icon_button(
+                            ui,
+                            Icon::Export,
+                            false,
+                            true,
+                            t(I18nKey::ExportTip),
+                        )
+                        .clicked()
+                        {
+                            self.emit(UiCommand::ExportTimelineVideoAudio);
+                        }
+                    },
+                );
+                let right_rect = right_resp.response.rect;
 
-                            let path_w = (info_budget - 175.0).clamp(80.0, 320.0);
-                            let (path_display, full_path_tip) = match snap.current_project_path.as_deref() {
-                                Some(p) if !p.trim().is_empty() => (
-                                    p.to_string(),
-                                    if snap.status_banner.trim().is_empty() {
-                                        p.to_string()
-                                    } else {
-                                        format!("{p}\n{}", snap.status_banner)
-                                    },
-                                ),
-                                _ => {
-                                    let unsaved = if is_zh {
-                                        format!("未保存 · {}", snap.project_name)
-                                    } else {
-                                        format!("Unsaved · {}", snap.project_name)
-                                    };
-                                    let tip = if snap.status_banner.trim().is_empty() {
-                                        unsaved.clone()
-                                    } else {
-                                        format!("{unsaved}\n{}", snap.status_banner)
-                                    };
-                                    (unsaved, tip)
-                                }
+                // 3. Center Zone: Strictly bounded between left_rect and right_rect (zero overlap)
+                let c_left = left_rect.right() + 10.0;
+                let c_right = right_rect.left() - 10.0;
+                let _center_rect = if c_right - c_left >= 110.0 {
+                    let r = Rect::from_min_max(
+                        Pos2::new(c_left, bar_rect.top()),
+                        Pos2::new(c_right, bar_rect.bottom()),
+                    );
+                    let is_zh = i18n::active_locale() == Locale::ZhCn;
+                    ui.allocate_new_ui(
+                        egui::UiBuilder::new()
+                            .max_rect(r)
+                            .layout(Layout::left_to_right(Align::Center)),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (maj, min, pat) = snap.engine_version;
+                            let ff = if snap.ffmpeg_enabled {
+                                t(I18nKey::FfmpegHw)
+                            } else {
+                                t(I18nKey::CoreEngine)
                             };
+                            if r.width() >= 270.0 {
+                                let res_short = if is_zh {
+                                    format!(
+                                        "{} · 显存 {:.0}/{:.0}M",
+                                        if snap.ffmpeg_enabled { "硬编" } else { "软编" },
+                                        snap.vram_pool.allocated_mb,
+                                        snap.vram_pool.budget_mb,
+                                    )
+                                } else {
+                                    format!(
+                                        "{} · VRAM {:.0}/{:.0}M",
+                                        if snap.ffmpeg_enabled { "HW" } else { "SW" },
+                                        snap.vram_pool.allocated_mb,
+                                        snap.vram_pool.budget_mb,
+                                    )
+                                };
+                                let res_tip = if is_zh {
+                                    format!(
+                                        "C++20 v{maj}.{min}.{pat} · {ff}\n显存: {:.0}/{:.0} MB (复用 {:.0}%)",
+                                        snap.vram_pool.allocated_mb,
+                                        snap.vram_pool.budget_mb,
+                                        snap.vram_pool.reuse_pct,
+                                    )
+                                } else {
+                                    format!(
+                                        "C++20 v{maj}.{min}.{pat} · {ff}\nVRAM: {:.0}/{:.0} MB (Reuse {:.0}%)",
+                                        snap.vram_pool.allocated_mb,
+                                        snap.vram_pool.budget_mb,
+                                        snap.vram_pool.reuse_pct,
+                                    )
+                                };
+                                let res_chip = Frame::new()
+                                    .fill(FluentPalette::WELL_BG)
+                                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(8, 2))
+                                    .show(ui, |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(res_short)
+                                                    .monospace()
+                                                    .size(LayoutMetrics::CAPTION_SIZE)
+                                                    .color(FluentPalette::TEXT_SECONDARY),
+                                            )
+                                            .sense(Sense::hover()),
+                                        )
+                                        .on_hover_text(&res_tip);
+                                    });
+                                res_chip.response.on_hover_text(res_tip);
+                            }
+
+                            let path_w = (ui.available_width() - 16.0).clamp(80.0, 340.0);
+                            let (path_display, full_path_tip) =
+                                match snap.current_project_path.as_deref() {
+                                    Some(p) if !p.trim().is_empty() => (
+                                        p.to_string(),
+                                        if snap.status_banner.trim().is_empty() {
+                                            p.to_string()
+                                        } else {
+                                            format!("{p}\n{}", snap.status_banner)
+                                        },
+                                    ),
+                                    _ => {
+                                        let unsaved = if is_zh {
+                                            format!("未保存 · {}", snap.project_name)
+                                        } else {
+                                            format!("Unsaved · {}", snap.project_name)
+                                        };
+                                        let tip = if snap.status_banner.trim().is_empty() {
+                                            unsaved.clone()
+                                        } else {
+                                            format!("{unsaved}\n{}", snap.status_banner)
+                                        };
+                                        (unsaved, tip)
+                                    }
+                                };
                             let path_chip = Frame::new()
                                 .fill(FluentPalette::WELL_BG)
                                 .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
                                 .corner_radius(CornerRadius::same(4))
-                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .inner_margin(egui::Margin::symmetric(8, 2))
                                 .show(ui, |ui| {
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(path_w, 16.0),
@@ -882,64 +987,17 @@ impl NleWorkspaceUi {
                                     );
                                 });
                             path_chip.response.on_hover_text(full_path_tip);
+                        },
+                    );
+                    r
+                } else {
+                    Rect::NOTHING
+                };
 
-                            let (maj, min, pat) = snap.engine_version;
-                            let ff = if snap.ffmpeg_enabled {
-                                t(I18nKey::FfmpegHw)
-                            } else {
-                                t(I18nKey::CoreEngine)
-                            };
-                            let res_short = if is_zh {
-                                format!(
-                                    "{} · 显存 {:.0}/{:.0}M",
-                                    if snap.ffmpeg_enabled { "硬编" } else { "软编" },
-                                    snap.vram_pool.allocated_mb,
-                                    snap.vram_pool.budget_mb,
-                                )
-                            } else {
-                                format!(
-                                    "{} · VRAM {:.0}/{:.0}M",
-                                    if snap.ffmpeg_enabled { "HW" } else { "SW" },
-                                    snap.vram_pool.allocated_mb,
-                                    snap.vram_pool.budget_mb,
-                                )
-                            };
-                            let res_tip = if is_zh {
-                                format!(
-                                    "C++20 v{maj}.{min}.{pat} · {ff}\n显存: {:.0}/{:.0} MB (复用 {:.0}%)",
-                                    snap.vram_pool.allocated_mb,
-                                    snap.vram_pool.budget_mb,
-                                    snap.vram_pool.reuse_pct,
-                                )
-                            } else {
-                                format!(
-                                    "C++20 v{maj}.{min}.{pat} · {ff}\nVRAM: {:.0}/{:.0} MB (Reuse {:.0}%)",
-                                    snap.vram_pool.allocated_mb,
-                                    snap.vram_pool.budget_mb,
-                                    snap.vram_pool.reuse_pct,
-                                )
-                            };
-                            let res_chip = Frame::new()
-                                .fill(FluentPalette::WELL_BG)
-                                .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                                .corner_radius(CornerRadius::same(4))
-                                .inner_margin(egui::Margin::symmetric(8, 3))
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(res_short)
-                                                .monospace()
-                                                .size(LayoutMetrics::CAPTION_SIZE)
-                                                .color(FluentPalette::TEXT_SECONDARY),
-                                        )
-                                        .sense(Sense::hover()),
-                                    )
-                                    .on_hover_text(&res_tip);
-                                });
-                            res_chip.response.on_hover_text(res_tip);
-                        }
-                    });
-                });
+                #[cfg(test)]
+                {
+                    self.last_top_bar_rects = (left_rect, _center_rect, right_rect);
+                }
             });
         handle_frameless_window_chrome(ctx, top_bar_resp.response.rect);
 
@@ -1235,8 +1293,8 @@ impl NleWorkspaceUi {
         }
         egui::SidePanel::left("nle_media_bin")
             .resizable(true)
-            .default_width(264.0)
-            .min_width(220.0)
+            .default_width(220.0)
+            .min_width(200.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
@@ -1245,7 +1303,15 @@ impl NleWorkspaceUi {
             .show_separator_line(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    panel_section_header(ui, t(I18nKey::ProjectMedia));
+                    segmented_control(
+                        ui,
+                        "left_panel_tabs",
+                        &mut self.left_tab,
+                        &[
+                            (LeftPanelTab::Media, None, t(I18nKey::ProjectMedia)),
+                            (LeftPanelTab::Effects, None, t(I18nKey::EffectsTab)),
+                        ],
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ghost_icon_button(ui, Icon::Close, false, true, t(I18nKey::ClosePanel))
                             .clicked()
@@ -1254,19 +1320,18 @@ impl NleWorkspaceUi {
                         }
                     });
                 });
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}×{} @ {:.0} fps",
-                        snap.project_name,
-                        snap.sequence.width,
-                        snap.sequence.height,
-                        snap.sequence.fps.as_f64()
-                    ))
-                    .monospace()
-                    .size(LayoutMetrics::CAPTION_SIZE)
-                    .color(FluentPalette::TEXT_MUTED),
-                );
                 hairline_divider(ui);
+
+                if self.left_tab == LeftPanelTab::Effects {
+                    crate::fx_browser::render_fx_browser(
+                        ui,
+                        &mut self.fx_browser,
+                        snap,
+                        self.selected_clip,
+                        &self.cmd_tx,
+                    );
+                    return;
+                }
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     if let Some((track_id, clip)) =
@@ -1274,6 +1339,17 @@ impl NleWorkspaceUi {
                     {
                         self.render_clip_inspector(ui, snap, track_id, clip);
                         hairline_divider(ui);
+                    } else {
+                        ui.label(
+                            RichText::new(if i18n::active_locale() == Locale::ZhCn {
+                                "未选中片段"
+                            } else {
+                                "No clip selected"
+                            })
+                            .size(LayoutMetrics::CAPTION_SIZE)
+                            .color(FluentPalette::TEXT_MUTED),
+                        );
+                        ui.add_space(4.0);
                     }
 
                     panel_section_header(ui, t(I18nKey::BuiltinSources));
@@ -1930,8 +2006,8 @@ impl NleWorkspaceUi {
         }
         egui::SidePanel::right("nle_ai_plugin_panel")
             .resizable(true)
-            .default_width(328.0)
-            .min_width(276.0)
+            .default_width(260.0)
+            .min_width(240.0)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
@@ -2844,7 +2920,8 @@ impl NleWorkspaceUi {
                         let cy = video_rect.center().y + clip.transform.pos_y * (video_rect.height() * 0.5);
                         let gw = (video_rect.width() * clip.transform.scale_x.abs()).clamp(24.0, video_rect.width() * 2.0);
                         let gh = (video_rect.height() * clip.transform.scale_y.abs()).clamp(18.0, video_rect.height() * 2.0);
-                        let gizmo_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(gw, gh));
+                        let gizmo_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(gw, gh))
+                            .intersect(video_rect.expand(4.0));
                         painter.rect_stroke(
                             gizmo_rect,
                             CornerRadius::ZERO,

@@ -27,7 +27,7 @@ impl FluentPalette {
     pub const SURFACE_HOVER: Color32 = Color32::from_rgb(46, 46, 52); // #2E2E34 hover fill
 
     // Restrained 1px Hairline Strokes
-    pub const STROKE_SUBTLE: Color32 = Color32::from_rgb(42, 42, 48); // #2A2A30 1px hairline separator
+    pub const STROKE_SUBTLE: Color32 = Color32::from_rgb(44, 44, 50); // #2C2C32 1px hairline separator
     pub const STROKE_STRONG: Color32 = Color32::from_rgb(64, 64, 72); // #404048 focused / active control border
 
     // Single Primary Accent (restrained: max 1 primary CTA per active view)
@@ -66,7 +66,7 @@ impl FluentPalette {
 pub struct LayoutMetrics;
 
 impl LayoutMetrics {
-    pub const TOOLBAR_HEIGHT: f32 = 38.0;
+    pub const TOOLBAR_HEIGHT: f32 = 36.0;
     pub const CONTROL_HEIGHT: f32 = 26.0;
     pub const PANEL_PADDING: i8 = 12;
     pub const CARD_PADDING: i8 = 10;

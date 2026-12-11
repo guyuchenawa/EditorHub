@@ -1724,14 +1724,45 @@ pub fn ui_config_path() -> PathBuf {
     base.join("EditorHub").join("ui_locale.json")
 }
 
+pub fn detect_system_locale() -> Locale {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetUserDefaultUILanguage() -> u16;
+        }
+        let lang_id = unsafe { GetUserDefaultUILanguage() };
+        if (lang_id & 0x3FF) == 0x04 {
+            Locale::ZhCn
+        } else {
+            Locale::EnUs
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(var) {
+                let lower = val.trim().to_ascii_lowercase();
+                if lower.starts_with("zh") {
+                    return Locale::ZhCn;
+                }
+                if !lower.is_empty() && lower != "c" && lower != "posix" {
+                    return Locale::EnUs;
+                }
+            }
+        }
+        Locale::EnUs
+    }
+}
+
 pub fn load_persisted_locale() -> Locale {
     let path = ui_config_path();
     let Ok(text) = std::fs::read_to_string(path) else {
-        return Locale::ZhCn;
+        return detect_system_locale();
     };
     serde_json::from_str::<UiLocaleFile>(&text)
         .map(|file| Locale::parse(&file.locale))
-        .unwrap_or(Locale::ZhCn)
+        .unwrap_or_else(|_| detect_system_locale())
 }
 
 pub fn persist_locale(locale: Locale) {
@@ -1767,6 +1798,12 @@ mod tests {
     fn default_locale_is_simplified_chinese() {
         assert_eq!(Locale::default(), Locale::ZhCn);
         assert_eq!(tr(Locale::default(), Key::Home), "主页");
+    }
+
+    #[test]
+    fn detect_system_locale_returns_valid_locale() {
+        let loc = detect_system_locale();
+        assert!(matches!(loc, Locale::ZhCn | Locale::EnUs));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use egui::{
 use nle_core::{route_file_extension, FileDropRoute, WorkspaceMode};
 
 use crate::commands::{UiCommand, UiSnapshot, WorkspacePreset};
-use crate::i18n::{self, t, Key as I18nKey, Locale};
+use crate::i18n::{t, Key as I18nKey, Locale};
 use crate::icons::{draw_icon, Icon};
 use crate::theme::{FluentPalette, LayoutMetrics};
 use crate::widgets::{
@@ -143,20 +143,20 @@ impl HomeHubState {
         ctx: &egui::Context,
         snap: &UiSnapshot,
         cmd_tx: &Sender<UiCommand>,
-        locale: &mut Locale,
+        _locale: &mut Locale,
         open_settings_requested: &mut bool,
     ) {
         self.handle_file_drop(ctx, cmd_tx);
 
-        // 1. Fixed-height Unified Frameless Top Header Bar (42px, single hairline bottom edge)
+        // 1. Fixed-height Unified Frameless Top Header Bar (36px, single hairline bottom edge)
         let top_bar_resp = egui::TopBottomPanel::top("home_hub_top_bar")
-            .exact_height(42.0)
+            .exact_height(LayoutMetrics::TOOLBAR_HEIGHT)
             .frame(
                 Frame::new()
                     .fill(FluentPalette::SURFACE_LAYER1)
                     .inner_margin(egui::Margin {
-                        left: 16,
-                        right: 6,
+                        left: 12,
+                        right: 0,
                         top: 0,
                         bottom: 0,
                     }),
@@ -191,9 +191,7 @@ impl HomeHubState {
                         {
                             *open_settings_requested = true;
                         }
-                        ui.add_space(4.0);
-                        let _ = i18n::locale_toggle(ui, locale);
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         if ghost_icon_text_button(
                             ui,
                             Icon::Key,

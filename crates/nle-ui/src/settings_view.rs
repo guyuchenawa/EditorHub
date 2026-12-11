@@ -352,32 +352,34 @@ impl SettingsDialogState {
                                             .max_width(inner_w)
                                             .max_height(inner_h)
                                             .show(ui, |ui| {
-                                                ui.set_min_width(inner_w - 12.0);
-                                                ui.set_max_width(inner_w - 12.0);
-                                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
-                                                match self.active_category {
-                                                    SettingsCategory::General => {
-                                                        self.render_general(ui, snap, cmd_tx, locale);
+                                                ui.vertical(|ui| {
+                                                    ui.set_min_width(inner_w - 12.0);
+                                                    ui.set_max_width(inner_w - 12.0);
+                                                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 8.0);
+                                                    match self.active_category {
+                                                        SettingsCategory::General => {
+                                                            self.render_general(ui, snap, cmd_tx, locale);
+                                                        }
+                                                        SettingsCategory::AudioMidi => {
+                                                            self.render_audio_midi(ui, snap, cmd_tx);
+                                                        }
+                                                        SettingsCategory::Performance => {
+                                                            self.render_performance(ui, snap, cmd_tx);
+                                                        }
+                                                        SettingsCategory::AiPlugins => {
+                                                            self.render_ai_plugins(ui, snap, cmd_tx);
+                                                        }
+                                                        SettingsCategory::Export => {
+                                                            self.render_export(ui, snap, cmd_tx);
+                                                        }
+                                                        SettingsCategory::Shortcuts => {
+                                                            self.render_shortcuts(ui);
+                                                        }
+                                                        SettingsCategory::About => {
+                                                            self.render_about(ctx, ui, snap, cmd_tx);
+                                                        }
                                                     }
-                                                    SettingsCategory::AudioMidi => {
-                                                        self.render_audio_midi(ui, snap, cmd_tx);
-                                                    }
-                                                    SettingsCategory::Performance => {
-                                                        self.render_performance(ui, snap, cmd_tx);
-                                                    }
-                                                    SettingsCategory::AiPlugins => {
-                                                        self.render_ai_plugins(ui, snap, cmd_tx);
-                                                    }
-                                                    SettingsCategory::Export => {
-                                                        self.render_export(ui, snap, cmd_tx);
-                                                    }
-                                                    SettingsCategory::Shortcuts => {
-                                                        self.render_shortcuts(ui);
-                                                    }
-                                                    SettingsCategory::About => {
-                                                        self.render_about(ctx, ui, snap, cmd_tx);
-                                                    }
-                                                }
+                                                });
                                             });
                                     });
                             },
