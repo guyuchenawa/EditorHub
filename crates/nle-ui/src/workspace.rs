@@ -3348,14 +3348,6 @@ impl NleWorkspaceUi {
                             .size(crate::layout::CAPTION_FONT)
                             .color(FluentPalette::TEXT_SECONDARY),
                     );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().slider_width = 80.0;
-                        ui.add(
-                            egui::Slider::new(&mut self.pixels_per_second, 24.0..=200.0)
-                                .show_value(false)
-                                .text(t(I18nKey::ZoomLabel)),
-                        );
-                    });
                 });
 
                 if matches!(
@@ -3413,6 +3405,33 @@ impl NleWorkspaceUi {
 
                 let header_w = 152.0;
                 let ruler_h = 26.0;
+                // Mouse-wheel zoom over the timeline area (Shift+Wheel still scrolls horizontally)
+                let timeline_area_rect = ui.available_rect_before_wrap();
+                let pointer_in_timeline = ui
+                    .ctx()
+                    .input(|i| i.pointer.hover_pos().is_some_and(|p| timeline_area_rect.contains(p)));
+                if pointer_in_timeline && !ui.ctx().wants_keyboard_input() {
+                    let wheel_y = ui.ctx().input_mut(|i| {
+                        let dy = if !i.modifiers.shift {
+                            if i.smooth_scroll_delta.y.abs() > 0.01 {
+                                i.smooth_scroll_delta.y
+                            } else {
+                                i.raw_scroll_delta.y
+                            }
+                        } else {
+                            0.0
+                        };
+                        if dy.abs() > 0.01 {
+                            i.smooth_scroll_delta.y = 0.0;
+                            i.raw_scroll_delta.y = 0.0;
+                        }
+                        dy
+                    });
+                    if wheel_y.abs() > 0.01 {
+                        let zoom_factor = 1.12_f32.powf((wheel_y / 40.0).clamp(-3.0, 3.0));
+                        self.pixels_per_second = (self.pixels_per_second * zoom_factor).clamp(12.0, 260.0);
+                    }
+                }
                 let total_secs = (seconds_from_ticks(snap.sequence.duration_ticks()) as f32 + 6.0).max(16.0);
                 let content_w = (total_secs * self.pixels_per_second).max(ui.available_width() - header_w);
 

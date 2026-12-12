@@ -1092,20 +1092,8 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
                 SelectObject(hdc, st->font_title);
                 SetTextColor(hdc, COL_TEXT_PRI);
-                RECT hero_rc{st->sx(28), st->sx(66), st->sx(400), st->sx(98)};
+                RECT hero_rc{st->sx(28), st->sx(66), st->sx(532), st->sx(98)};
                 DrawTextW(hdc, hero, -1, &hero_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-
-                // Mode badge pill on top right of hero
-                RECT mode_pill{st->sx(438), st->sx(70), st->sx(532), st->sx(94)};
-                draw_round_rect(hdc, mode_pill, st->sx(6), COL_BTN_SEC, COL_BORDER);
-                SelectObject(hdc, st->font_small);
-                SetTextColor(hdc, COL_TEXT_SEC);
-                DrawTextW(
-                    hdc,
-                    st->opts.is_upgrade ? tr(L"升级模式", L"Upgrade") : tr(L"全新安装", L"Fresh"),
-                    -1,
-                    &mode_pill,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 // Input box border on Options page
                 if (st->page == WizardPage::Options) {
