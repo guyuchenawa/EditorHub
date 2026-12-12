@@ -21,6 +21,7 @@
 #include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -611,6 +612,60 @@ void browse_for_install_folder(HWND hwnd, WizardState* st) {
     CoTaskMemFree(pidl);
 }
 
+std::vector<DWORD> find_running_editorhub_pids() {
+    std::vector<DWORD> pids;
+    const DWORD self_pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return pids;
+    }
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID != self_pid && _wcsicmp(pe.szExeFile, L"EditorHub.exe") == 0) {
+                pids.push_back(pe.th32ProcessID);
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return pids;
+}
+
+bool close_running_editorhub_processes(const std::vector<DWORD>& pids) {
+    struct EnumCtx {
+        const std::vector<DWORD>* pids;
+    } ctx{&pids};
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            auto* c = reinterpret_cast<EnumCtx*>(lp);
+            DWORD pid = 0;
+            GetWindowThreadProcessId(hwnd, &pid);
+            if (std::find(c->pids->begin(), c->pids->end(), pid) != c->pids->end()) {
+                PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&ctx));
+
+    for (int i = 0; i < 15; ++i) {
+        if (find_running_editorhub_pids().empty()) {
+            return true;
+        }
+        Sleep(100);
+    }
+
+    for (DWORD pid : find_running_editorhub_pids()) {
+        HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+        if (h) {
+            TerminateProcess(h, 0);
+            WaitForSingleObject(h, 2000);
+            CloseHandle(h);
+        }
+    }
+    return find_running_editorhub_pids().empty();
+}
+
 void start_install_worker(HWND hwnd, WizardState* st) {
     wchar_t dir_buf[MAX_PATH * 4]{};
     GetWindowTextW(st->h_dir_edit, dir_buf, static_cast<int>(std::size(dir_buf)));
@@ -1140,6 +1195,27 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (id == IDC_BTN_PRIMARY) {
                 if (st->page == WizardPage::Options) {
+                    const auto running = find_running_editorhub_pids();
+                    if (!running.empty()) {
+                        const int ans = MessageBoxW(
+                            hwnd,
+                            tr(L"检测到 EditorHub 正在运行。\n\n是否先关闭正在运行的 EditorHub 再继续安装？\n\n选择“是”将关闭程序并继续；选择“否”将取消本次安装。",
+                               L"EditorHub is currently running.\n\nClose the running EditorHub and continue installation?\n\nChoose Yes to close it and proceed, or No to cancel."),
+                            tr(L"检测到程序正在运行", L"EditorHub Running"),
+                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1);
+                        if (ans != IDYES) {
+                            return 0;
+                        }
+                        if (!close_running_editorhub_processes(running)) {
+                            MessageBoxW(
+                                hwnd,
+                                tr(L"无法自动关闭正在运行的 EditorHub，请手动关闭后重试。",
+                                   L"Unable to close running EditorHub automatically. Please close it manually and retry."),
+                                tr(L"无法继续安装", L"Cannot Continue"),
+                                MB_OK | MB_ICONWARNING);
+                            return 0;
+                        }
+                    }
                     start_install_worker(hwnd, st);
                 } else if (st->page == WizardPage::Complete) {
                     const bool want_launch = st->install_succeeded && st->opts.launch_after;

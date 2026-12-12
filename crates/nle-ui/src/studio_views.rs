@@ -528,9 +528,11 @@ impl AudioWorkspaceState {
         let ruler_h = 26.0_f32;
         let track_h = if self.tracks_collapsed { 44.0_f32 } else { 76.0_f32 };
 
-        // Ctrl + Mouse-Wheel horizontal zoom
+        // Direct Mouse-Wheel horizontal zoom (matching Video timeline; Shift+Wheel scrolls)
         let area_rect = ui.available_rect_before_wrap();
-        if ui.ctx().input(|i| i.modifiers.ctrl && i.pointer.hover_pos().is_some_and(|p| area_rect.contains(p))) {
+        if ui.ctx().input(|i| !i.modifiers.shift && i.pointer.hover_pos().is_some_and(|p| area_rect.contains(p)))
+            && !ui.ctx().wants_keyboard_input()
+        {
             let dy = ui.ctx().input_mut(|i| {
                 let d = if i.smooth_scroll_delta.y.abs() > 0.01 { i.smooth_scroll_delta.y } else { i.raw_scroll_delta.y };
                 if d.abs() > 0.01 {
@@ -541,7 +543,7 @@ impl AudioWorkspaceState {
             });
             if dy.abs() > 0.01 {
                 let factor = 1.12_f32.powf((dy / 40.0).clamp(-3.0, 3.0));
-                self.pixels_per_second = (self.pixels_per_second * factor).clamp(16.0, 260.0);
+                self.pixels_per_second = (self.pixels_per_second * factor).clamp(12.0, 260.0);
             }
         }
 
@@ -571,8 +573,20 @@ impl AudioWorkspaceState {
                     {
                         self.tracks_collapsed = !self.tracks_collapsed;
                     }
-                    ui.spacing_mut().slider_width = 76.0;
-                    ui.add(egui::Slider::new(&mut self.pixels_per_second, 16.0..=260.0).show_value(false));
+                    ui.menu_button(if is_zh { "+ 轨道" } else { "+ Track" }, |ui| {
+                        if ui.button(if is_zh { "+ 音频轨" } else { "+ Audio Track" }).clicked() {
+                            let _ = cmd_tx.send(UiCommand::TrackInsertAt {
+                                index: snap.sequence.tracks.len(),
+                                name: format!("A{}", snap.sequence.tracks.len() + 1),
+                                kind: nle_core::TrackKind::Audio,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button(if is_zh { "+ MIDI 轨" } else { "+ MIDI Track" }).clicked() {
+                            let _ = cmd_tx.send(UiCommand::AddMidiTrack);
+                            ui.close_menu();
+                        }
+                    });
                 },
             );
 
@@ -680,21 +694,47 @@ impl AudioWorkspaceState {
                     );
                     h_ui.spacing_mut().item_spacing.y = 2.0;
                     h_ui.horizontal(|ui| {
-                        let name_resp = ui.add(
-                            egui::Label::new(
-                                RichText::new(&track.name)
-                                    .strong()
-                                    .size(12.0)
-                                    .color(FluentPalette::TEXT_PRIMARY),
-                            )
-                            .truncate()
-                            .sense(Sense::click()),
-                        );
-                        if name_resp.clicked() {
-                            self.selected_track_id = Some(track.id);
-                        }
-                        if name_resp.double_clicked() {
-                            self.renaming_track = Some((track.id, track.name.clone()));
+                        let is_renaming = self
+                            .renaming_track
+                            .as_ref()
+                            .is_some_and(|(tid, _)| *tid == track.id);
+                        if is_renaming {
+                            if let Some((_, ref mut draft)) = self.renaming_track {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(draft).desired_width(82.0),
+                                );
+                                if resp.lost_focus()
+                                    || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    let new_name = draft.trim().to_string();
+                                    if !new_name.is_empty() {
+                                        let _ = cmd_tx.send(UiCommand::TrackRename {
+                                            track_id: track.id,
+                                            new_name,
+                                        });
+                                    }
+                                    self.renaming_track = None;
+                                } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    self.renaming_track = None;
+                                }
+                            }
+                        } else {
+                            let name_resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new(&track.name)
+                                        .strong()
+                                        .size(12.0)
+                                        .color(FluentPalette::TEXT_PRIMARY),
+                                )
+                                .truncate()
+                                .sense(Sense::click()),
+                            );
+                            if name_resp.clicked() {
+                                self.selected_track_id = Some(track.id);
+                            }
+                            if name_resp.double_clicked() {
+                                self.renaming_track = Some((track.id, track.name.clone()));
+                            }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
@@ -753,6 +793,51 @@ impl AudioWorkspaceState {
                             }
                         });
                     }
+
+                    // Track header right-click context menu (matching Video timeline)
+                    let hdr_ctx_resp = ui.interact(header_rect, ui.id().with(("au_hdr_ctx", track.id)), Sense::click());
+                    let track_count = snap.sequence.tracks.len();
+                    let seq_idx = snap.sequence.tracks.iter().position(|t| t.id == track.id).unwrap_or(0);
+                    hdr_ctx_resp.context_menu(|ui| {
+                        if ui.button(if is_zh { "上方插入音频轨" } else { "Insert Audio Above" }).clicked() {
+                            let _ = cmd_tx.send(UiCommand::TrackInsertAt {
+                                index: seq_idx,
+                                name: format!("A{}", track_count + 1),
+                                kind: nle_core::TrackKind::Audio,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button(if is_zh { "下方插入 MIDI 轨" } else { "Insert MIDI Below" }).clicked() {
+                            let _ = cmd_tx.send(UiCommand::TrackInsertAt {
+                                index: seq_idx + 1,
+                                name: format!("M{}", track_count + 1),
+                                kind: nle_core::TrackKind::Midi,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button(if is_zh { "重命名轨道" } else { "Rename Track" }).clicked() {
+                            self.renaming_track = Some((track.id, track.name.clone()));
+                            ui.close_menu();
+                        }
+                        if seq_idx > 0 && ui.button(if is_zh { "上移轨道" } else { "Move Up" }).clicked() {
+                            let _ = cmd_tx.send(UiCommand::TrackReorder {
+                                from_index: seq_idx,
+                                to_index: seq_idx - 1,
+                            });
+                            ui.close_menu();
+                        }
+                        if seq_idx + 1 < track_count && ui.button(if is_zh { "下移轨道" } else { "Move Down" }).clicked() {
+                            let _ = cmd_tx.send(UiCommand::TrackReorder {
+                                from_index: seq_idx,
+                                to_index: seq_idx + 1,
+                            });
+                            ui.close_menu();
+                        }
+                        if track_count > 1 && ui.button(if is_zh { "删除轨道" } else { "Delete Track" }).clicked() {
+                            let _ = cmd_tx.send(UiCommand::TrackDelete { track_id: track.id, force: true });
+                            ui.close_menu();
+                        }
+                    });
 
                     // Track Lane Background & Grid
                     painter.rect_filled(
@@ -842,13 +927,52 @@ impl AudioWorkspaceState {
                                                 new_start,
                                             });
                                         }
-                                        AudioClipDragKind::TrimLeft | AudioClipDragKind::TrimRight => {
-                                            let _ = drag.orig_duration_ticks;
+                                        AudioClipDragKind::TrimLeft => {
+                                            let _ = cmd_tx.send(UiCommand::RippleTrim {
+                                                clip_id: drag.clip_id,
+                                                edge: nle_core::TrimEdge::In,
+                                                delta: dt_ticks,
+                                                ripple_all_unlocked_tracks: false,
+                                            });
+                                        }
+                                        AudioClipDragKind::TrimRight => {
+                                            let _ = cmd_tx.send(UiCommand::RippleTrim {
+                                                clip_id: drag.clip_id,
+                                                edge: nle_core::TrimEdge::Out,
+                                                delta: dt_ticks,
+                                                ripple_all_unlocked_tracks: false,
+                                            });
                                         }
                                     }
                                 }
                             }
                         }
+                        let is_midi_clip = matches!(clip.kind, nle_core::ClipKind::Midi(_));
+                        c_resp.context_menu(|ui| {
+                            if ui.button(if is_zh { "在播放头切割" } else { "Split at Playhead" }).clicked() {
+                                let _ = cmd_tx.send(UiCommand::SplitClip {
+                                    clip_id: clip.id,
+                                    split_pts: snap.sequence.playhead,
+                                });
+                                ui.close_menu();
+                            }
+                            if ui.button(if is_zh { "删除片段" } else { "Delete Clip" }).clicked() {
+                                let _ = cmd_tx.send(UiCommand::DeleteClip { clip_id: clip.id });
+                                ui.close_menu();
+                            }
+                            if is_midi_clip {
+                                if ui.button(if is_zh { "在钢琴卷帘窗编辑" } else { "Edit in Piano Roll" }).clicked() {
+                                    self.selected_clip_id = Some(clip.id);
+                                    self.bottom_tab = AudioBottomTab::PianoRoll;
+                                    self.show_bottom_dock = true;
+                                    ui.close_menu();
+                                }
+                            } else if ui.button(if is_zh { "在频谱中修复" } else { "Repair in Spectral" }).clicked() {
+                                self.selected_clip_id = Some(clip.id);
+                                self.main_view = AudioMainView::SpectralRepair;
+                                ui.close_menu();
+                            }
+                        });
                     }
                 }
 
