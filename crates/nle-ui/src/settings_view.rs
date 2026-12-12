@@ -295,7 +295,7 @@ impl SettingsDialogState {
                                                     ui.painter().rect_filled(
                                                         bar,
                                                         CornerRadius::same(1),
-                                                        FluentPalette::ACCENT_PRIMARY,
+                                                        FluentPalette::TEXT_PRIMARY,
                                                     );
                                                 }
                                                 let ic_rect = egui::Rect::from_center_size(
@@ -307,7 +307,7 @@ impl SettingsDialogState {
                                                     ic_rect,
                                                     cat.icon(),
                                                     if active {
-                                                        FluentPalette::ACCENT_LIGHT
+                                                        Color32::WHITE
                                                     } else {
                                                         FluentPalette::TEXT_SECONDARY
                                                     },

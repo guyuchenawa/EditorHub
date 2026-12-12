@@ -51,20 +51,28 @@ pub fn ghost_icon_button(
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
 
-    let (bg, icon_col) = if !enabled {
-        (Color32::TRANSPARENT, FluentPalette::TEXT_MUTED)
+    let (bg, stroke, icon_col) = if !enabled {
+        (Color32::TRANSPARENT, Stroke::NONE, FluentPalette::TEXT_MUTED)
     } else if active {
-        (FluentPalette::ACCENT_PRIMARY, Color32::WHITE)
+        (
+            Color32::from_rgb(68, 68, 76),
+            Stroke::new(1.0_f32, Color32::from_rgb(108, 108, 118)),
+            Color32::WHITE,
+        )
     } else if resp.is_pointer_button_down_on() {
-        (FluentPalette::SURFACE_LAYER2, Color32::WHITE)
+        (FluentPalette::SURFACE_LAYER2, Stroke::NONE, Color32::WHITE)
     } else if resp.hovered() {
-        (FluentPalette::SURFACE_HOVER, FluentPalette::TEXT_PRIMARY)
+        (FluentPalette::SURFACE_HOVER, Stroke::NONE, FluentPalette::TEXT_PRIMARY)
     } else {
-        (Color32::TRANSPARENT, FluentPalette::TEXT_SECONDARY)
+        (Color32::TRANSPARENT, Stroke::NONE, FluentPalette::TEXT_SECONDARY)
     };
 
     if bg != Color32::TRANSPARENT {
         ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    }
+    if stroke != Stroke::NONE {
+        ui.painter()
+            .rect_stroke(rect, CornerRadius::same(5), stroke, StrokeKind::Inside);
     }
     draw_icon(ui.painter(), rect.shrink(5.0), icon, icon_col);
 
@@ -104,8 +112,8 @@ pub fn ghost_icon_text_button(
 
     let (bg, stroke, fg) = if active {
         (
-            FluentPalette::ACCENT_PRIMARY,
-            Stroke::NONE,
+            Color32::from_rgb(68, 68, 76),
+            Stroke::new(1.0_f32, Color32::from_rgb(108, 108, 118)),
             Color32::WHITE,
         )
     } else if resp.is_pointer_button_down_on() {
@@ -181,17 +189,39 @@ pub fn primary_cta_button(
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
 
-    let (bg, fg) = if !enabled {
-        (FluentPalette::SURFACE_LAYER2, FluentPalette::TEXT_MUTED)
+    let (bg, border, fg) = if !enabled {
+        (
+            FluentPalette::SURFACE_LAYER2,
+            FluentPalette::STROKE_SUBTLE,
+            FluentPalette::TEXT_MUTED,
+        )
     } else if resp.is_pointer_button_down_on() {
-        (FluentPalette::ACCENT_FILL, Color32::WHITE)
+        (
+            Color32::from_rgb(54, 54, 60),
+            Color32::from_rgb(112, 112, 122),
+            Color32::WHITE,
+        )
     } else if resp.hovered() {
-        (FluentPalette::ACCENT_LIGHT, Color32::WHITE)
+        (
+            Color32::from_rgb(86, 86, 96),
+            Color32::from_rgb(140, 140, 150),
+            Color32::WHITE,
+        )
     } else {
-        (FluentPalette::ACCENT_PRIMARY, Color32::WHITE)
+        (
+            Color32::from_rgb(68, 68, 76),
+            Color32::from_rgb(112, 112, 122),
+            Color32::WHITE,
+        )
     };
 
     ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
     let content_w = galley.size().x + icon_w;
     let start_x = rect.center().x - content_w * 0.5;
     if let Some(ic) = icon {
@@ -472,9 +502,9 @@ pub fn inspector_slider(
         active_rail,
         CornerRadius::same(2),
         if resp.hovered() || resp.dragged() {
-            FluentPalette::ACCENT_LIGHT
+            Color32::from_rgb(164, 164, 174)
         } else {
-            FluentPalette::ACCENT_PRIMARY
+            Color32::from_rgb(116, 116, 126)
         },
     );
 

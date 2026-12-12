@@ -30,10 +30,10 @@ impl FluentPalette {
     pub const STROKE_SUBTLE: Color32 = Color32::from_rgb(44, 44, 50); // #2C2C32 1px hairline separator
     pub const STROKE_STRONG: Color32 = Color32::from_rgb(64, 64, 72); // #404048 focused / active control border
 
-    // Single Primary Accent (restrained: max 1 primary CTA per active view)
-    pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(10, 132, 255); // #0A84FF primary active/CTA
-    pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(64, 156, 255); // #409CFF highlight readout
-    pub const ACCENT_FILL: Color32 = Color32::from_rgb(0, 112, 224); // #0070E0 pressed accent
+    // Monochrome Neutral Control Accents (zero blue controls)
+    pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(72, 72, 80); // #484850 active control/slider fill
+    pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(204, 204, 212); // #CCCCD4 highlight readout
+    pub const ACCENT_FILL: Color32 = Color32::from_rgb(56, 56, 62); // #38383E pressed charcoal
 
     // Typography Hierarchy
     pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(235, 235, 240); // #EBEBF0 body & controls
@@ -107,8 +107,8 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     visuals.popup_shadow.spread = 0;
     visuals.popup_shadow.color = Color32::from_black_alpha(120);
 
-    visuals.selection.bg_fill = FluentPalette::ACCENT_PRIMARY;
-    visuals.selection.stroke = Stroke::new(1.0_f32, FluentPalette::ACCENT_LIGHT);
+    visuals.selection.bg_fill = Color32::from_rgb(68, 68, 76);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(242, 242, 246));
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Circle;
 
@@ -135,9 +135,9 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     visuals.widgets.hovered.expansion = 0.0;
 
     // Active/pressed controls
-    visuals.widgets.active.bg_fill = FluentPalette::ACCENT_FILL;
-    visuals.widgets.active.weak_bg_fill = FluentPalette::ACCENT_FILL;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, FluentPalette::ACCENT_PRIMARY);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(78, 78, 86);
+    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(78, 78, 86);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(122, 122, 132));
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(5);
     visuals.widgets.active.expansion = 0.0;
