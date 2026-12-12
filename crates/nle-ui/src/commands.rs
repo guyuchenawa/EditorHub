@@ -230,6 +230,14 @@ pub struct PreviewFrame {
 }
 
 /// Immutable state snapshot pushed from `nle-app` into `nle-ui` each frame.
+#[derive(Debug, Clone, Default)]
+pub struct VideoScopesSnapshot {
+    pub luma_waveform: Vec<u32>,
+    pub rgb_parade: Vec<u32>,
+    pub vectorscope: Vec<u32>,
+    pub histogram: Vec<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct UiSnapshot {
     pub app_screen: AppScreen,
@@ -307,6 +315,11 @@ pub struct UiSnapshot {
     pub ai_agent_elapsed_ms: u64,
     pub pending_ai_actions: Vec<(String, String, bool)>,
     pub has_attributes_clipboard: bool,
+    pub video_scopes: Option<VideoScopesSnapshot>,
+    pub audio_pro_gr_db: f32,
+    pub mic_capture_running: bool,
+    pub mic_input_level_db: f32,
+    pub safe_guides: nle_core::video_pro::SafeGuideConfig,
 }
 
 /// Commands emitted by `nle-ui` over a non-blocking `crossbeam_channel::Sender`.
@@ -948,5 +961,67 @@ pub enum UiCommand {
     },
     ClipPasteAttributes {
         clip_id: ClipId,
+    },
+    // S_video_pro_enrich
+    ToggleClipLink {
+        clip_id: ClipId,
+    },
+    JlCutTrim {
+        clip_id: ClipId,
+        delta_audio_offset: TimeTicks,
+    },
+    CreateCompoundClip {
+        clip_ids: Vec<ClipId>,
+        name: String,
+    },
+    AddTimelineMarker {
+        position: TimeTicks,
+        label: String,
+    },
+    DeleteTimelineMarker {
+        marker_id: uuid::Uuid,
+    },
+    ToggleSafeGuides {
+        title_action_safe: bool,
+        rule_of_thirds: bool,
+    },
+    SetClipAutoReframe {
+        clip_id: ClipId,
+        preset: nle_core::video_pro::AutoReframePreset,
+    },
+    SetClipStabilization {
+        clip_id: ClipId,
+        enabled: bool,
+        smoothness: f32,
+    },
+    SetClipTitleStyle {
+        clip_id: ClipId,
+        style: nle_core::video_pro::TitleStyleConfig,
+    },
+    // S_audio_pro_enrich
+    SetTrackAudioProRack {
+        track_id: TrackId,
+        rack: nle_core::audio_pro::AudioProRackState,
+    },
+    ApplyAutoDucking {
+        voice_track_id: TrackId,
+        target_track_id: TrackId,
+        duck_db: f32,
+        attack_sec: f64,
+        release_sec: f64,
+    },
+    ApplyVocalPolishNormalize {
+        track_id: TrackId,
+        target: nle_core::audio_pro::LoudnessTarget,
+    },
+    ToggleTrackRecordArm {
+        track_id: TrackId,
+    },
+    ToggleMicCapture {
+        start: bool,
+    },
+    SetClipPreservePitch {
+        clip_id: ClipId,
+        preserve_pitch: bool,
     },
 }

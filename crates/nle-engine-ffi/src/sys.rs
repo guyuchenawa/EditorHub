@@ -1661,3 +1661,215 @@ extern "C" {
         params: *const NleTransformCompositeParams,
     ) -> NleStatus;
 }
+
+/* ==================== S_video_pro_enrich & S_audio_pro_enrich C11 ABI ==================== */
+
+#[repr(C)]
+#[derive(Debug, Clone)]
+pub struct NleVideoScopesData {
+    pub luma_waveform: [u32; 128 * 64],
+    pub rgb_parade: [u32; 3 * 64 * 64],
+    pub vectorscope: [u32; 64 * 64],
+    pub histogram: [u32; 4 * 256],
+}
+
+impl Default for NleVideoScopesData {
+    fn default() -> Self {
+        Self {
+            luma_waveform: [0; 128 * 64],
+            rgb_parade: [0; 3 * 64 * 64],
+            vectorscope: [0; 64 * 64],
+            histogram: [0; 4 * 256],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleMotionVector {
+    pub dx: f32,
+    pub dy: f32,
+    pub d_angle_deg: f32,
+    pub confidence: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleAutoReframeResult {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub crop_w: u32,
+    pub crop_h: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleTitleStyleParams {
+    pub template_kind: u32,
+    pub anim_kind: u32,
+    pub anim_progress: f32,
+    pub box_alpha: f32,
+    pub bg_r: u8,
+    pub bg_g: u8,
+    pub bg_b: u8,
+    pub accent_r: u8,
+    pub accent_g: u8,
+    pub accent_b: u8,
+    pub _pad: [u8; 2],
+}
+
+#[repr(C)]
+pub struct NleAudioProRackHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleParamEqBand {
+    pub enabled: u32,
+    pub filter_type: u32,
+    pub freq_hz: f32,
+    pub gain_db: f32,
+    pub q: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleAudioProRackParams {
+    pub eq_bands: [NleParamEqBand; 8],
+    pub comp_enabled: u32,
+    pub comp_threshold_db: f32,
+    pub comp_ratio: f32,
+    pub comp_attack_ms: f32,
+    pub comp_release_ms: f32,
+    pub comp_makeup_db: f32,
+    pub limiter_enabled: u32,
+    pub limiter_ceiling_db: f32,
+    pub deesser_enabled: u32,
+    pub deesser_freq_hz: f32,
+    pub deesser_threshold_db: f32,
+    pub deesser_amount: f32,
+    pub reverb_enabled: u32,
+    pub reverb_room_size: f32,
+    pub reverb_damping: f32,
+    pub reverb_mix: f32,
+    pub delay_enabled: u32,
+    pub delay_time_ms: f32,
+    pub delay_feedback: f32,
+    pub delay_mix: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleAutomationPoint {
+    pub time_sec: f64,
+    pub value: f32,
+}
+
+extern "C" {
+    pub fn nle_proc_compute_scopes_rgba8(
+        rgba: *const u8,
+        width: u32,
+        height: u32,
+        out_scopes: *mut NleVideoScopesData,
+    ) -> NleStatus;
+
+    pub fn nle_proc_estimate_motion_rgba8(
+        prev_rgba: *const u8,
+        curr_rgba: *const u8,
+        width: u32,
+        height: u32,
+        out_motion: *mut NleMotionVector,
+    ) -> NleStatus;
+
+    pub fn nle_proc_stabilize_trajectory(
+        raw_motions: *const NleMotionVector,
+        frame_count: usize,
+        smoothness: f32,
+        max_zoom_pct: f32,
+        out_corrections: *mut NleMotionVector,
+        out_recommended_scale: *mut f32,
+    ) -> NleStatus;
+
+    pub fn nle_proc_auto_reframe_rgba8(
+        rgba: *const u8,
+        width: u32,
+        height: u32,
+        target_aspect: f32,
+        out_reframe: *mut NleAutoReframeResult,
+    ) -> NleStatus;
+
+    pub fn nle_proc_render_title_overlay_rgba8(
+        rgba: *mut u8,
+        width: u32,
+        height: u32,
+        style: *const NleTitleStyleParams,
+    ) -> NleStatus;
+
+    pub fn nle_audio_pro_rack_create(
+        sample_rate_hz: u32,
+        channels: u32,
+        out_handle: *mut *mut NleAudioProRackHandle,
+    ) -> NleStatus;
+    pub fn nle_audio_pro_rack_destroy(handle: *mut NleAudioProRackHandle);
+    pub fn nle_audio_pro_rack_set_params(
+        handle: *mut NleAudioProRackHandle,
+        params: *const NleAudioProRackParams,
+    ) -> NleStatus;
+    pub fn nle_audio_pro_rack_process(
+        handle: *mut NleAudioProRackHandle,
+        interleaved_pcm: *mut f32,
+        frame_count: usize,
+    ) -> NleStatus;
+    pub fn nle_audio_pro_rack_get_gr_db(handle: *const NleAudioProRackHandle) -> f32;
+
+    pub fn nle_audio_eq_frequency_response(
+        bands: *const NleParamEqBand,
+        band_count: usize,
+        sample_rate_hz: u32,
+        freqs_hz: *const f32,
+        out_mag_db: *mut f32,
+        point_count: usize,
+    ) -> NleStatus;
+
+    pub fn nle_audio_apply_automation_gain_pan(
+        interleaved_stereo_pcm: *mut f32,
+        frame_count: usize,
+        sample_rate_hz: u32,
+        start_time_sec: f64,
+        vol_db_points: *const NleAutomationPoint,
+        vol_count: usize,
+        pan_points: *const NleAutomationPoint,
+        pan_count: usize,
+    ) -> NleStatus;
+
+    pub fn nle_audio_vocal_polish_and_normalize(
+        interleaved_pcm: *mut f32,
+        frame_count: usize,
+        channels: u32,
+        sample_rate_hz: u32,
+        target_lufs: f32,
+        out_measured_lufs: *mut f32,
+    ) -> NleStatus;
+
+    pub fn nle_audio_time_stretch_wsola(
+        in_interleaved: *const f32,
+        in_frames: usize,
+        channels: u32,
+        sample_rate_hz: u32,
+        speed_ratio: f32,
+        out_interleaved: *mut f32,
+        max_out_frames: usize,
+        out_frames: *mut usize,
+    ) -> NleStatus;
+
+    pub fn nle_audio_capture_start(handle: *mut NleAudioEngineHandle) -> NleStatus;
+    pub fn nle_audio_capture_stop(handle: *mut NleAudioEngineHandle);
+    pub fn nle_audio_capture_is_running(handle: *const NleAudioEngineHandle) -> u32;
+    pub fn nle_audio_capture_read_pcm(
+        handle: *mut NleAudioEngineHandle,
+        out_interleaved: *mut f32,
+        max_frames: usize,
+    ) -> usize;
+    pub fn nle_audio_capture_get_level_db(handle: *const NleAudioEngineHandle) -> f32;
+}

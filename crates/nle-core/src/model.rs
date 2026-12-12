@@ -701,6 +701,22 @@ pub struct Clip {
     pub transition_in: Option<crate::fx::ClipTransition>,
     #[serde(default)]
     pub transition_out: Option<crate::fx::ClipTransition>,
+    #[serde(default)]
+    pub link_group_id: Option<Uuid>,
+    #[serde(default)]
+    pub audio_offset_ticks: TimeTicks,
+    #[serde(default)]
+    pub speed_ramp: crate::video_pro::SpeedRampCurve,
+    #[serde(default)]
+    pub frame_blend: crate::video_pro::FrameBlendMode,
+    #[serde(default)]
+    pub title_style: crate::video_pro::TitleStyleConfig,
+    #[serde(default)]
+    pub stabilization: crate::video_pro::StabilizationConfig,
+    #[serde(default)]
+    pub auto_reframe: crate::video_pro::AutoReframePreset,
+    #[serde(default)]
+    pub preserve_pitch: bool,
 }
 
 impl Clip {
@@ -728,6 +744,14 @@ impl Clip {
             effects: Vec::new(),
             transition_in: None,
             transition_out: None,
+            link_group_id: None,
+            audio_offset_ticks: 0,
+            speed_ramp: Default::default(),
+            frame_blend: Default::default(),
+            title_style: Default::default(),
+            stabilization: Default::default(),
+            auto_reframe: Default::default(),
+            preserve_pitch: false,
         }
     }
 
@@ -756,6 +780,14 @@ impl Clip {
             effects: Vec::new(),
             transition_in: None,
             transition_out: None,
+            link_group_id: None,
+            audio_offset_ticks: 0,
+            speed_ramp: Default::default(),
+            frame_blend: Default::default(),
+            title_style: Default::default(),
+            stabilization: Default::default(),
+            auto_reframe: Default::default(),
+            preserve_pitch: false,
         }
     }
 
@@ -781,6 +813,14 @@ impl Clip {
             effects: Vec::new(),
             transition_in: None,
             transition_out: None,
+            link_group_id: None,
+            audio_offset_ticks: 0,
+            speed_ramp: Default::default(),
+            frame_blend: Default::default(),
+            title_style: Default::default(),
+            stabilization: Default::default(),
+            auto_reframe: Default::default(),
+            preserve_pitch: false,
         }
     }
 
@@ -803,6 +843,14 @@ impl Clip {
             effects: Vec::new(),
             transition_in: None,
             transition_out: None,
+            link_group_id: None,
+            audio_offset_ticks: 0,
+            speed_ramp: Default::default(),
+            frame_blend: Default::default(),
+            title_style: Default::default(),
+            stabilization: Default::default(),
+            auto_reframe: Default::default(),
+            preserve_pitch: false,
         }
     }
 
@@ -845,6 +893,12 @@ pub struct Track {
     pub color_tag: [u8; 3],
     #[serde(default = "default_track_height")]
     pub height_px: f32,
+    #[serde(default)]
+    pub pro_rack: crate::audio_pro::AudioProRackState,
+    #[serde(default)]
+    pub automation: crate::audio_pro::TrackAutomationLanes,
+    #[serde(default)]
+    pub record_armed: bool,
     pub clips: Vec<Clip>,
 }
 
@@ -876,6 +930,9 @@ impl Track {
             patch_target: false,
             color_tag: default_track_color(),
             height_px: default_track_height(),
+            pro_rack: Default::default(),
+            automation: Default::default(),
+            record_armed: false,
             clips: Vec::new(),
         }
     }
@@ -910,6 +967,8 @@ pub struct Sequence {
     pub subtitles: SubtitleTrack,
     #[serde(default)]
     pub tempo_map: TempoMap,
+    #[serde(default)]
+    pub markers: Vec<crate::video_pro::TimelineMarker>,
 }
 
 impl Sequence {
@@ -930,6 +989,7 @@ impl Sequence {
             ],
             subtitles: SubtitleTrack::default(),
             tempo_map: TempoMap::default(),
+            markers: Vec::new(),
         }
     }
 

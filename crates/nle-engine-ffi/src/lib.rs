@@ -1,6 +1,7 @@
 ﻿//! Memory-safe RAII Rust wrapper over the C++20 `nle-engine` C ABI (`nle_engine_c_api.h`).
 
 pub mod interop;
+pub mod pro_enrich;
 pub mod raster_ext;
 pub mod sys;
 
@@ -573,6 +574,27 @@ impl AudioEngine {
     /// Returns `true` if the live `miniaudio` playback device is currently active.
     pub fn is_device_running(&self) -> bool {
         unsafe { sys::nle_audio_device_is_running(self.raw.as_ptr()) != 0 }
+    }
+
+    pub fn start_capture(&mut self) -> Result<(), EngineError> {
+        let st = unsafe { sys::nle_audio_capture_start(self.raw.as_ptr()) };
+        check_status(st)
+    }
+
+    pub fn stop_capture(&mut self) {
+        unsafe { sys::nle_audio_capture_stop(self.raw.as_ptr()) }
+    }
+
+    pub fn is_capture_running(&self) -> bool {
+        unsafe { sys::nle_audio_capture_is_running(self.raw.as_ptr()) != 0 }
+    }
+
+    pub fn read_captured_pcm(&mut self, out: &mut [f32], max_frames: usize) -> usize {
+        unsafe { sys::nle_audio_capture_read_pcm(self.raw.as_ptr(), out.as_mut_ptr(), max_frames) }
+    }
+
+    pub fn capture_level_db(&self) -> f32 {
+        unsafe { sys::nle_audio_capture_get_level_db(self.raw.as_ptr()) }
     }
 }
 

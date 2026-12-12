@@ -472,6 +472,14 @@ mod tests {
             transition_out: None,
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
+            link_group_id: None,
+            audio_offset_ticks: 0,
+            speed_ramp: Default::default(),
+            frame_blend: Default::default(),
+            title_style: Default::default(),
+            stabilization: Default::default(),
+            auto_reframe: Default::default(),
+            preserve_pitch: false,
         };
 
         project

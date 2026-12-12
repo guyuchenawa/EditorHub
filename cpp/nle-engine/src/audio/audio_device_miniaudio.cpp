@@ -70,6 +70,23 @@ void miniaudio_data_callback(
     engine->render_mix_device(static_cast<float*>(output), static_cast<size_t>(frame_count));
 }
 
+void miniaudio_capture_callback(
+    ma_device* device,
+    void* output,
+    const void* input,
+    ma_uint32 frame_count
+) {
+    (void)output;
+    if (!device || !input || frame_count == 0) {
+        return;
+    }
+    auto* engine = static_cast<AudioEngine*>(device->pUserData);
+    if (!engine) {
+        return;
+    }
+    engine->on_capture_frames(static_cast<const float*>(input), static_cast<size_t>(frame_count));
+}
+
 } // namespace
 #endif
 
@@ -136,6 +153,77 @@ void AudioEngine::stop_device() noexcept {
     std::lock_guard<std::mutex> lock(device_mutex_);
     device_backend_.reset();
     device_running_.store(false, std::memory_order_release);
+}
+
+void AudioEngine::on_capture_frames(const float* in_interleaved, size_t frame_count) noexcept {
+    if (!in_interleaved || frame_count == 0) {
+        return;
+    }
+    capture_ring_.push_frames(in_interleaved, frame_count);
+    float peak = 0.0f;
+    const size_t n = frame_count * static_cast<size_t>(channels_);
+    for (size_t i = 0; i < n; ++i) {
+        const float a = in_interleaved[i] < 0.0f ? -in_interleaved[i] : in_interleaved[i];
+        if (a > peak) peak = a;
+    }
+    const float db = (peak > 1e-6f) ? (20.0f * __builtin_log10f(peak)) : -96.0f;
+    capture_level_db_.store(db, std::memory_order_relaxed);
+}
+
+NleStatus AudioEngine::start_capture() noexcept {
+#ifdef NLE_HAS_MINIAUDIO
+    std::lock_guard<std::mutex> lock(device_mutex_);
+    if (capture_running_.load(std::memory_order_acquire) && capture_backend_) {
+        return NLE_OK;
+    }
+    std::unique_ptr<AudioDeviceBackend, AudioDeviceDeleter> backend(new (std::nothrow) AudioDeviceBackend());
+    if (!backend) {
+        return NLE_ERR_OUT_OF_MEMORY;
+    }
+    ma_device_config config = ma_device_config_init(ma_device_type_capture);
+    config.capture.format = ma_format_f32;
+    config.capture.channels = channels_;
+    config.sampleRate = sample_rate_;
+    config.dataCallback = &miniaudio_capture_callback;
+    config.pUserData = this;
+
+    if (ma_device_init(nullptr, &config, &backend->device) != MA_SUCCESS) {
+        return NLE_ERR_IO;
+    }
+    backend->initialized = true;
+    capture_running_.store(true, std::memory_order_release);
+    if (ma_device_start(&backend->device) != MA_SUCCESS) {
+        capture_running_.store(false, std::memory_order_release);
+        return NLE_ERR_IO;
+    }
+    capture_backend_ = std::move(backend);
+    return NLE_OK;
+#else
+    return NLE_ERR_UNSUPPORTED;
+#endif
+}
+
+void AudioEngine::stop_capture() noexcept {
+    std::lock_guard<std::mutex> lock(device_mutex_);
+    capture_backend_.reset();
+    capture_running_.store(false, std::memory_order_release);
+}
+
+void miniaudio_capture_callback(
+    ma_device* device,
+    void* output,
+    const void* input,
+    ma_uint32 frame_count
+) {
+    (void)output;
+    if (!device || !input || frame_count == 0) {
+        return;
+    }
+    auto* engine = static_cast<AudioEngine*>(device->pUserData);
+    if (!engine) {
+        return;
+    }
+    engine->on_capture_frames(static_cast<const float*>(input), static_cast<size_t>(frame_count));
 }
 
 } // namespace nle::audio

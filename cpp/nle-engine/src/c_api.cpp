@@ -2,8 +2,10 @@
 
 #include "processing/fx_kernels.hpp"
 #include "processing/transform_compositor.hpp"
+#include "processing/video_pro_kernels.hpp"
 #include "audio/beat_detector.hpp"
 #include "audio/audio_engine.hpp"
+#include "audio/audio_pro_dsp.hpp"
 #include "audio/spectral_engine.hpp"
 #include "audio/vst3_host.hpp"
 #include "eval/timeline_eval.hpp"
@@ -2670,6 +2672,179 @@ NleStatus nle_proc_composite_transform_rgba8(
         return nle::processing::composite_transform_rgba8(
             src_rgba, src_w, src_h, dst_rgba, dst_w, dst_h, p);
     });
+}
+
+/* ==================== S_video_pro_enrich & S_audio_pro_enrich C11 ABI ==================== */
+
+struct NleAudioProRackHandle {
+    nle::audio::AudioProRack impl;
+    NleAudioProRackHandle(uint32_t sr, uint32_t ch) noexcept : impl(sr, ch) {}
+};
+
+NleStatus nle_proc_compute_scopes_rgba8(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    NleVideoScopesData* out_scopes) {
+    if (!out_scopes) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::compute_video_scopes_rgba8(rgba, width, height, *out_scopes);
+    });
+}
+
+NleStatus nle_proc_estimate_motion_rgba8(
+    const uint8_t* prev_rgba,
+    const uint8_t* curr_rgba,
+    uint32_t width,
+    uint32_t height,
+    NleMotionVector* out_motion) {
+    if (!out_motion) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::estimate_motion_rgba8(prev_rgba, curr_rgba, width, height, *out_motion);
+    });
+}
+
+NleStatus nle_proc_stabilize_trajectory(
+    const NleMotionVector* raw_motions,
+    size_t frame_count,
+    float smoothness,
+    float max_zoom_pct,
+    NleMotionVector* out_corrections,
+    float* out_recommended_scale) {
+    if (!out_recommended_scale) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::stabilize_trajectory(
+            raw_motions, frame_count, smoothness, max_zoom_pct, out_corrections, *out_recommended_scale);
+    });
+}
+
+NleStatus nle_proc_auto_reframe_rgba8(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    float target_aspect,
+    NleAutoReframeResult* out_reframe) {
+    if (!out_reframe) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::auto_reframe_rgba8(rgba, width, height, target_aspect, *out_reframe);
+    });
+}
+
+NleStatus nle_proc_render_title_overlay_rgba8(
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    const NleTitleStyleParams* style) {
+    if (!style) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::processing::render_title_overlay_rgba8(rgba, width, height, *style);
+    });
+}
+
+NleStatus nle_audio_pro_rack_create(uint32_t sample_rate_hz, uint32_t channels, NleAudioProRackHandle** out_handle) {
+    if (!out_handle) return NLE_ERR_INVALID_ARG;
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto* h = new (std::nothrow) NleAudioProRackHandle(sample_rate_hz, channels);
+        if (!h) return NLE_ERR_OUT_OF_MEMORY;
+        *out_handle = h;
+        return NLE_OK;
+    });
+}
+
+void nle_audio_pro_rack_destroy(NleAudioProRackHandle* handle) {
+    delete handle;
+}
+
+NleStatus nle_audio_pro_rack_set_params(NleAudioProRackHandle* handle, const NleAudioProRackParams* params) {
+    if (!handle || !params) return NLE_ERR_INVALID_ARG;
+    return handle->impl.set_params(*params);
+}
+
+NleStatus nle_audio_pro_rack_process(NleAudioProRackHandle* handle, float* interleaved_pcm, size_t frame_count) {
+    if (!handle) return NLE_ERR_INVALID_ARG;
+    return handle->impl.process(interleaved_pcm, frame_count);
+}
+
+float nle_audio_pro_rack_get_gr_db(const NleAudioProRackHandle* handle) {
+    return handle ? handle->impl.gain_reduction_db() : 0.0f;
+}
+
+NleStatus nle_audio_eq_frequency_response(
+    const NleParamEqBand* bands,
+    size_t band_count,
+    uint32_t sample_rate_hz,
+    const float* freqs_hz,
+    float* out_mag_db,
+    size_t point_count) {
+    return nle::audio::compute_eq_frequency_response(bands, band_count, sample_rate_hz, freqs_hz, out_mag_db, point_count);
+}
+
+NleStatus nle_audio_apply_automation_gain_pan(
+    float* interleaved_stereo_pcm,
+    size_t frame_count,
+    uint32_t sample_rate_hz,
+    double start_time_sec,
+    const NleAutomationPoint* vol_db_points,
+    size_t vol_count,
+    const NleAutomationPoint* pan_points,
+    size_t pan_count) {
+    return nle::audio::apply_automation_gain_pan(
+        interleaved_stereo_pcm, frame_count, sample_rate_hz, start_time_sec,
+        vol_db_points, vol_count, pan_points, pan_count);
+}
+
+NleStatus nle_audio_vocal_polish_and_normalize(
+    float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    float target_lufs,
+    float* out_measured_lufs) {
+    if (!out_measured_lufs) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::vocal_polish_and_normalize(
+            interleaved_pcm, frame_count, channels, sample_rate_hz, target_lufs, *out_measured_lufs);
+    });
+}
+
+NleStatus nle_audio_time_stretch_wsola(
+    const float* in_interleaved,
+    size_t in_frames,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    float speed_ratio,
+    float* out_interleaved,
+    size_t max_out_frames,
+    size_t* out_frames) {
+    if (!out_frames) return NLE_ERR_INVALID_ARG;
+    return ffi_guard([&]() -> NleStatus {
+        return nle::audio::time_stretch_wsola(
+            in_interleaved, in_frames, channels, sample_rate_hz, speed_ratio,
+            out_interleaved, max_out_frames, *out_frames);
+    });
+}
+
+NleStatus nle_audio_capture_start(NleAudioEngineHandle* handle) {
+    if (!handle || !handle->audio) return NLE_ERR_INVALID_ARG;
+    return handle->audio->start_capture();
+}
+
+void nle_audio_capture_stop(NleAudioEngineHandle* handle) {
+    if (handle && handle->audio) handle->audio->stop_capture();
+}
+
+uint32_t nle_audio_capture_is_running(const NleAudioEngineHandle* handle) {
+    return (handle && handle->audio && handle->audio->is_capture_running()) ? 1u : 0u;
+}
+
+size_t nle_audio_capture_read_pcm(NleAudioEngineHandle* handle, float* out_interleaved, size_t max_frames) {
+    if (!handle || !handle->audio || !out_interleaved || max_frames == 0) return 0;
+    return handle->audio->read_captured_pcm(out_interleaved, max_frames);
+}
+
+float nle_audio_capture_get_level_db(const NleAudioEngineHandle* handle) {
+    return (handle && handle->audio) ? handle->audio->capture_level_db() : -96.0f;
 }
 
 } // extern "C"

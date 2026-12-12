@@ -1084,6 +1084,102 @@ void test_s10_media_encoder_queue_and_probe_roundtrip() {
 
 } // namespace
 
+void test_s_video_and_audio_pro_enrich() {
+    // 1. Video Scopes + Motion Stabilization + Auto-Reframe + Title Overlay
+    std::vector<uint8_t> frame0(64 * 64 * 4, 0);
+    std::vector<uint8_t> frame1(64 * 64 * 4, 0);
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const size_t i = (static_cast<size_t>(y) * 64 + static_cast<size_t>(x)) * 4u;
+            const bool in_box0 = (x >= 20 && x < 44 && y >= 20 && y < 44);
+            const bool in_box1 = (x >= 22 && x < 46 && y >= 20 && y < 44);
+            frame0[i + 0] = in_box0 ? 220 : 30;
+            frame0[i + 1] = in_box0 ? 180 : 30;
+            frame0[i + 2] = in_box0 ? 140 : 30;
+            frame0[i + 3] = 255;
+            frame1[i + 0] = in_box1 ? 220 : 30;
+            frame1[i + 1] = in_box1 ? 180 : 30;
+            frame1[i + 2] = in_box1 ? 140 : 30;
+            frame1[i + 3] = 255;
+        }
+    }
+    NleVideoScopesData scopes{};
+    NLE_EXPECT(nle_proc_compute_scopes_rgba8(frame0.data(), 64, 64, &scopes) == NLE_OK);
+    uint32_t hist_sum = 0;
+    for (int b = 0; b < 256; ++b) hist_sum += scopes.histogram[3 * 256 + b];
+    NLE_EXPECT(hist_sum > 0);
+
+    NleMotionVector mv{};
+    NLE_EXPECT(nle_proc_estimate_motion_rgba8(frame0.data(), frame1.data(), 64, 64, &mv) == NLE_OK);
+    NleMotionVector raw[3] = {{0, 0, 0, 1}, mv, {0, 0, 0, 1}};
+    NleMotionVector corr[3]{};
+    float rec_scale = 1.0f;
+    NLE_EXPECT(nle_proc_stabilize_trajectory(raw, 3, 0.5f, 15.0f, corr, &rec_scale) == NLE_OK);
+    NLE_EXPECT(rec_scale >= 1.0f);
+
+    NleAutoReframeResult reframe{};
+    NLE_EXPECT(nle_proc_auto_reframe_rgba8(frame0.data(), 64, 64, 9.0f / 16.0f, &reframe) == NLE_OK);
+    NLE_EXPECT(reframe.crop_w > 0 && reframe.crop_w <= 64);
+
+    NleTitleStyleParams title{0, 1, 1.0f, 0.8f, 20, 20, 24, 220, 220, 228, {0, 0}};
+    NLE_EXPECT(nle_proc_render_title_overlay_rgba8(frame0.data(), 64, 64, &title) == NLE_OK);
+
+    // 2. Audio Pro Rack (8-band EQ, Limiter ceiling, De-Esser, Reverb, Delay) + WSOLA + Vocal Polish
+    NleAudioProRackHandle* rack = nullptr;
+    NLE_EXPECT(nle_audio_pro_rack_create(48000, 2, &rack) == NLE_OK);
+    NLE_EXPECT(rack != nullptr);
+
+    NleAudioProRackParams rp{};
+    rp.eq_bands[0] = NleParamEqBand{1, NLE_EQ_PEAK, 1000.0f, 6.0f, 1.0f};
+    rp.comp_enabled = 1;
+    rp.comp_threshold_db = -12.0f;
+    rp.comp_ratio = 4.0f;
+    rp.comp_attack_ms = 5.0f;
+    rp.comp_release_ms = 50.0f;
+    rp.limiter_enabled = 1;
+    rp.limiter_ceiling_db = -3.0f;
+    rp.deesser_enabled = 1;
+    rp.deesser_freq_hz = 6500.0f;
+    rp.deesser_threshold_db = -18.0f;
+    rp.deesser_amount = 0.5f;
+    rp.reverb_enabled = 1;
+    rp.reverb_room_size = 0.4f;
+    rp.reverb_damping = 0.5f;
+    rp.reverb_mix = 0.15f;
+    rp.delay_enabled = 1;
+    rp.delay_time_ms = 120.0f;
+    rp.delay_feedback = 0.25f;
+    rp.delay_mix = 0.1f;
+    NLE_EXPECT(nle_audio_pro_rack_set_params(rack, &rp) == NLE_OK);
+
+    const float freqs[2] = {100.0f, 1000.0f};
+    float mags[2] = {0.0f, 0.0f};
+    NLE_EXPECT(nle_audio_eq_frequency_response(rp.eq_bands, 8, 48000, freqs, mags, 2) == NLE_OK);
+    NLE_EXPECT(mags[1] > 4.0f);
+
+    std::vector<float> pcm(4800 * 2, 0.0f);
+    for (size_t i = 0; i < 4800; ++i) {
+        const float s = 0.9f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f);
+        pcm[i * 2 + 0] = s;
+        pcm[i * 2 + 1] = s;
+    }
+    NLE_EXPECT(nle_audio_pro_rack_process(rack, pcm.data(), 4800) == NLE_OK);
+    const float ceil_lin = std::pow(10.0f, -3.0f / 20.0f) + 1e-4f;
+    for (float v : pcm) {
+        NLE_EXPECT(std::abs(v) <= ceil_lin);
+    }
+    nle_audio_pro_rack_destroy(rack);
+
+    float measured_lufs = 0.0f;
+    NLE_EXPECT(nle_audio_vocal_polish_and_normalize(pcm.data(), 4800, 2, 48000, -14.0f, &measured_lufs) == NLE_OK);
+    NLE_EXPECT(std::isfinite(measured_lufs));
+
+    std::vector<float> stretched(9600 * 2, 0.0f);
+    size_t out_frames = 0;
+    NLE_EXPECT(nle_audio_time_stretch_wsola(pcm.data(), 4800, 2, 48000, 0.5f, stretched.data(), 9600, &out_frames) == NLE_OK);
+    NLE_EXPECT(out_frames >= 9000);
+}
+
 int main() {
     test_engine_lifecycle_and_null_guards();
     test_media_synthetic_decode_lru_cache_and_ppm_export();
@@ -1100,6 +1196,7 @@ int main() {
     test_color_grade_and_overlay_composite();
     test_s01_raster_image_color_adjust_and_wav_decode();
     test_s10_media_encoder_queue_and_probe_roundtrip();
+    test_s_video_and_audio_pro_enrich();
 
     if (g_failures == 0) {
         std::cout << "[PASS] All C++20 nle-engine unit tests passed (FFmpeg enabled: "

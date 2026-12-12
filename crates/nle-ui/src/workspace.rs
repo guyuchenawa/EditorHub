@@ -48,6 +48,7 @@ pub enum RightPanelTab {
     AudioMixer,
     Subtitles,
     SmartCut,
+    Scopes,
     Ecosystem,
 }
 
@@ -100,6 +101,7 @@ pub struct NleWorkspaceUi {
     last_zoom_pct: u32,
     ai_control: crate::ai_control_panel::AiControlPanelState,
     fx_browser: crate::fx_browser::FxBrowserState,
+    video_pro: crate::video_pro_panel::VideoProPanelState,
     gizmo_drag_start: Option<(ClipId, Pos2, nle_core::Transform2D)>,
     keyframe_interp_mode: nle_core::InterpolationMode,
     #[cfg(test)]
@@ -155,6 +157,7 @@ impl NleWorkspaceUi {
             last_zoom_pct: 100,
             ai_control: crate::ai_control_panel::AiControlPanelState::default(),
             fx_browser: crate::fx_browser::FxBrowserState::default(),
+            video_pro: crate::video_pro_panel::VideoProPanelState::default(),
             gizmo_drag_start: None,
             keyframe_interp_mode: nle_core::InterpolationMode::Linear,
             #[cfg(test)]
@@ -2139,6 +2142,7 @@ impl NleWorkspaceUi {
                         &[
                             (RightPanelTab::Subtitles, None, t(I18nKey::CaptionsTab)),
                             (RightPanelTab::SmartCut, None, t(I18nKey::SmartCut)),
+                            (RightPanelTab::Scopes, None, if crate::i18n::active_locale() == Locale::ZhCn { "示波器" } else { "Scopes" }),
                             (RightPanelTab::Ecosystem, None, t(I18nKey::EcosystemTab)),
                         ],
                     );
@@ -2175,6 +2179,16 @@ impl NleWorkspaceUi {
                     }
                     RightPanelTab::SmartCut => {
                         self.render_smart_cut_panel(ui, snap);
+                        return;
+                    }
+                    RightPanelTab::Scopes => {
+                        crate::video_pro_panel::render_video_pro_panel(
+                            ui,
+                            &mut self.video_pro,
+                            snap,
+                            self.selected_clip,
+                            &self.cmd_tx,
+                        );
                         return;
                     }
                     RightPanelTab::Ecosystem => {
@@ -3109,6 +3123,20 @@ impl NleWorkspaceUi {
                 }
 
                 // Phase 3: Vector subtitle caption overlay at bottom-center of Program Monitor
+                if snap.safe_guides.show_title_action_safe {
+                    let action_r = video_rect.shrink2(video_rect.size() * 0.05);
+                    let title_r = video_rect.shrink2(video_rect.size() * 0.10);
+                    painter.rect_stroke(action_r, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(120, 120, 128)), egui::StrokeKind::Inside);
+                    painter.rect_stroke(title_r, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(90, 90, 98)), egui::StrokeKind::Inside);
+                }
+                if snap.safe_guides.show_rule_of_thirds {
+                    for f in [1.0_f32 / 3.0_f32, 2.0_f32 / 3.0_f32] {
+                        let x = video_rect.left() + video_rect.width() * f;
+                        let y = video_rect.top() + video_rect.height() * f;
+                        painter.line_segment([Pos2::new(x, video_rect.top()), Pos2::new(x, video_rect.bottom())], Stroke::new(1.0_f32, Color32::from_rgb(80, 80, 88)));
+                        painter.line_segment([Pos2::new(video_rect.left(), y), Pos2::new(video_rect.right(), y)], Stroke::new(1.0_f32, Color32::from_rgb(80, 80, 88)));
+                    }
+                }
                 if let Some(sub_text) = &snap.active_subtitle {
                     let sub_center = Pos2::new(video_rect.center().x, video_rect.bottom() - 28.0);
                     let pill_w = (video_rect.width() * 0.86).clamp(180.0, 620.0);

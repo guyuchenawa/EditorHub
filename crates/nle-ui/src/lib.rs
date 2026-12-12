@@ -4,6 +4,7 @@
 //! Communicates with engine crates exclusively via non-blocking channels and immutable snapshots.
 
 pub mod ai_control_panel;
+pub mod audio_pro_panel;
 pub mod commands;
 pub mod encoder_view;
 pub mod fonts;
@@ -17,6 +18,7 @@ pub mod picture_workspace;
 pub mod settings_view;
 pub mod studio_views;
 pub mod theme;
+pub mod video_pro_panel;
 pub mod widgets;
 pub mod workspace;
 
@@ -183,6 +185,11 @@ mod tests {
             ai_agent_elapsed_ms: 0,
             pending_ai_actions: vec![],
             has_attributes_clipboard: false,
+            video_scopes: None,
+            audio_pro_gr_db: 0.0,
+            mic_capture_running: false,
+            mic_input_level_db: -96.0,
+            safe_guides: Default::default(),
             encoder_presets: vec![],
             encoder_jobs: vec![],
             encoder_summary: EncoderQueueSummaryView::default(),

@@ -389,6 +389,9 @@ struct AppController {
     models_fetch_tx: tokio::sync::mpsc::UnboundedSender<(String, Result<Vec<String>, String>)>,
     models_fetch_rx: tokio::sync::mpsc::UnboundedReceiver<(String, Result<Vec<String>, String>)>,
     attributes_clipboard: Option<nle_core::ClipAttributesClipboard>,
+    safe_guides: nle_core::video_pro::SafeGuideConfig,
+    audio_pro_rack: Option<nle_engine_ffi::pro_enrich::AudioProRack>,
+    last_audio_pro_gr_db: f32,
     app_screen: AppScreen,
     recent_projects: RecentProjectsList,
     recent_projects_path: PathBuf,
@@ -664,6 +667,9 @@ impl AppController {
             models_fetch_tx,
             models_fetch_rx,
             attributes_clipboard: None,
+            safe_guides: Default::default(),
+            audio_pro_rack: nle_engine_ffi::pro_enrich::AudioProRack::new(48_000, 2).ok(),
+            last_audio_pro_gr_db: 0.0,
             app_screen: AppScreen::Home,
             recent_projects,
             recent_projects_path,
@@ -1908,6 +1914,216 @@ impl AppController {
                         if self.history.execute(&mut self.project, cmd).is_ok() {
                             self.cached_preview_key = None;
                         }
+                    }
+                }
+                UiCommand::ToggleClipLink { clip_id } => {
+                    let _ = self.history.execute(
+                        &mut self.project,
+                        Box::new(nle_core::video_pro::ToggleClipLinkCommand::new(clip_id)),
+                    );
+                }
+                UiCommand::JlCutTrim {
+                    clip_id,
+                    delta_audio_offset,
+                } => {
+                    let _ = self.history.execute(
+                        &mut self.project,
+                        Box::new(nle_core::video_pro::JlCutTrimCommand::new(
+                            clip_id,
+                            delta_audio_offset,
+                        )),
+                    );
+                }
+                UiCommand::CreateCompoundClip { clip_ids, name } => {
+                    let cmd = Box::new(nle_core::video_pro::CreateCompoundClipCommand::new(
+                        clip_ids, name,
+                    ));
+                    if self.history.execute(&mut self.project, cmd).is_ok() {
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::AddTimelineMarker { position, label } => {
+                    let marker = nle_core::video_pro::TimelineMarker {
+                        id: uuid::Uuid::new_v4(),
+                        position,
+                        label,
+                        color_idx: 0,
+                    };
+                    let _ = self.history.execute(
+                        &mut self.project,
+                        Box::new(nle_core::video_pro::AddMarkerCommand { marker }),
+                    );
+                }
+                UiCommand::DeleteTimelineMarker { marker_id } => {
+                    let _ = self.history.execute(
+                        &mut self.project,
+                        Box::new(nle_core::video_pro::DeleteMarkerCommand::new(marker_id)),
+                    );
+                }
+                UiCommand::ToggleSafeGuides {
+                    title_action_safe,
+                    rule_of_thirds,
+                } => {
+                    self.safe_guides.show_title_action_safe = title_action_safe;
+                    self.safe_guides.show_rule_of_thirds = rule_of_thirds;
+                }
+                UiCommand::SetClipAutoReframe { clip_id, preset } => {
+                    if let Some((_, clip)) = self.project.active_sequence_mut().find_clip_mut(clip_id) {
+                        clip.auto_reframe = preset;
+                    }
+                    self.status_banner = format!("Auto-Reframe set: {:?}", preset);
+                }
+                UiCommand::SetClipStabilization {
+                    clip_id,
+                    enabled,
+                    smoothness,
+                } => {
+                    if let Some((_, clip)) = self.project.active_sequence_mut().find_clip_mut(clip_id) {
+                        clip.stabilization.enabled = enabled;
+                        clip.stabilization.smoothness = smoothness;
+                    }
+                    self.status_banner = if enabled {
+                        format!("Stabilization enabled (smoothness {:.2})", smoothness)
+                    } else {
+                        "Stabilization disabled".to_string()
+                    };
+                }
+                UiCommand::SetClipTitleStyle { clip_id, style } => {
+                    if let Some((_, clip)) = self.project.active_sequence_mut().find_clip_mut(clip_id) {
+                        clip.title_style = style;
+                        self.cached_preview_key = None;
+                    }
+                }
+                UiCommand::SetTrackAudioProRack { track_id, rack } => {
+                    if self
+                        .history
+                        .execute(
+                            &mut self.project,
+                            Box::new(nle_core::audio_pro::SetAudioProRackCommand::new(
+                                track_id,
+                                rack.clone(),
+                            )),
+                        )
+                        .is_ok()
+                    {
+                        if let Some(ref mut dsp) = self.audio_pro_rack {
+                            let mut p = nle_engine_ffi::pro_enrich::AudioProRackParams::default();
+                            for (i, b) in rack.eq_bands.iter().enumerate() {
+                                p.eq_bands[i] = nle_engine_ffi::pro_enrich::ParamEqBand {
+                                    enabled: u32::from(b.enabled),
+                                    filter_type: b.filter_type as u32,
+                                    freq_hz: b.freq_hz,
+                                    gain_db: b.gain_db,
+                                    q: b.q,
+                                };
+                            }
+                            p.comp_enabled = u32::from(rack.comp_enabled);
+                            p.comp_threshold_db = rack.comp_threshold_db;
+                            p.comp_ratio = rack.comp_ratio;
+                            p.comp_attack_ms = rack.comp_attack_ms;
+                            p.comp_release_ms = rack.comp_release_ms;
+                            p.comp_makeup_db = rack.comp_makeup_db;
+                            p.limiter_enabled = u32::from(rack.limiter_enabled);
+                            p.limiter_ceiling_db = rack.limiter_ceiling_db;
+                            p.deesser_enabled = u32::from(rack.deesser_enabled);
+                            p.deesser_freq_hz = rack.deesser_freq_hz;
+                            p.deesser_threshold_db = rack.deesser_threshold_db;
+                            p.deesser_amount = rack.deesser_amount;
+                            p.reverb_enabled = u32::from(rack.reverb_enabled);
+                            p.reverb_room_size = rack.reverb_room_size;
+                            p.reverb_damping = rack.reverb_damping;
+                            p.reverb_mix = rack.reverb_mix;
+                            p.delay_enabled = u32::from(rack.delay_enabled);
+                            p.delay_time_ms = rack.delay_time_ms;
+                            p.delay_feedback = rack.delay_feedback;
+                            p.delay_mix = rack.delay_mix;
+                            let _ = dsp.set_params(&p);
+                            self.last_audio_pro_gr_db = dsp.gain_reduction_db();
+                        }
+                    }
+                }
+                UiCommand::ApplyAutoDucking {
+                    voice_track_id,
+                    target_track_id,
+                    duck_db,
+                    attack_sec,
+                    release_sec,
+                } => {
+                    let mut intervals: Vec<(f64, f64)> = self
+                        .project
+                        .active_sequence()
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == voice_track_id)
+                        .map(|t| {
+                            t.clips
+                                .iter()
+                                .map(|c| {
+                                    (
+                                        c.timeline_start as f64 / 600_000.0,
+                                        (c.timeline_start + c.duration) as f64 / 600_000.0,
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if intervals.is_empty() {
+                        intervals.push((1.0, 3.0));
+                    }
+                    let pts = nle_core::audio_pro::generate_auto_ducking_points(
+                        &intervals,
+                        duck_db,
+                        attack_sec,
+                        release_sec,
+                    );
+                    let _ = self.history.execute(
+                        &mut self.project,
+                        Box::new(nle_core::audio_pro::ApplyAutoDuckingCommand::new(
+                            target_track_id,
+                            pts,
+                        )),
+                    );
+                    self.status_banner = format!("Auto-Ducking applied ({duck_db:.1} dB)");
+                }
+                UiCommand::ApplyVocalPolishNormalize { track_id: _, target } => {
+                    if !self.spectral_pcm.is_empty() {
+                        let frames = self.spectral_pcm.len() / 2;
+                        if let Ok(lufs) = nle_engine_ffi::pro_enrich::vocal_polish_and_normalize(
+                            &mut self.spectral_pcm,
+                            frames,
+                            2,
+                            48_000,
+                            target.lufs(),
+                        ) {
+                            self.status_banner = format!("Vocal Polish & Normalized: {lufs:.1} LUFS");
+                        }
+                    } else {
+                        self.status_banner = format!("Vocal Polish target set: {:.0} LUFS", target.lufs());
+                    }
+                }
+                UiCommand::ToggleTrackRecordArm { track_id } => {
+                    let _ = self.history.execute(
+                        &mut self.project,
+                        Box::new(nle_core::audio_pro::ToggleTrackRecordArmCommand { track_id }),
+                    );
+                }
+                UiCommand::ToggleMicCapture { start } => {
+                    if start {
+                        match self.audio.start_capture() {
+                            Ok(()) => self.status_banner = "Mic capture started".to_string(),
+                            Err(e) => self.status_banner = format!("Mic capture unavailable: {e}"),
+                        }
+                    } else {
+                        self.audio.stop_capture();
+                        self.status_banner = "Mic capture stopped".to_string();
+                    }
+                }
+                UiCommand::SetClipPreservePitch {
+                    clip_id,
+                    preserve_pitch,
+                } => {
+                    if let Some((_, clip)) = self.project.active_sequence_mut().find_clip_mut(clip_id) {
+                        clip.preserve_pitch = preserve_pitch;
                     }
                 }
                 UiCommand::ExportCurrentFramePpm => {
@@ -4970,6 +5186,11 @@ impl AppController {
                 })
                 .unwrap_or_default(),
             has_attributes_clipboard: self.attributes_clipboard.is_some(),
+            video_scopes: None,
+            audio_pro_gr_db: self.last_audio_pro_gr_db,
+            mic_capture_running: self.audio.is_capture_running(),
+            mic_input_level_db: self.audio.capture_level_db(),
+            safe_guides: self.safe_guides,
         }
     }
 
@@ -6645,6 +6866,14 @@ mod tests {
             transition_out: None,
             audio_fade_in_ticks: 0,
             audio_fade_out_ticks: 0,
+            link_group_id: None,
+            audio_offset_ticks: 0,
+            speed_ramp: Default::default(),
+            frame_blend: Default::default(),
+            title_style: Default::default(),
+            stabilization: Default::default(),
+            auto_reframe: Default::default(),
+            preserve_pitch: false,
         };
         ctrl.project.active_sequence_mut().track_mut(v1).unwrap().clips.push(nested_clip);
         ctrl.project.active_sequence_mut().track_mut(v2).unwrap().clips.push(adj_clip);

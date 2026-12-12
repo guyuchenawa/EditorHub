@@ -3,6 +3,7 @@
 //!
 //! Strictly pure Rust with zero GPU, UI, FFI, audio, media, or network dependencies.
 
+pub mod audio_pro;
 pub mod commands;
 pub mod commands_ext;
 pub mod encoder;
@@ -17,6 +18,7 @@ pub mod settings;
 pub mod subtitles;
 pub mod time;
 pub mod trim;
+pub mod video_pro;
 
 pub use commands::{
     AddClipCommand, AddVst3SlotCommand, CoreError, DeleteClipCommand, EditCommand,
@@ -694,6 +696,14 @@ mod tests {
             effects: Vec::new(),
             transition_in: None,
             transition_out: None,
+            link_group_id: None,
+            audio_offset_ticks: 0,
+            speed_ramp: Default::default(),
+            frame_blend: Default::default(),
+            title_style: Default::default(),
+            stabilization: Default::default(),
+            auto_reframe: Default::default(),
+            preserve_pitch: false,
         };
         let title_id = title_clip.id;
 

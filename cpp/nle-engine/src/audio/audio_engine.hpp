@@ -111,6 +111,20 @@ public:
     void stop_device() noexcept;
     bool is_device_running() const noexcept;
 
+    // Lock-free Mic Capture (S_audio_pro_enrich)
+    NleStatus start_capture() noexcept;
+    void stop_capture() noexcept;
+    bool is_capture_running() const noexcept {
+        return capture_running_.load(std::memory_order_acquire);
+    }
+    size_t read_captured_pcm(float* out_interleaved, size_t max_frames) noexcept {
+        return capture_ring_.pop_frames(out_interleaved, max_frames);
+    }
+    float capture_level_db() const noexcept {
+        return capture_level_db_.load(std::memory_order_relaxed);
+    }
+    void on_capture_frames(const float* in_interleaved, size_t frame_count) noexcept;
+
     static NleStatus mix_tracks(
         const NleAudioMixTrack* tracks,
         size_t track_count,
@@ -166,6 +180,9 @@ private:
     std::atomic<float> meter_rms_r_{0.0f};
 
     std::atomic<bool> device_running_{false};
+    LockFreeAudioRingBuffer capture_ring_{65536, 2};
+    std::atomic<bool> capture_running_{false};
+    std::atomic<float> capture_level_db_{-96.0f};
 
     // Embedded lock-free MIDI engine (destroyed AFTER device_backend_ stops)
     std::unique_ptr<nle::midi::MidiEngine> midi_engine_;
@@ -174,6 +191,7 @@ private:
     // Declared AFTER ring_ and master_clock_samples_ so even fallback member destruction
     // stops and joins the audio callback thread before ring_ / clock are destroyed.
     std::unique_ptr<AudioDeviceBackend, AudioDeviceDeleter> device_backend_;
+    std::unique_ptr<AudioDeviceBackend, AudioDeviceDeleter> capture_backend_;
 };
 
 } // namespace nle::audio

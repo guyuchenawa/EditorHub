@@ -119,12 +119,14 @@ add_library(nle_engine STATIC
     src/media/media_engine.cpp
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
+    src/audio/audio_pro_dsp.cpp
     src/audio/spectral_engine.cpp
     src/audio/spectral_processor.cpp
     src/audio/vst3_host.cpp
     src/midi/midi_engine.cpp
     src/midi/tsf_bridge.cpp
     src/processing/color_processing.cpp
+    src/processing/video_pro_kernels.cpp
     src/processing/image_encode.cpp
     src/processing/matting_engine.cpp
     src/processing/subtitle_engine.cpp

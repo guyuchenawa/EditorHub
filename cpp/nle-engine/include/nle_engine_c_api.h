@@ -1687,6 +1687,183 @@ NleStatus nle_proc_composite_transform_rgba8(
     const NleTransformCompositeParams* params
 );
 
+/* ==================== S_video_pro_enrich: Video Scopes, Stabilization, Reframe & Titles ==================== */
+
+typedef struct NleVideoScopesData {
+    uint32_t luma_waveform[128 * 64];
+    uint32_t rgb_parade[3 * 64 * 64];
+    uint32_t vectorscope[64 * 64];
+    uint32_t histogram[4 * 256];
+} NleVideoScopesData;
+
+NleStatus nle_proc_compute_scopes_rgba8(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    NleVideoScopesData* out_scopes
+);
+
+typedef struct NleMotionVector {
+    float dx;
+    float dy;
+    float d_angle_deg;
+    float confidence;
+} NleMotionVector;
+
+NleStatus nle_proc_estimate_motion_rgba8(
+    const uint8_t* prev_rgba,
+    const uint8_t* curr_rgba,
+    uint32_t width,
+    uint32_t height,
+    NleMotionVector* out_motion
+);
+
+NleStatus nle_proc_stabilize_trajectory(
+    const NleMotionVector* raw_motions,
+    size_t frame_count,
+    float smoothness,
+    float max_zoom_pct,
+    NleMotionVector* out_corrections,
+    float* out_recommended_scale
+);
+
+typedef struct NleAutoReframeResult {
+    float center_x;
+    float center_y;
+    uint32_t crop_w;
+    uint32_t crop_h;
+} NleAutoReframeResult;
+
+NleStatus nle_proc_auto_reframe_rgba8(
+    const uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    float target_aspect,
+    NleAutoReframeResult* out_reframe
+);
+
+typedef struct NleTitleStyleParams {
+    uint32_t template_kind; /* 0=LowerThird, 1=Centered, 2=CaptionBar */
+    uint32_t anim_kind;     /* 0=None, 1=Fade, 2=SlideUp, 3=Typewriter */
+    float anim_progress;    /* 0.0 .. 1.0 */
+    float box_alpha;        /* 0.0 .. 1.0 */
+    uint8_t bg_r;
+    uint8_t bg_g;
+    uint8_t bg_b;
+    uint8_t accent_r;
+    uint8_t accent_g;
+    uint8_t accent_b;
+    uint8_t _pad[2];
+} NleTitleStyleParams;
+
+NleStatus nle_proc_render_title_overlay_rgba8(
+    uint8_t* rgba,
+    uint32_t width,
+    uint32_t height,
+    const NleTitleStyleParams* style
+);
+
+/* ==================== S_audio_pro_enrich: Parametric EQ, Dynamics Rack, WSOLA & Mic Capture ==================== */
+
+typedef struct NleAudioProRackHandle NleAudioProRackHandle;
+
+typedef enum NleParamEqFilterType {
+    NLE_EQ_PEAK = 0,
+    NLE_EQ_LOW_SHELF = 1,
+    NLE_EQ_HIGH_SHELF = 2,
+    NLE_EQ_HIGH_PASS = 3,
+    NLE_EQ_LOW_PASS = 4
+} NleParamEqFilterType;
+
+typedef struct NleParamEqBand {
+    uint32_t enabled;
+    NleParamEqFilterType filter_type;
+    float freq_hz;
+    float gain_db;
+    float q;
+} NleParamEqBand;
+
+typedef struct NleAudioProRackParams {
+    NleParamEqBand eq_bands[8];
+    uint32_t comp_enabled;
+    float comp_threshold_db;
+    float comp_ratio;
+    float comp_attack_ms;
+    float comp_release_ms;
+    float comp_makeup_db;
+    uint32_t limiter_enabled;
+    float limiter_ceiling_db;
+    uint32_t deesser_enabled;
+    float deesser_freq_hz;
+    float deesser_threshold_db;
+    float deesser_amount;
+    uint32_t reverb_enabled;
+    float reverb_room_size;
+    float reverb_damping;
+    float reverb_mix;
+    uint32_t delay_enabled;
+    float delay_time_ms;
+    float delay_feedback;
+    float delay_mix;
+} NleAudioProRackParams;
+
+typedef struct NleAutomationPoint {
+    double time_sec;
+    float value;
+} NleAutomationPoint;
+
+NleStatus nle_audio_pro_rack_create(uint32_t sample_rate_hz, uint32_t channels, NleAudioProRackHandle** out_handle);
+void nle_audio_pro_rack_destroy(NleAudioProRackHandle* handle);
+NleStatus nle_audio_pro_rack_set_params(NleAudioProRackHandle* handle, const NleAudioProRackParams* params);
+NleStatus nle_audio_pro_rack_process(NleAudioProRackHandle* handle, float* interleaved_pcm, size_t frame_count);
+float nle_audio_pro_rack_get_gr_db(const NleAudioProRackHandle* handle);
+
+NleStatus nle_audio_eq_frequency_response(
+    const NleParamEqBand* bands,
+    size_t band_count,
+    uint32_t sample_rate_hz,
+    const float* freqs_hz,
+    float* out_mag_db,
+    size_t point_count
+);
+
+NleStatus nle_audio_apply_automation_gain_pan(
+    float* interleaved_stereo_pcm,
+    size_t frame_count,
+    uint32_t sample_rate_hz,
+    double start_time_sec,
+    const NleAutomationPoint* vol_db_points,
+    size_t vol_count,
+    const NleAutomationPoint* pan_points,
+    size_t pan_count
+);
+
+NleStatus nle_audio_vocal_polish_and_normalize(
+    float* interleaved_pcm,
+    size_t frame_count,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    float target_lufs,
+    float* out_measured_lufs
+);
+
+NleStatus nle_audio_time_stretch_wsola(
+    const float* in_interleaved,
+    size_t in_frames,
+    uint32_t channels,
+    uint32_t sample_rate_hz,
+    float speed_ratio,
+    float* out_interleaved,
+    size_t max_out_frames,
+    size_t* out_frames
+);
+
+NleStatus nle_audio_capture_start(NleAudioEngineHandle* handle);
+void nle_audio_capture_stop(NleAudioEngineHandle* handle);
+uint32_t nle_audio_capture_is_running(const NleAudioEngineHandle* handle);
+size_t nle_audio_capture_read_pcm(NleAudioEngineHandle* handle, float* out_interleaved, size_t max_frames);
+float nle_audio_capture_get_level_db(const NleAudioEngineHandle* handle);
+
 #ifdef __cplusplus
 }
 #endif

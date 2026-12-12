@@ -108,6 +108,11 @@ fn ui_stress_renders_20_tracks_50_clips_and_settings_at_720p_and_1080p() {
         ai_agent_elapsed_ms: 0,
         pending_ai_actions: vec![],
         has_attributes_clipboard: false,
+        video_scopes: None,
+        audio_pro_gr_db: 0.0,
+        mic_capture_running: false,
+        mic_input_level_db: -96.0,
+        safe_guides: Default::default(),
     };
 
     ui.open_settings(&snap.settings);

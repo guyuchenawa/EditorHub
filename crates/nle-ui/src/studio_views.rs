@@ -28,6 +28,7 @@ pub struct AudioWorkspaceState {
     attenuation_db: f32,
     drag_origin: Option<Pos2>,
     pub show_right_panel: bool,
+    audio_pro: crate::audio_pro_panel::AudioProPanelState,
 }
 
 impl Default for AudioWorkspaceState {
@@ -43,6 +44,7 @@ impl Default for AudioWorkspaceState {
             attenuation_db: -24.0,
             drag_origin: None,
             show_right_panel: false,
+            audio_pro: Default::default(),
         }
     }
 }
@@ -165,6 +167,9 @@ impl AudioWorkspaceState {
                         strength: self.denoise_strength,
                     });
                 }
+
+                hairline_divider(ui);
+                crate::audio_pro_panel::render_audio_pro_panel(ui, &mut self.audio_pro, snap, cmd_tx);
 
                 hairline_divider(ui);
 
