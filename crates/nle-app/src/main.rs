@@ -2273,7 +2273,16 @@ impl AppController {
                     }
                 }
                 UiCommand::ImportMidiFile { track_id, path } => {
-                    let resolved_path = if path.eq_ignore_ascii_case("demo") {
+                    let resolved_path = if path.trim().is_empty() {
+                        let Some(picked) = file_dialog::pick_open_file(
+                            "导入 MIDI 文件 (.mid)",
+                            None,
+                            &[("MIDI File", "*.mid;*.midi")],
+                        ) else {
+                            continue;
+                        };
+                        picked.to_string_lossy().into_owned()
+                    } else if path.eq_ignore_ascii_case("demo") {
                         let demo_dir = self.project_dir.join("generated_media");
                         let _ = std::fs::create_dir_all(&demo_dir);
                         let demo_path = demo_dir.join("demo_import.mid");

@@ -614,6 +614,7 @@ mod tests {
 
         // Switch to Audio workspace and trigger Noise Print + Spectral Denoise
         snap.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
+        click_label(&ctx, &mut ui_state, &snap, "Spectral");
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::CaptureNoisePrint));
         assert!(matches!(rx.try_recv(), Ok(UiCommand::CaptureAudioNoisePrint)));
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::ApplySpectralDenoise));
@@ -1323,6 +1324,54 @@ mod tests {
         let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
         assert!(find_text_center(&out.shapes, "NVIDIA GeForce RTX").is_some());
         assert!(find_text_center(&out.shapes, "Episode01").is_some());
+    }
+
+    #[test]
+    fn audio_workspace_multitrack_transport_and_piano_roll_layout_tests() {
+        for (w, h) in [(1280.0_f32, 720.0_f32), (1920.0_f32, 1080.0_f32)] {
+            let (tx, _rx) = unbounded();
+            let mut ui_state = NleWorkspaceUi::new(tx);
+            ui_state.set_locale(crate::i18n::Locale::ZhCn);
+            let project = Project::new("Audio DAW");
+            let mut snap = base_snapshot(&project);
+            snap.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
+
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(w, h),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
+            let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
+
+            assert!(
+                ui_state.audio_ws.last_transport_rect.height() <= 42.0,
+                "Audio transport bar wrapped at {w}x{h}: {:?}",
+                ui_state.audio_ws.last_transport_rect
+            );
+            assert!(
+                ui_state.piano_roll.last_toolbar_rect.height() <= 36.0,
+                "Piano Roll toolbar wrapped at {w}x{h}: {:?}",
+                ui_state.piano_roll.last_toolbar_rect
+            );
+            assert!(
+                find_text_center(&out.shapes, "demo or path.mid").is_none(),
+                "Naked demo or path.mid input should be removed"
+            );
+            assert!(
+                ui_state.audio_ws.last_track_row_rects.len() >= 2,
+                "Expected multi-track rows in Audio Arrangement view at {w}x{h}"
+            );
+            for (name, hdr, lane) in &ui_state.audio_ws.last_track_row_rects {
+                assert!(hdr.width() > 0.0 && hdr.height() > 0.0, "track {name} header empty");
+                assert!(lane.width() > 0.0 && lane.height() > 0.0, "track {name} lane empty");
+                assert!((hdr.top() - lane.top()).abs() <= 2.0, "track {name} header/lane misaligned");
+                assert!((hdr.height() - lane.height()).abs() <= 2.0, "track {name} height mismatch");
+            }
+        }
     }
 
     #[test]

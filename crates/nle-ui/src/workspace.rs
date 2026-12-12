@@ -83,8 +83,8 @@ pub struct NleWorkspaceUi {
     right_tab: RightPanelTab,
     workspace_mode: WorkspaceMode,
     show_piano_roll: bool,
-    piano_roll: PianoRollState,
-    audio_ws: AudioWorkspaceState,
+    pub(crate) piano_roll: PianoRollState,
+    pub(crate) audio_ws: AudioWorkspaceState,
     picture_ws: PictureWorkspaceState,
     encoder_ws: EncoderWorkspaceState,
     home_hub: HomeHubState,
@@ -899,76 +899,7 @@ impl NleWorkspaceUi {
                             .layout(Layout::left_to_right(Align::Center)),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            let (maj, min, pat) = snap.engine_version;
-                            let ff = if snap.ffmpeg_enabled {
-                                t(I18nKey::FfmpegHw)
-                            } else {
-                                t(I18nKey::CoreEngine)
-                            };
-                            if r.width() >= 270.0 {
-                                let gpu = &snap.gpu_info;
-                                let gpu_short_name: String = gpu.adapter_name.chars().take(18).collect();
-                                let vram_str = if gpu.vram_total_mb >= 1024.0 {
-                                    format!(
-                                        "{:.1}/{:.1}G",
-                                        gpu.vram_used_mb / 1024.0,
-                                        gpu.vram_total_mb / 1024.0
-                                    )
-                                } else {
-                                    format!("{:.0}/{:.0}M", gpu.vram_used_mb, gpu.vram_total_mb)
-                                };
-                                let res_short = if is_zh {
-                                    format!(
-                                        "{} · {} {}",
-                                        if gpu.is_hardware { "GPU" } else { "SW" },
-                                        gpu_short_name,
-                                        vram_str,
-                                    )
-                                } else {
-                                    format!(
-                                        "{} · {} {}",
-                                        if gpu.is_hardware { "HW" } else { "SW" },
-                                        gpu_short_name,
-                                        vram_str,
-                                    )
-                                };
-                                let res_tip = if is_zh {
-                                    format!(
-                                        "C++20 v{maj}.{min}.{pat} · {ff}\nGPU: {} ({})\n显存: {:.0}/{:.0} MB",
-                                        gpu.adapter_name,
-                                        gpu.backend,
-                                        gpu.vram_used_mb,
-                                        gpu.vram_total_mb,
-                                    )
-                                } else {
-                                    format!(
-                                        "C++20 v{maj}.{min}.{pat} · {ff}\nGPU: {} ({})\nVRAM: {:.0}/{:.0} MB",
-                                        gpu.adapter_name,
-                                        gpu.backend,
-                                        gpu.vram_used_mb,
-                                        gpu.vram_total_mb,
-                                    )
-                                };
-                                let res_chip = Frame::new()
-                                    .fill(FluentPalette::WELL_BG)
-                                    .stroke(Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE))
-                                    .corner_radius(CornerRadius::same(4))
-                                    .inner_margin(egui::Margin::symmetric(8, 2))
-                                    .show(ui, |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(res_short)
-                                                    .monospace()
-                                                    .size(LayoutMetrics::CAPTION_SIZE)
-                                                    .color(FluentPalette::TEXT_SECONDARY),
-                                            )
-                                            .sense(Sense::hover()),
-                                        );
-                                    });
-                                res_chip.response.on_hover_text(res_tip);
-                            }
-
-                            let path_w = (ui.available_width() - 16.0).clamp(80.0, 340.0);
+                            let path_w = (ui.available_width() - 16.0).clamp(80.0, 380.0);
                             let (path_display, full_path_tip) =
                                 match snap.current_project_path.as_deref() {
                                     Some(p) if !p.trim().is_empty() => (

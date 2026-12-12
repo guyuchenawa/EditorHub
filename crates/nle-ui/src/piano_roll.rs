@@ -19,8 +19,8 @@ use nle_core::{
 use crate::commands::{UiCommand, UiSnapshot};
 use crate::i18n::{t, Key as I18nKey};
 use crate::icons::Icon;
-use crate::theme::{FluentPalette, LayoutMetrics};
-use crate::widgets::{panel_section_header, secondary_button};
+use crate::theme::FluentPalette;
+use crate::widgets::secondary_button;
 
 const PITCH_MIN: u8 = 48; // C3
 const PITCH_MAX: u8 = 84; // C6 (37 rows)
@@ -55,9 +55,18 @@ impl PianoRollLane {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PianoRollTool {
+    Draw,
+    Select,
+    Erase,
+}
+
 pub struct PianoRollState {
     pub active_clip: Option<ClipId>,
     pub selected_note: Option<MidiNoteId>,
+    pub tool: PianoRollTool,
+    pub show_velocity_lane: bool,
     pub quantize_grid: MidiQuantizeGrid,
     pub active_lane: PianoRollLane,
     pub pixels_per_beat: f32,
@@ -65,6 +74,8 @@ pub struct PianoRollState {
     pub sf2_path_draft: String,
     pub mid_path_draft: String,
     dragging_note: Option<(MidiNoteId, DragMode, i64, i64, u8, u8)>,
+    #[cfg(test)]
+    pub last_toolbar_rect: Rect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +89,8 @@ impl Default for PianoRollState {
         Self {
             active_clip: None,
             selected_note: None,
+            tool: PianoRollTool::Draw,
+            show_velocity_lane: true,
             quantize_grid: MidiQuantizeGrid::Sixteenth,
             active_lane: PianoRollLane::Velocity,
             pixels_per_beat: 76.0,
@@ -85,6 +98,8 @@ impl Default for PianoRollState {
             sf2_path_draft: String::new(),
             mid_path_draft: String::new(),
             dragging_note: None,
+            #[cfg(test)]
+            last_toolbar_rect: Rect::NOTHING,
         }
     }
 }
@@ -138,10 +153,10 @@ impl PianoRollState {
             .find(|t| t.kind == TrackKind::Midi)
             .map(|t| t.id);
 
-        // Row 1: MIDI Clip, Quantize, Bounce & SMF Controls
-        ui.horizontal_wrapped(|ui| {
-            panel_section_header(ui, t(I18nKey::PianoRoll));
-
+        // Row 1: Strictly Single-Row Compact Piano Roll Toolbar (zero wrap)
+        let is_zh = crate::i18n::active_locale() == crate::i18n::Locale::ZhCn;
+        let tb_resp = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             if !midi_clips.is_empty() {
                 let current_name = self
                     .active_clip
@@ -150,7 +165,7 @@ impl PianoRollState {
                     .unwrap_or(t(I18nKey::MidiClip));
                 egui::ComboBox::from_id_salt("pr_clip_sel")
                     .selected_text(current_name)
-                    .width(168.0)
+                    .width(108.0)
                     .show_ui(ui, |ui| {
                         for (cid, name, _) in &midi_clips {
                             ui.selectable_value(&mut self.active_clip, Some(*cid), name);
@@ -165,15 +180,21 @@ impl PianoRollState {
                 }
             }
 
+            // Tool switcher: Draw / Select / Erase
+            for (tool, lbl) in [
+                (PianoRollTool::Draw, if is_zh { "绘制" } else { "Draw" }),
+                (PianoRollTool::Select, if is_zh { "选择" } else { "Sel" }),
+                (PianoRollTool::Erase, if is_zh { "擦除" } else { "Erase" }),
+            ] {
+                if ui.selectable_label(self.tool == tool, RichText::new(lbl).size(11.5)).clicked() {
+                    self.tool = tool;
+                }
+            }
+
             ui.separator();
-            ui.label(
-                RichText::new(t(I18nKey::Grid))
-                    .size(LayoutMetrics::CAPTION_SIZE)
-                    .color(FluentPalette::TEXT_MUTED),
-            );
             egui::ComboBox::from_id_salt("pr_quantize_grid")
-                .selected_text(RichText::new(self.quantize_grid.label()).monospace())
-                .width(56.0)
+                .selected_text(RichText::new(self.quantize_grid.label()).monospace().size(11.5))
+                .width(48.0)
                 .show_ui(ui, |ui| {
                     for g in [
                         MidiQuantizeGrid::Quarter,
@@ -188,20 +209,6 @@ impl PianoRollState {
                 });
 
             if let Some(cid) = self.active_clip {
-                egui::ComboBox::from_id_salt("pr_bottom_lane")
-                    .selected_text(RichText::new(self.active_lane.label()).monospace())
-                    .width(86.0)
-                    .show_ui(ui, |ui| {
-                        for lane in [
-                            PianoRollLane::Velocity,
-                            PianoRollLane::Cc(1),
-                            PianoRollLane::Cc(7),
-                            PianoRollLane::Cc(10),
-                            PianoRollLane::Cc(64),
-                        ] {
-                            ui.selectable_value(&mut self.active_lane, lane, lane.label());
-                        }
-                    });
                 if secondary_button(ui, None, t(I18nKey::Quantize), true).clicked() {
                     let _ = cmd_tx.send(UiCommand::QuantizeMidiClip {
                         clip_id: cid,
@@ -212,8 +219,63 @@ impl PianoRollState {
                 if secondary_button(ui, Some(Icon::Audio), t(I18nKey::BounceAudio), true).clicked() {
                     let _ = cmd_tx.send(UiCommand::BounceMidiClipToAudio { clip_id: cid });
                 }
+            }
+
+            // 12-Preset Studio Instrument Selector
+            const PRESET_NAMES: [&str; 12] = [
+                "Grand Piano",
+                "Electric Piano",
+                "Warm Pad",
+                "Pluck Guitar",
+                "Sub Bass",
+                "Synth Brass",
+                "Strings Ensemble",
+                "Bell / Celesta",
+                "Lead Saw",
+                "Drawbar Organ",
+                "Lo-Fi Keys",
+                "808 Drum Kit",
+            ];
+            let preset_lbl = PRESET_NAMES
+                .get(snap.active_midi_preset as usize)
+                .copied()
+                .unwrap_or("Grand Piano");
+            egui::ComboBox::from_id_salt("pr_instrument_preset")
+                .selected_text(RichText::new(preset_lbl).size(11.5))
+                .width(106.0)
+                .show_ui(ui, |ui| {
+                    for (idx, name) in PRESET_NAMES.iter().enumerate() {
+                        if ui
+                            .selectable_label(snap.active_midi_preset as usize == idx, *name)
+                            .clicked()
+                        {
+                            let _ = cmd_tx.send(UiCommand::SelectMidiInstrumentPreset {
+                                preset_index: idx as u32,
+                            });
+                        }
+                    }
+                });
+
+            if let Some(tid) = first_midi_track_id {
+                if secondary_button(ui, Some(Icon::Import), t(I18nKey::ImportMid), true).clicked() {
+                    let _ = cmd_tx.send(UiCommand::ImportMidiFile {
+                        track_id: tid,
+                        path: String::new(),
+                    });
+                }
+            }
+            if let Some(cid) = self.active_clip {
                 if secondary_button(ui, Some(Icon::Export), t(I18nKey::ExportMid), true).clicked() {
                     let _ = cmd_tx.send(UiCommand::ExportMidiFile { clip_id: cid });
+                }
+                if ui
+                    .selectable_label(
+                        self.show_velocity_lane,
+                        RichText::new(if is_zh { "力度" } else { "Vel" }).size(11.5),
+                    )
+                    .clicked()
+                {
+                    self.show_velocity_lane = !self.show_velocity_lane;
                 }
                 if let Some(nid) = self.selected_note {
                     if secondary_button(ui, Some(Icon::Trash), t(I18nKey::DelNote), true).clicked() {
@@ -225,100 +287,12 @@ impl PianoRollState {
                     }
                 }
             }
-
-            ui.separator();
-
-            // Synth Engine selector (PolySynth / SoundFont / VSTi)
-            let synth_labels = [t(I18nKey::PolySynth), t(I18nKey::SoundFont), t(I18nKey::Vsti)];
-            let mut mode = snap.midi_synth_mode.min(2);
-            egui::ComboBox::from_id_salt("pr_synth_mode")
-                .selected_text(synth_labels[mode as usize])
-                .width(148.0)
-                .show_ui(ui, |ui| {
-                    for (idx, lbl) in synth_labels.iter().enumerate() {
-                        if ui.selectable_value(&mut mode, idx as u32, *lbl).changed() {
-                            let _ = cmd_tx.send(UiCommand::SetMidiSynthMode {
-                                mode,
-                                waveform: snap.polysynth_waveform,
-                            });
-                        }
-                    }
-                });
-
-            if mode == 0 {
-                let wf_labels = [t(I18nKey::Sine), t(I18nKey::Saw), t(I18nKey::SquareWave), t(I18nKey::Triangle)];
-                let mut wf = snap.polysynth_waveform.min(3);
-                egui::ComboBox::from_id_salt("pr_poly_wf")
-                    .selected_text(wf_labels[wf as usize])
-                    .width(96.0)
-                    .show_ui(ui, |ui| {
-                        for (idx, lbl) in wf_labels.iter().enumerate() {
-                            if ui.selectable_value(&mut wf, idx as u32, *lbl).changed() {
-                                let _ = cmd_tx.send(UiCommand::SetMidiSynthMode {
-                                    mode: 0,
-                                    waveform: wf,
-                                });
-                            }
-                        }
-                    });
-            } else if mode == 1 {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.sf2_path_draft)
-                        .hint_text("path/to/soundfont.sf2")
-                        .desired_width(120.0),
-                );
-                if secondary_button(ui, Some(Icon::Import), t(I18nKey::LoadSf2), true).clicked()
-                    && !self.sf2_path_draft.trim().is_empty()
-                {
-                    let _ = cmd_tx.send(UiCommand::LoadSoundFont {
-                        path: self.sf2_path_draft.trim().to_string(),
-                    });
-                }
-            }
-
-            // Hardware MIDI Input device dropdown
-            let dev_label = snap
-                .active_midi_input_device
-                .and_then(|idx| snap.midi_devices.iter().find(|d| d.device_index == idx))
-                .map(|d| d.name.as_str())
-                .unwrap_or(t(I18nKey::MidiInNone));
-            let mut sel_dev = snap.active_midi_input_device;
-            egui::ComboBox::from_id_salt("pr_midi_in")
-                .selected_text(dev_label)
-                .width(115.0)
-                .show_ui(ui, |ui| {
-                    if ui.selectable_value(&mut sel_dev, None, "None").changed() {
-                        let _ = cmd_tx.send(UiCommand::SelectMidiInputDevice { device_index: None });
-                    }
-                    for d in &snap.midi_devices {
-                        if ui
-                            .selectable_value(&mut sel_dev, Some(d.device_index), &d.name)
-                            .changed()
-                        {
-                            let _ = cmd_tx.send(UiCommand::SelectMidiInputDevice {
-                                device_index: Some(d.device_index),
-                            });
-                        }
-                    }
-                });
-
-            // Quick .mid Import
-            if let Some(tid) = first_midi_track_id {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.mid_path_draft)
-                        .hint_text("demo or path.mid")
-                        .desired_width(105.0),
-                );
-                if secondary_button(ui, Some(Icon::Import), t(I18nKey::ImportMid), true).clicked() {
-                    let path = if self.mid_path_draft.trim().is_empty() {
-                        "demo".to_string()
-                    } else {
-                        self.mid_path_draft.trim().to_string()
-                    };
-                    let _ = cmd_tx.send(UiCommand::ImportMidiFile { track_id: tid, path });
-                }
-            }
         });
+        #[cfg(test)]
+        {
+            self.last_toolbar_rect = tb_resp.response.rect;
+        }
+        let _ = tb_resp;
 
         ui.add_space(4.0);
 
@@ -338,17 +312,17 @@ impl PianoRollState {
         };
 
         let key_w = 54.0_f32;
-        let row_h = 11.0_f32;
+        let row_h = 14.0_f32;
         let num_rows = (PITCH_MAX - PITCH_MIN + 1) as usize;
         let grid_h = (num_rows as f32) * row_h;
-        let vel_h = 48.0_f32;
+        let vel_h = if self.show_velocity_lane { 48.0_f32 } else { 0.0_f32 };
         let total_beats = 8.0_f32;
         let grid_w = (total_beats * self.pixels_per_beat).max(ui.available_width() - key_w - 12.0);
         let grid_step_ticks = self.quantize_grid.ticks().max(60);
 
         egui::ScrollArea::both()
             .id_salt("piano_roll_scroll")
-            .max_height(245.0)
+            .max_height(ui.available_height().max(160.0))
             .show(ui, |ui| {
                 let total_size = Vec2::new(key_w + grid_w, grid_h + vel_h + 6.0);
                 let (full_rect, response) =
