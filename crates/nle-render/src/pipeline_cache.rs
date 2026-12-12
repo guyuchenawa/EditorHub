@@ -1,0 +1,501 @@
+//! Lazily built render/compute pipelines and a single dynamic-offset uniform ring.
+//! Layouts are created once. Pipelines are created on first use and then reused.
+
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
+use crate::shaders::{
+    COMPOSITE_UBER_WGSL, FX_BLUR_WGSL, FX_CHROMA_KEY_WGSL, FX_CHROMATIC_WGSL, FX_GRAIN_WGSL,
+    FX_HISTOGRAM_WGSL, FX_TRANSITION_WGSL, FX_VIGNETTE_WGSL, YUV_TO_RGBA_WGSL,
+};
+
+pub(crate) const UBER_SIZE: u64 = 112;
+pub(crate) const FX_SIZE: u64 = 32;
+pub(crate) const YUV_SIZE: u64 = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct UberUniform {
+    pub m0: [f32; 4],
+    pub m1: [f32; 4],
+    pub crop: [f32; 4],
+    pub grade0: [f32; 4],
+    pub grade1: [f32; 4],
+    pub flags: [u32; 4],
+    pub anchor: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct FxUniform {
+    pub params: [f32; 4],
+    pub extra: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct YuvUniform {
+    pub flags: [u32; 4],
+}
+
+pub(crate) fn uniform_bytes<T>(value: &T) -> &[u8] {
+    unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
+}
+
+pub(crate) struct PipelineCache {
+    device: Arc<wgpu::Device>,
+    linear: wgpu::Sampler,
+    #[allow(dead_code)]
+    nearest: wgpu::Sampler,
+    uber_layout: wgpu::BindGroupLayout,
+    single_layout: wgpu::BindGroupLayout,
+    transition_layout: wgpu::BindGroupLayout,
+    yuv_layout: wgpu::BindGroupLayout,
+    hist_layout: wgpu::BindGroupLayout,
+    uber: Option<wgpu::RenderPipeline>,
+    blur: Option<wgpu::RenderPipeline>,
+    chroma: Option<wgpu::RenderPipeline>,
+    vignette: Option<wgpu::RenderPipeline>,
+    chromatic: Option<wgpu::RenderPipeline>,
+    grain: Option<wgpu::RenderPipeline>,
+    transition: Option<wgpu::RenderPipeline>,
+    yuv_nv12: Option<wgpu::RenderPipeline>,
+    yuv_420: Option<wgpu::RenderPipeline>,
+    histogram: Option<wgpu::ComputePipeline>,
+    ring: wgpu::Buffer,
+    stride: u32,
+    slots: u32,
+    cursor: u32,
+    pipeline_builds: u64,
+    layout_creates: u64,
+}
+
+impl PipelineCache {
+    pub(crate) fn new(device: Arc<wgpu::Device>) -> Result<Self, String> {
+        debug_assert_eq!(std::mem::size_of::<UberUniform>() as u64, UBER_SIZE);
+        debug_assert_eq!(std::mem::size_of::<FxUniform>() as u64, FX_SIZE);
+        debug_assert_eq!(std::mem::size_of::<YuvUniform>() as u64, YUV_SIZE);
+
+        let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
+        let stride = align_up(UBER_SIZE as u32, align);
+        let slots = 64u32;
+        let ring = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nle-uniform-ring"),
+            size: (stride as u64) * (slots as u64),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        ring.unmap();
+
+        let linear = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nle-linear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nle-nearest"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+
+        let mut layout_creates = 0u64;
+        let uber_layout = uber_layout(&device);
+        layout_creates += 1;
+        let single_layout = single_layout(&device);
+        layout_creates += 1;
+        let transition_layout = transition_layout(&device);
+        layout_creates += 1;
+        let yuv_layout = yuv_layout(&device);
+        layout_creates += 1;
+        let hist_layout = hist_layout(&device);
+        layout_creates += 1;
+
+        Ok(Self {
+            device,
+            linear,
+            nearest,
+            uber_layout,
+            single_layout,
+            transition_layout,
+            yuv_layout,
+            hist_layout,
+            uber: None,
+            blur: None,
+            chroma: None,
+            vignette: None,
+            chromatic: None,
+            grain: None,
+            transition: None,
+            yuv_nv12: None,
+            yuv_420: None,
+            histogram: None,
+            ring,
+            stride,
+            slots,
+            cursor: 0,
+            pipeline_builds: 0,
+            layout_creates,
+        })
+    }
+
+    pub(crate) fn warmup(&mut self) -> Result<(), String> {
+        self.ensure_uber()?;
+        self.ensure_blur()?;
+        self.ensure_fx()?;
+        self.ensure_yuv()?;
+        self.ensure_histogram()?;
+        Ok(())
+    }
+
+    pub(crate) fn pipeline_builds(&self) -> u64 {
+        self.pipeline_builds
+    }
+
+    pub(crate) fn layout_creates(&self) -> u64 {
+        self.layout_creates
+    }
+
+    pub(crate) fn stride(&self) -> u32 {
+        self.stride
+    }
+
+    pub(crate) fn linear(&self) -> &wgpu::Sampler {
+        &self.linear
+    }
+
+    pub(crate) fn ring(&self) -> &wgpu::Buffer {
+        &self.ring
+    }
+
+    pub(crate) fn uber_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.uber_layout
+    }
+
+    pub(crate) fn single_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.single_layout
+    }
+
+    pub(crate) fn yuv_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.yuv_layout
+    }
+
+    pub(crate) fn hist_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.hist_layout
+    }
+
+    pub(crate) fn write(&mut self, queue: &wgpu::Queue, bytes: &[u8]) -> u32 {
+        debug_assert!(bytes.len() <= self.stride as usize);
+        let offset = self.cursor * self.stride;
+        self.cursor = (self.cursor + 1) % self.slots;
+        queue.write_buffer(&self.ring, offset as u64, bytes);
+        offset
+    }
+
+    pub(crate) fn ensure_uber(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        if self.uber.is_none() {
+            let layout = self.uber_layout.clone();
+            let pipeline = self.build_render("uber", COMPOSITE_UBER_WGSL, "fs_main", &layout)?;
+            self.uber = Some(pipeline);
+        }
+        Ok(self.uber.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_blur(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        if self.blur.is_none() {
+            let layout = self.single_layout.clone();
+            let pipeline = self.build_render("blur", FX_BLUR_WGSL, "fs_main", &layout)?;
+            self.blur = Some(pipeline);
+        }
+        Ok(self.blur.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_yuv_nv12(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        self.ensure_yuv()?;
+        Ok(self.yuv_nv12.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_yuv_420(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        self.ensure_yuv()?;
+        Ok(self.yuv_420.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_histogram(&mut self) -> Result<&wgpu::ComputePipeline, String> {
+        if self.histogram.is_none() {
+            let module = self.shader("histogram", FX_HISTOGRAM_WGSL)?;
+            let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("hist-pl"),
+                bind_group_layouts: &[&self.hist_layout],
+                push_constant_ranges: &[],
+            });
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipe = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("histogram"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("cs_main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            self.note_pipeline("histogram")?;
+            self.histogram = Some(pipe);
+        }
+        Ok(self.histogram.as_ref().unwrap())
+    }
+
+    fn ensure_fx(&mut self) -> Result<(), String> {
+        if self.chroma.is_none() {
+            let layout = self.single_layout.clone();
+            let transition = self.transition_layout.clone();
+            let chroma = self.build_render("chroma", FX_CHROMA_KEY_WGSL, "fs_main", &layout)?;
+            let vignette = self.build_render("vignette", FX_VIGNETTE_WGSL, "fs_main", &layout)?;
+            let chromatic = self.build_render("chromatic", FX_CHROMATIC_WGSL, "fs_main", &layout)?;
+            let grain = self.build_render("grain", FX_GRAIN_WGSL, "fs_main", &layout)?;
+            let transition = self.build_render("transition", FX_TRANSITION_WGSL, "fs_main", &transition)?;
+            self.chroma = Some(chroma);
+            self.vignette = Some(vignette);
+            self.chromatic = Some(chromatic);
+            self.grain = Some(grain);
+            self.transition = Some(transition);
+        }
+        Ok(())
+    }
+
+    fn ensure_yuv(&mut self) -> Result<(), String> {
+        if self.yuv_nv12.is_none() {
+            let layout = self.yuv_layout.clone();
+            let nv12 = self.build_render("yuv-nv12", YUV_TO_RGBA_WGSL, "fs_nv12", &layout)?;
+            let yuv420 = self.build_render("yuv-420", YUV_TO_RGBA_WGSL, "fs_yuv420", &layout)?;
+            self.yuv_nv12 = Some(nv12);
+            self.yuv_420 = Some(yuv420);
+        }
+        Ok(())
+    }
+
+    fn shader(&self, label: &str, source: &str) -> Result<wgpu::ShaderModule, String> {
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        self.device.poll(wgpu::Maintain::Poll);
+        if let Some(err) = pollster::block_on(self.device.pop_error_scope()) {
+            return Err(format!("{label} shader: {err}"));
+        }
+        Ok(module)
+    }
+
+    fn build_render(
+        &mut self,
+        label: &str,
+        source: &str,
+        entry: &str,
+        group: &wgpu::BindGroupLayout,
+    ) -> Result<wgpu::RenderPipeline, String> {
+        let module = self.shader(label, source)?;
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[group],
+            push_constant_ranges: &[],
+        });
+        let targets = [Some(wgpu::ColorTargetState {
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview: None,
+            cache: None,
+        });
+        self.note_pipeline(label)?;
+        Ok(pipeline)
+    }
+
+    fn note_pipeline(&mut self, label: &str) -> Result<(), String> {
+        self.device.poll(wgpu::Maintain::Poll);
+        if let Some(err) = pollster::block_on(self.device.pop_error_scope()) {
+            return Err(format!("{label} pipeline: {err}"));
+        }
+        self.pipeline_builds += 1;
+        Ok(())
+    }
+}
+
+fn align_up(value: u32, align: u32) -> u32 {
+    value.saturating_add(align - 1) / align * align
+}
+
+fn tex_entry(binding: u32, view: wgpu::TextureViewDimension, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: view,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32, filtering: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(if filtering {
+            wgpu::SamplerBindingType::Filtering
+        } else {
+            wgpu::SamplerBindingType::NonFiltering
+        }),
+        count: None,
+    }
+}
+
+fn uniform_entry(binding: u32, size: u64, stages: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: stages,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: true,
+            min_binding_size: NonZeroU64::new(size),
+        },
+        count: None,
+    }
+}
+
+fn uber_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("uber-bgl"),
+        entries: &[
+            tex_entry(0, wgpu::TextureViewDimension::D2, true),
+            tex_entry(1, wgpu::TextureViewDimension::D2, true),
+            tex_entry(2, wgpu::TextureViewDimension::D3, true),
+            sampler_entry(3, true),
+            uniform_entry(4, UBER_SIZE, wgpu::ShaderStages::VERTEX_FRAGMENT),
+        ],
+    })
+}
+
+fn single_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("fx-bgl"),
+        entries: &[
+            tex_entry(0, wgpu::TextureViewDimension::D2, true),
+            sampler_entry(1, true),
+            uniform_entry(2, FX_SIZE, wgpu::ShaderStages::FRAGMENT),
+        ],
+    })
+}
+
+fn transition_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("transition-bgl"),
+        entries: &[
+            tex_entry(0, wgpu::TextureViewDimension::D2, true),
+            tex_entry(1, wgpu::TextureViewDimension::D2, true),
+            sampler_entry(2, true),
+            uniform_entry(3, FX_SIZE, wgpu::ShaderStages::FRAGMENT),
+        ],
+    })
+}
+
+fn yuv_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("yuv-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            uniform_entry(3, YUV_SIZE, wgpu::ShaderStages::FRAGMENT),
+        ],
+    })
+}
+
+fn hist_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("hist-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(1024),
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+pub(crate) fn uniform_binding(buffer: &wgpu::Buffer, stride: u32) -> wgpu::BindingResource<'_> {
+    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+        buffer,
+        offset: 0,
+        size: NonZeroU64::new(stride as u64),
+    })
+}

@@ -2,15 +2,30 @@
 //!
 //! Strictly depends only on `nle-core` + lightweight abstractions.
 
+pub mod engine;
+pub mod frame_cache;
+pub mod graph;
+pub mod pipeline_cache;
+pub mod readback;
 pub mod shaders;
 pub mod texture_pool;
 
+pub use engine::{
+    gpu_blend_index, FrameStats, GpuRenderEngine, LayerParams, YuvFrame, YuvLayout, YuvMatrix,
+    YuvRange, MASK_CROP, MASK_GRADE, MASK_LUT,
+};
+pub use frame_cache::{frame_state_hash, DirtyRect, FrameCache};
+pub use graph::{plan_frame_graph, FrameGraph, FrameGraphDesc, GraphPass, GraphStage};
+pub use readback::{aligned_bytes_per_row, ReadbackRing};
 pub use shaders::{
-    BEZIER_MASK_COMPOSITE_WGSL, BLEND_MODES_WGSL, COLOR_WHEELS_WGSL, COMPOSITE_WGSL,
-    HSL_SECONDARY_WGSL, TRANSITIONS_WGSL,
+    BEZIER_MASK_COMPOSITE_WGSL, BLEND_MODES_WGSL, COLOR_WHEELS_WGSL, COMPOSITE_UBER_WGSL,
+    COMPOSITE_WGSL, FX_BLUR_WGSL, FX_CHROMA_KEY_WGSL, FX_CHROMATIC_WGSL, FX_GRAIN_WGSL,
+    FX_HISTOGRAM_WGSL, FX_TRANSITION_WGSL, FX_VIGNETTE_WGSL, HSL_SECONDARY_WGSL, TRANSITIONS_WGSL,
+    YUV_TO_RGBA_WGSL,
 };
 pub use texture_pool::{
-    GpuTexturePool, PooledTextureId, TextureDescriptor, TextureFormat, TexturePoolStats,
+    GpuTexturePool, PoolStats, PooledTextureId, TextureDescriptor, TextureFormat, TexturePoolStats,
+    WgpuTexturePool, TEXTURE_USAGE_TARGET,
 };
 
 use nle_core::{
@@ -27,6 +42,10 @@ pub enum RenderError {
     InvalidDimensions(u32, u32),
     #[error("sequence not found: {0}")]
     SequenceNotFound(SequenceId),
+    #[error("gpu adapter unavailable: {0}")]
+    GpuUnavailable(String),
+    #[error("gpu error: {0}")]
+    Gpu(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
