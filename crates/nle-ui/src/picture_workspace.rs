@@ -470,7 +470,7 @@ impl PictureWorkspaceState {
                 Pos2::new(x + (bar_w - 0.5).max(1.0), hist_rect.bottom() - 2.0),
             );
             ui.painter()
-                .rect_filled(bar, 0.0, Color32::from_rgb(160, 175, 200));
+                .rect_filled(bar, 0.0, Color32::from_rgb(168, 168, 176));
         }
     }
 

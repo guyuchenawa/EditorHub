@@ -954,7 +954,7 @@ impl PhotoWorkspaceState {
                         painter.rect_filled(
                             srect,
                             CornerRadius::ZERO,
-                            Color32::from_rgba_unmultiplied(10, 132, 255, 28),
+                            Color32::from_rgba_unmultiplied(200, 200, 210, 32),
                         );
                         painter.rect_stroke(
                             srect,

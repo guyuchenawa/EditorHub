@@ -485,8 +485,8 @@ pub fn inspector_slider(
     let norm = ((*value - min_v) / span).clamp(0.0, 1.0);
     let cy = track_rect.center().y;
     let rail = Rect::from_min_max(
-        Pos2::new(track_rect.left(), cy - 2.0),
-        Pos2::new(track_rect.right(), cy + 2.0),
+        Pos2::new(track_rect.left(), cy - 3.0),
+        Pos2::new(track_rect.right(), cy + 3.0),
     );
     ui.painter()
         .rect_filled(rail, CornerRadius::same(2), FluentPalette::WELL_BG);
@@ -508,20 +508,23 @@ pub fn inspector_slider(
         },
     );
 
-    let knob_r = if resp.dragged() || resp.hovered() { 6.0 } else { 5.5 };
-    ui.painter().circle_filled(
-        Pos2::new(knob_x, cy),
-        knob_r,
+    let handle_w = if resp.dragged() || resp.hovered() { 9.0 } else { 8.0 };
+    let handle_h = if resp.dragged() || resp.hovered() { 16.0 } else { 15.0 };
+    let handle_rect = Rect::from_center_size(Pos2::new(knob_x, cy), Vec2::new(handle_w, handle_h));
+    ui.painter().rect_filled(
+        handle_rect,
+        CornerRadius::same(2),
         if resp.dragged() || resp.hovered() {
             Color32::WHITE
         } else {
-            FluentPalette::TEXT_PRIMARY
+            Color32::from_rgb(230, 230, 238)
         },
     );
-    ui.painter().circle_stroke(
-        Pos2::new(knob_x, cy),
-        knob_r,
-        Stroke::new(1.0_f32, FluentPalette::STROKE_STRONG),
+    ui.painter().rect_stroke(
+        handle_rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0_f32, FluentPalette::WELL_BG),
+        egui::StrokeKind::Inside,
     );
 
     // 3. Right column: monospaced numeric readout (zero jitter)
@@ -602,7 +605,7 @@ pub fn window_chrome_controls(ui: &mut Ui) {
     // 1. Close (far right)
     let (close_rect, close_resp) = ui.allocate_exact_size(btn_size, Sense::click());
     let (close_bg, close_fg) = if close_resp.hovered() || close_resp.is_pointer_button_down_on() {
-        (Color32::from_rgb(196, 43, 28), Color32::WHITE)
+        (FluentPalette::SURFACE_HOVER, Color32::WHITE)
     } else {
         (Color32::TRANSPARENT, FluentPalette::TEXT_SECONDARY)
     };

@@ -40,18 +40,18 @@ impl FluentPalette {
     pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(142, 142, 147); // #8E8E93 panel headers & labels
     pub const TEXT_MUTED: Color32 = Color32::from_rgb(110, 110, 115); // #6E6E73 hints & tertiary info
 
-    // Semantic Track, Clip, MIDI, Audio & Status Colors (desaturated studio tones)
-    pub const CLIP_VIDEO_BG: Color32 = Color32::from_rgb(24, 52, 82);
-    pub const CLIP_VIDEO_ACCENT: Color32 = Color32::from_rgb(64, 156, 255);
-    pub const CLIP_AI_PENDING_BG: Color32 = Color32::from_rgb(72, 50, 18);
-    pub const CLIP_AI_PENDING_ACCENT: Color32 = Color32::from_rgb(245, 166, 35);
-    pub const CLIP_AI_FAILED_BG: Color32 = Color32::from_rgb(82, 26, 30);
-    pub const CLIP_AI_FAILED_ACCENT: Color32 = Color32::from_rgb(242, 78, 68);
-    pub const CLIP_AUDIO_BG: Color32 = Color32::from_rgb(20, 64, 44);
-    pub const CLIP_AUDIO_ACCENT: Color32 = Color32::from_rgb(48, 209, 88);
-    pub const CLIP_MIDI_BG: Color32 = Color32::from_rgb(56, 34, 82);
-    pub const CLIP_MIDI_ACCENT: Color32 = Color32::from_rgb(175, 108, 238);
-    pub const PLAYHEAD_RED: Color32 = Color32::from_rgb(242, 78, 68);
+    // Semantic Track, Clip, MIDI, Audio & Status Colors (pure monochrome studio tones)
+    pub const CLIP_VIDEO_BG: Color32 = Color32::from_rgb(38, 38, 43);
+    pub const CLIP_VIDEO_ACCENT: Color32 = Color32::from_rgb(172, 172, 180);
+    pub const CLIP_AI_PENDING_BG: Color32 = Color32::from_rgb(36, 36, 40);
+    pub const CLIP_AI_PENDING_ACCENT: Color32 = Color32::from_rgb(156, 156, 164);
+    pub const CLIP_AI_FAILED_BG: Color32 = Color32::from_rgb(46, 46, 52);
+    pub const CLIP_AI_FAILED_ACCENT: Color32 = Color32::from_rgb(196, 196, 204);
+    pub const CLIP_AUDIO_BG: Color32 = Color32::from_rgb(32, 32, 36);
+    pub const CLIP_AUDIO_ACCENT: Color32 = Color32::from_rgb(152, 152, 160);
+    pub const CLIP_MIDI_BG: Color32 = Color32::from_rgb(42, 42, 48);
+    pub const CLIP_MIDI_ACCENT: Color32 = Color32::from_rgb(180, 180, 188);
+    pub const PLAYHEAD_RED: Color32 = Color32::from_rgb(235, 235, 240);
 
     // Piano Roll & Spectral Helpers (100% opaque)
     pub const PIANO_WHITE_KEY: Color32 = Color32::from_rgb(218, 218, 224);
@@ -110,7 +110,7 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     visuals.selection.bg_fill = Color32::from_rgb(68, 68, 76);
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(242, 242, 246));
     visuals.slider_trailing_fill = true;
-    visuals.handle_shape = egui::style::HandleShape::Circle;
+    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.48 };
 
     // Noninteractive containers & labels: zero superfluous inner border
     visuals.widgets.noninteractive.bg_fill = FluentPalette::SURFACE_LAYER1;
@@ -159,7 +159,7 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     style.spacing.interact_size = egui::vec2(32.0, LayoutMetrics::CONTROL_HEIGHT);
     style.spacing.combo_height = 220.0;
     style.spacing.slider_width = 136.0;
-    style.spacing.slider_rail_height = 4.0;
+    style.spacing.slider_rail_height = 6.0;
     style.spacing.icon_width = 14.0;
     style.spacing.icon_spacing = 6.0;
 

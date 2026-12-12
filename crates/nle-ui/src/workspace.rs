@@ -3430,7 +3430,7 @@ impl NleWorkspaceUi {
                                         TrackKind::Adjustment => FluentPalette::CLIP_AI_PENDING_ACCENT,
                                         TrackKind::Audio => FluentPalette::CLIP_AUDIO_ACCENT,
                                         TrackKind::Midi => FluentPalette::CLIP_MIDI_ACCENT,
-                                        TrackKind::Subtitle => Color32::from_rgb(100, 210, 220),
+                                        TrackKind::Subtitle => Color32::from_rgb(164, 164, 172),
                                     }),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3584,12 +3584,12 @@ impl NleWorkspaceUi {
                                     FluentPalette::CLIP_AUDIO_ACCENT,
                                 ),
                                 _ if track.kind == TrackKind::Adjustment => (
-                                    Color32::from_rgb(66, 52, 22),
+                                    Color32::from_rgb(40, 40, 45),
                                     FluentPalette::CLIP_AI_PENDING_ACCENT,
                                 ),
                                 _ if track.kind == TrackKind::Subtitle => (
-                                    Color32::from_rgb(20, 56, 62),
-                                    Color32::from_rgb(100, 210, 220),
+                                    Color32::from_rgb(40, 40, 45),
+                                    Color32::from_rgb(164, 164, 172),
                                 ),
                                 ClipKind::Midi(_) | _ if track.kind == TrackKind::Midi => (
                                     FluentPalette::CLIP_MIDI_BG,

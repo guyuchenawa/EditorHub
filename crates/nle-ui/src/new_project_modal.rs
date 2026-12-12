@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crossbeam_channel::Sender;
-use egui::{Align2, Color32, CornerRadius, FontId, Frame, RichText, Stroke, Vec2};
+use egui::{Align2, CornerRadius, FontId, Frame, RichText, Stroke, Vec2};
 use nle_core::WorkspaceMode;
 
 use crate::commands::{UiCommand, UiSnapshot, WorkspacePreset};
@@ -241,7 +241,7 @@ impl NewProjectDialogState {
 
                 if let Some(ref err) = self.error_msg {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(err).color(Color32::from_rgb(255, 110, 110)));
+                    ui.label(RichText::new(err).color(FluentPalette::TEXT_PRIMARY));
                 }
 
                 ui.add_space(14.0);

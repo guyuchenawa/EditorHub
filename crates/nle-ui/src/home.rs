@@ -600,7 +600,7 @@ impl HomeHubState {
             ui,
             "home_card_encoder",
             width,
-            Color32::from_rgb(255, 159, 10),
+            FluentPalette::ACCENT_LIGHT,
             Icon::Encoder,
             t(I18nKey::MediaEncoder),
             t(I18nKey::Encoder),
