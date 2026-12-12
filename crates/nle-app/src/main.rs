@@ -5,8 +5,9 @@
 
 mod ai_controller;
 mod auto_test;
-mod screenshot_audit;
 mod file_dialog;
+mod gpu_telemetry;
+mod screenshot_audit;
 mod settings_store;
 
 use std::collections::{BTreeMap, HashMap};
@@ -317,6 +318,7 @@ struct AppController {
     cached_preview_key: Option<PreviewCacheKey>,
     audio_waveform_peaks: Vec<f32>,
     texture_pool: GpuTexturePool,
+    gpu_monitor: gpu_telemetry::GpuTelemetryMonitor,
     model_manager: ModelManager,
     model_events_tx: mpsc::UnboundedSender<ModelDownloadEvent>,
     model_events_rx: mpsc::UnboundedReceiver<ModelDownloadEvent>,
@@ -328,6 +330,8 @@ struct AppController {
     midi_devices: Vec<MidiDeviceInfo>,
     active_midi_input_device: Option<u32>,
     midi_synth_mode: u32,
+    active_midi_preset: u32,
+    local_subtitle_model_path: String,
     polysynth_waveform: u32,
     last_midi_playhead: TimeTicks,
     // Phase 6.1: AU Spectral Repair & EBU R128 LUFS state
@@ -598,6 +602,7 @@ impl AppController {
             cached_preview_key: None,
             audio_waveform_peaks,
             texture_pool: GpuTexturePool::new(vram_budget_bytes),
+            gpu_monitor: gpu_telemetry::GpuTelemetryMonitor::new(),
             model_manager,
             model_events_tx,
             model_events_rx,
@@ -609,6 +614,8 @@ impl AppController {
             midi_devices,
             active_midi_input_device: None,
             midi_synth_mode: 0,
+            active_midi_preset: 0,
+            local_subtitle_model_path: "models/ggml-base.bin".to_string(),
             polysynth_waveform: 1,
             last_midi_playhead: 0,
             spectral_orig_pcm,
@@ -2426,6 +2433,38 @@ impl AppController {
                         let _ = midi.note_off(channel, pitch);
                     }
                 }
+                UiCommand::SelectMidiInstrumentPreset { preset_index } => {
+                    self.active_midi_preset = preset_index;
+                    // 12 studio PolySynth presets (0..11) — zero heap alloc, RT-safe atomic/struct update
+                    let params = match preset_index {
+                        0 => PolySynthParams { waveform: 2, attack_sec: 0.004, decay_sec: 0.42, sustain_level: 0.25, release_sec: 0.28, filter_cutoff_hz: 3200.0, filter_resonance: 0.15, master_gain: 0.80 },
+                        1 => PolySynthParams { waveform: 0, attack_sec: 0.006, decay_sec: 0.52, sustain_level: 0.35, release_sec: 0.34, filter_cutoff_hz: 2400.0, filter_resonance: 0.22, master_gain: 0.78 },
+                        2 => PolySynthParams { waveform: 1, attack_sec: 0.180, decay_sec: 0.60, sustain_level: 0.78, release_sec: 0.75, filter_cutoff_hz: 1600.0, filter_resonance: 0.20, master_gain: 0.68 },
+                        3 => PolySynthParams { waveform: 2, attack_sec: 0.002, decay_sec: 0.24, sustain_level: 0.12, release_sec: 0.14, filter_cutoff_hz: 3800.0, filter_resonance: 0.25, master_gain: 0.76 },
+                        4 => PolySynthParams { waveform: 0, attack_sec: 0.005, decay_sec: 0.18, sustain_level: 0.82, release_sec: 0.12, filter_cutoff_hz: 480.0, filter_resonance: 0.30, master_gain: 0.88 },
+                        5 => PolySynthParams { waveform: 1, attack_sec: 0.035, decay_sec: 0.28, sustain_level: 0.72, release_sec: 0.22, filter_cutoff_hz: 2900.0, filter_resonance: 0.35, master_gain: 0.72 },
+                        6 => PolySynthParams { waveform: 1, attack_sec: 0.220, decay_sec: 0.45, sustain_level: 0.85, release_sec: 0.65, filter_cutoff_hz: 2100.0, filter_resonance: 0.15, master_gain: 0.68 },
+                        7 => PolySynthParams { waveform: 0, attack_sec: 0.001, decay_sec: 0.72, sustain_level: 0.08, release_sec: 0.58, filter_cutoff_hz: 5200.0, filter_resonance: 0.12, master_gain: 0.74 },
+                        8 => PolySynthParams { waveform: 1, attack_sec: 0.008, decay_sec: 0.16, sustain_level: 0.75, release_sec: 0.16, filter_cutoff_hz: 4600.0, filter_resonance: 0.40, master_gain: 0.72 },
+                        9 => PolySynthParams { waveform: 2, attack_sec: 0.003, decay_sec: 0.04, sustain_level: 0.95, release_sec: 0.06, filter_cutoff_hz: 3600.0, filter_resonance: 0.18, master_gain: 0.75 },
+                        10 => PolySynthParams { waveform: 3, attack_sec: 0.012, decay_sec: 0.36, sustain_level: 0.30, release_sec: 0.30, filter_cutoff_hz: 1500.0, filter_resonance: 0.28, master_gain: 0.75 },
+                        _ => PolySynthParams { waveform: 3, attack_sec: 0.001, decay_sec: 0.11, sustain_level: 0.05, release_sec: 0.08, filter_cutoff_hz: 1800.0, filter_resonance: 0.45, master_gain: 0.85 },
+                    };
+                    if let Some(midi) = self.audio.midi_engine() {
+                        let _ = midi.set_polysynth_params(params);
+                    }
+                    self.status_banner = format!("MIDI 音色已切换: 预设 #{}", preset_index + 1);
+                }
+                UiCommand::SelectLocalSubtitleModel => {
+                    if let Some(p) = file_dialog::pick_open_file(
+                        "选择本地离线字幕模型 (.bin / .onnx)",
+                        None,
+                        &[("Subtitle Model", "*.bin;*.onnx")],
+                    ) {
+                        self.local_subtitle_model_path = p.to_string_lossy().to_string();
+                        self.status_banner = format!("本地字幕模型已设置: {}", self.local_subtitle_model_path);
+                    }
+                }
                 UiCommand::SetMidiSynthMode { mode, waveform } => {
                     self.midi_synth_mode = mode.min(2);
                     self.polysynth_waveform = waveform.min(3);
@@ -3259,6 +3298,30 @@ impl AppController {
                 }
                 UiCommand::OpenFileInWorkspace(path) => {
                     self.open_file_in_workspace(path);
+                }
+                UiCommand::DropFileIntoWorkspace { path, target_mode } => {
+                    let ext = path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .map(|s| s.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let is_video_only = matches!(
+                        ext.as_str(),
+                        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" | "ts" | "mts"
+                    );
+                    if target_mode == WorkspaceMode::Audio && is_video_only {
+                        self.status_banner =
+                            "音频模式不支持直接拖入视频文件，请拖入音频/MIDI/工程文件".to_string();
+                    } else if target_mode == WorkspaceMode::Encoder {
+                        let preset_id = self
+                            .encoder_presets
+                            .first()
+                            .map(|p| p.id.clone())
+                            .unwrap_or_else(|| "h264_1080p_hq".to_string());
+                        self.enqueue_encoder_file_job(path, &preset_id, None, None, None, false, None);
+                    } else {
+                        self.open_file_in_workspace(path);
+                    }
                 }
                 UiCommand::CreateDemoProject => {
                     self.project.name = "EditorHub Demo Studio".to_string();
@@ -5076,6 +5139,10 @@ impl AppController {
                 budget_mb: pool_stats.budget_bytes as f32 / (1024.0 * 1024.0),
                 reuse_pct: pool_stats.reuse_ratio() * 100.0,
             },
+            gpu_info: self.gpu_monitor.snapshot(
+                pool_stats.allocated_bytes as f32 / (1024.0 * 1024.0),
+                pool_stats.budget_bytes as f32 / (1024.0 * 1024.0),
+            ),
             onnx_enabled: has_onnxruntime(),
             models,
             vst3_plugins,
@@ -5097,6 +5164,8 @@ impl AppController {
                 .midi_engine()
                 .is_some_and(|m| m.is_soundfont_loaded()),
             midi_synth_mode: self.midi_synth_mode,
+            active_midi_preset: self.active_midi_preset,
+            local_subtitle_model_path: self.local_subtitle_model_path.clone(),
             polysynth_waveform: self.polysynth_waveform,
             pocketfft_enabled: has_pocketfft(),
             spectrogram_frame: self.spectrogram_frame.clone(),

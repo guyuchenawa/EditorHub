@@ -94,6 +94,105 @@ impl AudioWorkspaceState {
                 piano_roll.render(ui, snap, selected_clip, cmd_tx);
             });
 
+        // Left Panel: Audio/MIDI Tracks, 12-Instrument Library & Presets (220px default)
+        let screen_w = ctx.screen_rect().width();
+        let left_w = crate::layout::clamp_sidebar_width(screen_w, 220.0, 200.0, 190.0, 280.0);
+        egui::SidePanel::left("au_left_sidebar")
+            .resizable(true)
+            .default_width(left_w)
+            .min_width(190.0)
+            .max_width(280.0)
+            .frame(
+                Frame::new()
+                    .fill(FluentPalette::SURFACE_LAYER1)
+                    .inner_margin(egui::Margin::same(LayoutMetrics::PANEL_PADDING)),
+            )
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                let is_zh = crate::i18n::active_locale() == crate::i18n::Locale::ZhCn;
+                panel_section_header(ui, if is_zh { "音轨与音色" } else { "Tracks & Instruments" });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(
+                        ui,
+                        Some(Icon::Plus),
+                        if is_zh { "音频轨" } else { "Audio" },
+                        true,
+                    )
+                    .clicked()
+                    {
+                        let _ = cmd_tx.send(UiCommand::TrackInsertAt {
+                            index: snap.sequence.tracks.len(),
+                            name: format!("A{}", snap.sequence.tracks.len() + 1),
+                            kind: nle_core::TrackKind::Audio,
+                        });
+                    }
+                    if secondary_button(
+                        ui,
+                        Some(Icon::Plus),
+                        if is_zh { "MIDI 轨" } else { "MIDI" },
+                        true,
+                    )
+                    .clicked()
+                    {
+                        let _ = cmd_tx.send(UiCommand::AddMidiTrack);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(if is_zh { "内置乐器库 (12 音色)" } else { "Instrument Bank (12)" })
+                        .size(LayoutMetrics::CAPTION_SIZE)
+                        .color(FluentPalette::TEXT_SECONDARY),
+                );
+                const PRESET_NAMES: [&str; 12] = [
+                    "Grand Piano",
+                    "Electric Piano",
+                    "Warm Pad",
+                    "Pluck Guitar",
+                    "Sub Bass",
+                    "Synth Brass",
+                    "Strings Ensemble",
+                    "Bell / Celesta",
+                    "Lead Saw",
+                    "Drawbar Organ",
+                    "Lo-Fi Keys",
+                    "808 Drum Kit",
+                ];
+                let current_name = PRESET_NAMES
+                    .get(snap.active_midi_preset as usize)
+                    .copied()
+                    .unwrap_or("Grand Piano");
+                egui::ComboBox::from_id_salt("au_instrument_preset")
+                    .selected_text(RichText::new(current_name).size(LayoutMetrics::CAPTION_SIZE))
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for (idx, name) in PRESET_NAMES.iter().enumerate() {
+                            if ui
+                                .selectable_label(snap.active_midi_preset as usize == idx, *name)
+                                .clicked()
+                            {
+                                let _ = cmd_tx.send(UiCommand::SelectMidiInstrumentPreset {
+                                    preset_index: idx as u32,
+                                });
+                            }
+                        }
+                    });
+                hairline_divider(ui);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for tr in snap.sequence.tracks.iter().filter(|t| {
+                        matches!(t.kind, nle_core::TrackKind::Audio | nle_core::TrackKind::Midi)
+                    }) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&tr.name)
+                                    .size(LayoutMetrics::CAPTION_SIZE)
+                                    .color(FluentPalette::TEXT_PRIMARY),
+                            );
+                        });
+                    }
+                });
+            });
+
         // Right Panel: EBU R128 Loudness & Spectral Repair Controls (280px default, closeable)
         if self.show_right_panel {
         egui::SidePanel::right("au_mastering_panel")
@@ -610,19 +709,6 @@ impl PhotoWorkspaceState {
                         let _ = cmd_tx.send(UiCommand::PhotoRedo);
                     }
                 });
-                ui.add_space(4.0);
-                if ghost_icon_text_button(
-                    ui,
-                    Icon::Video,
-                    t(I18nKey::LiveLink),
-                    snap.photo_overlay_on_video,
-                    t(I18nKey::LiveCompositeTip),
-                )
-                .clicked()
-                {
-                    let _ = cmd_tx.send(UiCommand::TogglePhotoOverlayOnVideo);
-                }
-
                 hairline_divider(ui);
 
                 panel_section_header(ui, t(I18nKey::LayerAdjustHdr));

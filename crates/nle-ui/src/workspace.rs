@@ -38,6 +38,7 @@ use crate::widgets::{
 pub enum LeftPanelTab {
     Media,
     Effects,
+    Subtitles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +239,14 @@ impl NleWorkspaceUi {
 
     /// Main non-blocking UI frame draw (`< 8ms` target).
     pub fn render(&mut self, ctx: &egui::Context, snap: &UiSnapshot) {
+        for dropped in ctx.input(|i| i.raw.dropped_files.clone()) {
+            if let Some(path) = dropped.path {
+                self.emit(UiCommand::DropFileIntoWorkspace {
+                    path,
+                    target_mode: self.workspace_mode,
+                });
+            }
+        }
         i18n::set_active_locale(self.locale);
         if !self.theme_applied {
             apply_windows_fluent_theme(ctx);
@@ -897,34 +906,47 @@ impl NleWorkspaceUi {
                                 t(I18nKey::CoreEngine)
                             };
                             if r.width() >= 270.0 {
+                                let gpu = &snap.gpu_info;
+                                let gpu_short_name: String = gpu.adapter_name.chars().take(18).collect();
+                                let vram_str = if gpu.vram_total_mb >= 1024.0 {
+                                    format!(
+                                        "{:.1}/{:.1}G",
+                                        gpu.vram_used_mb / 1024.0,
+                                        gpu.vram_total_mb / 1024.0
+                                    )
+                                } else {
+                                    format!("{:.0}/{:.0}M", gpu.vram_used_mb, gpu.vram_total_mb)
+                                };
                                 let res_short = if is_zh {
                                     format!(
-                                        "{} · 显存 {:.0}/{:.0}M",
-                                        if snap.ffmpeg_enabled { "硬编" } else { "软编" },
-                                        snap.vram_pool.allocated_mb,
-                                        snap.vram_pool.budget_mb,
+                                        "{} · {} {}",
+                                        if gpu.is_hardware { "GPU" } else { "SW" },
+                                        gpu_short_name,
+                                        vram_str,
                                     )
                                 } else {
                                     format!(
-                                        "{} · VRAM {:.0}/{:.0}M",
-                                        if snap.ffmpeg_enabled { "HW" } else { "SW" },
-                                        snap.vram_pool.allocated_mb,
-                                        snap.vram_pool.budget_mb,
+                                        "{} · {} {}",
+                                        if gpu.is_hardware { "HW" } else { "SW" },
+                                        gpu_short_name,
+                                        vram_str,
                                     )
                                 };
                                 let res_tip = if is_zh {
                                     format!(
-                                        "C++20 v{maj}.{min}.{pat} · {ff}\n显存: {:.0}/{:.0} MB (复用 {:.0}%)",
-                                        snap.vram_pool.allocated_mb,
-                                        snap.vram_pool.budget_mb,
-                                        snap.vram_pool.reuse_pct,
+                                        "C++20 v{maj}.{min}.{pat} · {ff}\nGPU: {} ({})\n显存: {:.0}/{:.0} MB",
+                                        gpu.adapter_name,
+                                        gpu.backend,
+                                        gpu.vram_used_mb,
+                                        gpu.vram_total_mb,
                                     )
                                 } else {
                                     format!(
-                                        "C++20 v{maj}.{min}.{pat} · {ff}\nVRAM: {:.0}/{:.0} MB (Reuse {:.0}%)",
-                                        snap.vram_pool.allocated_mb,
-                                        snap.vram_pool.budget_mb,
-                                        snap.vram_pool.reuse_pct,
+                                        "C++20 v{maj}.{min}.{pat} · {ff}\nGPU: {} ({})\nVRAM: {:.0}/{:.0} MB",
+                                        gpu.adapter_name,
+                                        gpu.backend,
+                                        gpu.vram_used_mb,
+                                        gpu.vram_total_mb,
                                     )
                                 };
                                 let res_chip = Frame::new()
@@ -941,8 +963,7 @@ impl NleWorkspaceUi {
                                                     .color(FluentPalette::TEXT_SECONDARY),
                                             )
                                             .sense(Sense::hover()),
-                                        )
-                                        .on_hover_text(&res_tip);
+                                        );
                                     });
                                 res_chip.response.on_hover_text(res_tip);
                             }
@@ -990,8 +1011,7 @@ impl NleWorkspaceUi {
                                                 )
                                                 .truncate()
                                                 .sense(Sense::hover()),
-                                            )
-                                            .on_hover_text(&full_path_tip);
+                                            );
                                         },
                                     );
                                 });
@@ -1010,11 +1030,71 @@ impl NleWorkspaceUi {
             });
         handle_frameless_window_chrome(ctx, top_bar_resp.response.rect);
 
-        // Row 2: Fixed 38px Studio Command Bar (Video & Audio workspaces only)
-        if matches!(
-            self.workspace_mode,
-            WorkspaceMode::Picture | WorkspaceMode::Encoder
-        ) {
+        // Global 22px Bottom Status Bar (strict top -> bottom -> left -> right -> central order)
+        egui::TopBottomPanel::bottom("nle_status_bar")
+            .exact_height(crate::layout::STATUS_BAR_H)
+            .frame(
+                Frame::new()
+                    .fill(FluentPalette::SURFACE_LAYER1)
+                    .inner_margin(egui::Margin::symmetric(10, 0)),
+            )
+            .show_separator_line(true)
+            .show(ctx, |ui| {
+                let is_zh = i18n::active_locale() == Locale::ZhCn;
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(if is_zh {
+                            "Space 播放 · V 选择 · C 剃刀 · Ctrl+, 设置"
+                        } else {
+                            "Space Play · V Select · C Razor · Ctrl+, Settings"
+                        })
+                        .size(crate::layout::CAPTION_FONT)
+                        .color(FluentPalette::TEXT_MUTED),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let lang_lbl = if is_zh { "中文" } else { "EN" };
+                        if ui
+                            .add(egui::Button::new(RichText::new(lang_lbl).monospace().size(11.0).color(FluentPalette::TEXT_SECONDARY)).frame(false))
+                            .clicked()
+                        {
+                            self.locale = if is_zh { Locale::EnUs } else { Locale::ZhCn };
+                            i18n::set_active_locale(self.locale);
+                        }
+                        let gpu = &snap.gpu_info;
+                        let gpu_short: String = gpu.adapter_name.chars().take(20).collect();
+                        let vram_text = if gpu.vram_total_mb >= 1024.0 {
+                            format!("{:.1}/{:.1}G", gpu.vram_used_mb / 1024.0, gpu.vram_total_mb / 1024.0)
+                        } else {
+                            format!("{:.0}/{:.0}M", gpu.vram_used_mb, gpu.vram_total_mb)
+                        };
+                        ui.label(
+                            RichText::new(format!("{gpu_short} · {vram_text}"))
+                                .monospace()
+                                .size(11.0)
+                                .color(FluentPalette::TEXT_SECONDARY),
+                        )
+                        .on_hover_text(format!("{} ({}) · {:.0}/{:.0} MB", gpu.adapter_name, gpu.backend, gpu.vram_used_mb, gpu.vram_total_mb));
+                        if snap.encoder_summary.total > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}/{} ({:.0}%)",
+                                    if is_zh { "队列" } else { "Queue" },
+                                    snap.encoder_summary.completed,
+                                    snap.encoder_summary.total,
+                                    snap.encoder_summary.overall_progress_pct
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(FluentPalette::TEXT_SECONDARY),
+                            );
+                        }
+                    });
+                });
+            });
+
+        // Row 2: Fixed 38px Studio Command Bar (Video workspace only)
+        if self.workspace_mode != WorkspaceMode::Video {
             return;
         }
 
@@ -1088,80 +1168,6 @@ impl NleWorkspaceUi {
                             });
                         }
                     }
-                    if ghost_icon_text_button(
-                        ui,
-                        Icon::Plus,
-                        t(I18nKey::Midi),
-                        false,
-                        t(I18nKey::AddMidiTip),
-                    )
-                    .clicked()
-                    {
-                        self.emit(UiCommand::AddMidiTrack);
-                    }
-                    if ghost_icon_text_button(
-                        ui,
-                        Icon::PianoRoll,
-                        t(I18nKey::PianoRoll),
-                        self.show_piano_roll,
-                        t(I18nKey::PianoRollTip),
-                    )
-                    .clicked()
-                    {
-                        self.show_piano_roll = !self.show_piano_roll;
-                    }
-
-                    ui.separator();
-
-                    // Monospaced BPM / Time Signature / Metronome
-                    let mut bpm = snap.sequence.tempo_map.primary_bpm();
-                    let (mut ts_num, mut ts_den) = snap.sequence.tempo_map.primary_time_signature();
-                    let bpm_resp = ui.add(
-                        egui::DragValue::new(&mut bpm)
-                            .range(20.0..=300.0)
-                            .speed(0.5)
-                            .fixed_decimals(1)
-                            .suffix(" BPM"),
-                    );
-                    if bpm_resp.changed() {
-                        self.emit(UiCommand::SetTempo {
-                            bpm,
-                            numerator: ts_num,
-                            denominator: ts_den,
-                        });
-                    }
-                    let ts_label = format!("{ts_num}/{ts_den}");
-                    egui::ComboBox::from_id_salt("toolbar_time_sig")
-                        .selected_text(RichText::new(ts_label).monospace().size(LayoutMetrics::CAPTION_SIZE))
-                        .width(48.0)
-                        .show_ui(ui, |ui| {
-                            for (n, d) in [(4, 4), (3, 4), (6, 8), (2, 4)] {
-                                if ui
-                                    .selectable_label(ts_num == n && ts_den == d, format!("{n}/{d}"))
-                                    .clicked()
-                                {
-                                    ts_num = n;
-                                    ts_den = d;
-                                    self.emit(UiCommand::SetTempo {
-                                        bpm,
-                                        numerator: ts_num,
-                                        denominator: ts_den,
-                                    });
-                                }
-                            }
-                        });
-                    if ghost_icon_text_button(
-                        ui,
-                        Icon::Metronome,
-                        t(I18nKey::Metronome),
-                        snap.sequence.tempo_map.metronome_enabled,
-                        t(I18nKey::MetronomeTip),
-                    )
-                    .clicked()
-                    {
-                        self.emit(UiCommand::ToggleMetronome);
-                    }
-
                     ui.separator();
 
                     if ghost_icon_button(ui, Icon::Undo, false, snap.can_undo, &format!("{} (Ctrl+Z)", t(I18nKey::Undo)))
@@ -1269,29 +1275,6 @@ impl NleWorkspaceUi {
                             preset_id: "h264_1080p_hq".to_string(),
                         });
                     }
-                    if ghost_icon_text_button(
-                        ui,
-                        Icon::Picture,
-                        t(I18nKey::PsRetouchInPicture),
-                        false,
-                        t(I18nKey::PsRetouchInPicture),
-                    )
-                    .clicked()
-                    {
-                        self.emit(UiCommand::VideoSendFrameToPicture);
-                    }
-                    if ghost_icon_text_button(
-                        ui,
-                        Icon::Razor,
-                        t(I18nKey::SmartCut),
-                        self.show_right_panel && self.right_tab == RightPanelTab::SmartCut,
-                        t(I18nKey::SmartCut),
-                    )
-                    .clicked()
-                    {
-                        self.show_right_panel = true;
-                        self.right_tab = RightPanelTab::SmartCut;
-                    }
                 });
             });
     }
@@ -1312,6 +1295,7 @@ impl NleWorkspaceUi {
             .show_separator_line(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    let is_zh_l = i18n::active_locale() == Locale::ZhCn;
                     segmented_control(
                         ui,
                         "left_panel_tabs",
@@ -1319,6 +1303,7 @@ impl NleWorkspaceUi {
                         &[
                             (LeftPanelTab::Media, None, t(I18nKey::ProjectMedia)),
                             (LeftPanelTab::Effects, None, t(I18nKey::EffectsTab)),
+                            (LeftPanelTab::Subtitles, None, if is_zh_l { "字幕" } else { "Subtitles" }),
                         ],
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1339,6 +1324,71 @@ impl NleWorkspaceUi {
                         self.selected_clip,
                         &self.cmd_tx,
                     );
+                    return;
+                }
+
+                if self.left_tab == LeftPanelTab::Subtitles {
+                    let is_zh = i18n::active_locale() == Locale::ZhCn;
+                    ui.label(
+                        RichText::new(if is_zh { "本地离线字幕模型" } else { "Local Offline Subtitle Model" })
+                            .strong()
+                            .size(crate::layout::SECTION_FONT)
+                            .color(FluentPalette::TEXT_PRIMARY),
+                    );
+                    ui.add_space(4.0);
+                    let engine_lbl = if snap.whisper_enabled {
+                        if is_zh { "Whisper GGML (离线)" } else { "Whisper GGML (Offline)" }
+                    } else if is_zh {
+                        "内置离线 VAD 引擎"
+                    } else {
+                        "Built-in Offline VAD"
+                    };
+                    inline_pill_badge(ui, engine_lbl, FluentPalette::TEXT_SECONDARY);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(&snap.local_subtitle_model_path)
+                            .monospace()
+                            .size(11.0)
+                            .color(FluentPalette::TEXT_MUTED),
+                    )
+                    .on_hover_text(&snap.local_subtitle_model_path);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if secondary_button(
+                            ui,
+                            Some(Icon::Import),
+                            if is_zh { "选择模型 (.bin)" } else { "Model (.bin)" },
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.emit(UiCommand::SelectLocalSubtitleModel);
+                        }
+                        if primary_cta_button(
+                            ui,
+                            None,
+                            if is_zh { "本地生成字幕" } else { "Generate" },
+                            true,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            self.emit(UiCommand::AutoTranscribeSubtitles);
+                        }
+                    });
+                    hairline_divider(ui);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        for seg in &snap.sequence.subtitles.cues {
+                            let label = format!(
+                                "{:.1}s  {}",
+                                seg.start_ticks as f64 / TICKS_PER_SECOND as f64,
+                                seg.text
+                            );
+                            if ui.selectable_label(false, RichText::new(label).size(11.5)).clicked() {
+                                self.emit(UiCommand::Seek(seg.start_ticks));
+                            }
+                        }
+                    });
                     return;
                 }
 
@@ -3246,62 +3296,65 @@ impl NleWorkspaceUi {
             )
             .show_separator_line(true)
             .show(ctx, |ui| {
+                let is_zh_tl = i18n::active_locale() == Locale::ZhCn;
                 ui.horizontal(|ui| {
-                    panel_section_header(ui, &format!("{} — {}", t(I18nKey::Timeline), snap.sequence.name));
-                    ui.separator();
-                    ui.label(
-                        RichText::new(match self.tool {
-                            TimelineTool::Select => t(I18nKey::TipSelect),
-                            TimelineTool::Razor => t(I18nKey::TipRazor),
-                            TimelineTool::RippleTrim => t(I18nKey::TipRipple),
-                            TimelineTool::RollEdit => t(I18nKey::TipRoll),
-                            TimelineTool::Slip => t(I18nKey::TipSlip),
-                            TimelineTool::Slide => t(I18nKey::TipSlide),
-                        })
-                        .size(LayoutMetrics::CAPTION_SIZE)
-                        .color(FluentPalette::TEXT_MUTED),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(
-                            egui::Slider::new(&mut self.pixels_per_second, 24.0..=200.0)
-                                .show_value(false)
-                                .text(t(I18nKey::ZoomLabel)),
-                        );
-                        if ui.small_button(t(I18nKey::AddSubtitleTrack)).clicked() {
+                    panel_section_header(ui, t(I18nKey::Timeline));
+                    ui.add_space(6.0);
+                    ui.menu_button(if is_zh_tl { "+ 轨道" } else { "+ Track" }, |ui| {
+                        if ui.button(if is_zh_tl { "+ 视频轨" } else { "+ Video Track" }).clicked() {
+                            self.emit(UiCommand::TrackInsertAt {
+                                index: 0,
+                                name: "V+".into(),
+                                kind: TrackKind::Video,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button(if is_zh_tl { "+ 音频轨" } else { "+ Audio Track" }).clicked() {
                             self.emit(UiCommand::TrackInsertAt {
                                 index: snap.sequence.tracks.len(),
-                                name: "Sub".into(),
-                                kind: TrackKind::Subtitle,
+                                name: "A+".into(),
+                                kind: TrackKind::Audio,
                             });
+                            ui.close_menu();
                         }
-                        if ui.small_button(t(I18nKey::AddAdjustmentTrack)).clicked() {
+                        if ui.button(t(I18nKey::AddAdjustmentTrack)).clicked() {
                             self.emit(UiCommand::TrackInsertAt {
                                 index: 0,
                                 name: "Adj".into(),
                                 kind: TrackKind::Adjustment,
                             });
+                            ui.close_menu();
                         }
-                        let is_zh_h = i18n::active_locale() == Locale::ZhCn;
-                        for (lbl, h, tip) in [
-                            ("L", 92.0_f32, if is_zh_h { "展开" } else { "Expanded" }),
-                            ("M", 56.0_f32, if is_zh_h { "标准" } else { "Standard" }),
-                            ("S", 38.0_f32, if is_zh_h { "紧凑" } else { "Compact" }),
-                        ] {
-                            if ui.small_button(lbl).on_hover_text(tip).clicked() {
-                                for tr in &snap.sequence.tracks {
-                                    self.emit(UiCommand::TrackSetState {
-                                        track_id: tr.id,
-                                        visible: None,
-                                        muted: None,
-                                        solo: None,
-                                        locked: None,
-                                        sync_locked: None,
-                                        patch_target: None,
-                                        height_px: Some(h),
-                                    });
-                                }
-                            }
+                        if ui.button(t(I18nKey::AddSubtitleTrack)).clicked() {
+                            self.emit(UiCommand::TrackInsertAt {
+                                index: snap.sequence.tracks.len(),
+                                name: "Sub".into(),
+                                kind: TrackKind::Subtitle,
+                            });
+                            ui.close_menu();
                         }
+                    });
+                    ui.add_space(8.0);
+                    let frame_ticks = snap.sequence.fps.frame_duration_ticks().max(1);
+                    let current_frame = (snap.sequence.playhead / frame_ticks).max(0);
+                    let frame_str = if is_zh_tl {
+                        format!("{} · 第 {} 帧", format_timecode(snap.sequence.playhead, snap.sequence.fps), current_frame)
+                    } else {
+                        format!("{} · F {}", format_timecode(snap.sequence.playhead, snap.sequence.fps), current_frame)
+                    };
+                    ui.label(
+                        RichText::new(frame_str)
+                            .monospace()
+                            .size(crate::layout::CAPTION_FONT)
+                            .color(FluentPalette::TEXT_SECONDARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().slider_width = 80.0;
+                        ui.add(
+                            egui::Slider::new(&mut self.pixels_per_second, 24.0..=200.0)
+                                .show_value(false)
+                                .text(t(I18nKey::ZoomLabel)),
+                        );
                     });
                 });
 
@@ -3399,8 +3452,18 @@ impl NleWorkspaceUi {
                         ],
                         Stroke::new(1.0_f32, FluentPalette::STROKE_SUBTLE),
                     );
-                    let max_sec = total_secs.ceil() as i32;
-                    for s in 0..=max_sec {
+                    let visible_secs = ((content_w / self.pixels_per_second.max(8.0)).ceil() as i32)
+                        .max(total_secs.ceil() as i32);
+                    let tick_step: usize = if self.pixels_per_second >= 44.0 {
+                        1
+                    } else if self.pixels_per_second >= 22.0 {
+                        2
+                    } else if self.pixels_per_second >= 10.0 {
+                        5
+                    } else {
+                        10
+                    };
+                    for s in (0..=visible_secs).step_by(tick_step) {
                         let x = timeline_left + (s as f32) * self.pixels_per_second;
                         painter.line_segment(
                             [Pos2::new(x, ruler_rect.bottom() - 10.0), Pos2::new(x, ruler_rect.bottom())],

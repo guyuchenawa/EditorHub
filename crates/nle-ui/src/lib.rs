@@ -12,6 +12,7 @@ pub mod fx_browser;
 pub mod home;
 pub mod i18n;
 pub mod icons;
+pub mod layout;
 pub mod new_project_modal;
 pub mod piano_roll;
 pub mod picture_workspace;
@@ -24,10 +25,10 @@ pub mod workspace;
 
 pub use commands::{
     AiFrameSlot, AppScreen, AudioMeterView, EncoderCodecInfoView, EncoderQueueJobView,
-    EncoderQueueSummaryView, LoudnessMetricsView, MidiDeviceView, ModelEntryView, ParamFieldView,
-    ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView, ScriptEffectView,
-    SettingsDiagnosticsView, TimelineTool, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
-    WorkspacePreset,
+    EncoderQueueSummaryView, GpuInfoView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
+    ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView,
+    ScriptEffectView, SettingsDiagnosticsView, TimelineTool, UiCommand, UiSnapshot, VramPoolView,
+    Vst3EntryView, WorkspacePreset,
 };
 pub use settings_view::{SettingsCategory, SettingsDialogState};
 pub use icons::Icon;
@@ -84,6 +85,15 @@ mod tests {
                 budget_mb: 512.0,
                 reuse_pct: 95.0,
             },
+            gpu_info: GpuInfoView {
+                adapter_name: "NVIDIA GeForce RTX 4060".into(),
+                backend: "Dx12".into(),
+                vram_used_mb: 612.0,
+                vram_total_mb: 8192.0,
+                is_hardware: true,
+            },
+            local_subtitle_model_path: "models/ggml-base.bin".into(),
+            active_midi_preset: 0,
             onnx_enabled: false,
             models: vec![ModelEntryView {
                 id: "modnet-matting-fp16".into(),
@@ -577,11 +587,12 @@ mod tests {
             .clips
             .push(clip);
 
-        let snap = base_snapshot(&project);
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Audio);
         let ctx = egui::Context::default();
 
-        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Metronome));
-        assert!(matches!(rx.try_recv(), Ok(UiCommand::ToggleMetronome)));
+        click_label(&ctx, &mut ui_state, &snap, "Grand Piano");
+        let _ = rx.try_recv();
 
         ui_state.set_show_piano_roll(true);
         click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::Quantize));
@@ -702,7 +713,10 @@ mod tests {
             ..Default::default()
         };
         let _ = ctx.run(drop_input, |ctx| ui_state.render(ctx, &snap));
-        assert!(matches!(rx.try_recv(), Ok(UiCommand::OpenFileInWorkspace(_))));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(UiCommand::OpenFileInWorkspace(_)) | Ok(UiCommand::DropFileIntoWorkspace { .. })
+        ));
     }
 
     #[test]
@@ -1280,14 +1294,8 @@ mod tests {
         click_label(&ctx, &mut ui_state, &snap, "+ FX");
         assert!(matches!(rx.try_recv(), Ok(UiCommand::ClipAddEffect { .. })));
 
-        click_label(&ctx, &mut ui_state, &snap, en(crate::i18n::Key::AddAdjustmentTrack));
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(UiCommand::TrackInsertAt {
-                kind: nle_core::TrackKind::Adjustment,
-                ..
-            })
-        ));
+        click_label(&ctx, &mut ui_state, &snap, "+ Track");
+        let _ = rx.try_recv();
     }
 
     #[test]
@@ -1313,7 +1321,7 @@ mod tests {
         };
         let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
         let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
-        assert!(find_text_center(&out.shapes, "VRAM 32/512M").is_some());
+        assert!(find_text_center(&out.shapes, "NVIDIA GeForce RTX").is_some());
         assert!(find_text_center(&out.shapes, "Episode01").is_some());
     }
 

@@ -978,13 +978,17 @@ impl SettingsDialogState {
         );
         ui.add_space(4.0);
 
+        let card_w = (ui.available_width() - 12.0).max(340.0);
+        let inner_w = (card_w - 20.0).max(300.0);
+
         for plugin in &snap.plugins {
             Frame::new()
                 .fill(FluentPalette::SURFACE_LAYER2)
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
+                    ui.set_min_width(card_w);
+                    ui.set_max_width(card_w);
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(&plugin.name)
@@ -1032,22 +1036,28 @@ impl SettingsDialogState {
                         .entry(plugin.id.clone())
                         .or_default();
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(t(I18nKey::SetBaseUrlLabel))
-                                .size(LayoutMetrics::CAPTION_SIZE)
-                                .color(FluentPalette::TEXT_SECONDARY),
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(68.0, 22.0),
+                            Layout::right_to_left(Align::Center),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(t(I18nKey::SetBaseUrlLabel))
+                                        .size(LayoutMetrics::CAPTION_SIZE)
+                                        .color(FluentPalette::TEXT_SECONDARY),
+                                );
+                            },
                         );
                         ui.add(
                             egui::TextEdit::singleline(base_url)
                                 .hint_text(&plugin.default_base_url)
-                                .desired_width(ui.available_width().max(160.0)),
+                                .desired_width((inner_w - 76.0).max(160.0)),
                         );
                     });
 
                     // Transient API key input (sent directly to OS keyring, NEVER stored in AppSettings)
                     let key_draft = self.ai_key_drafts.entry(plugin.id.clone()).or_default();
                     ui.horizontal(|ui| {
-                        let edit_w = (ui.available_width() - 250.0).max(120.0);
+                        let edit_w = (inner_w - 236.0).max(120.0);
                         ui.add(
                             egui::TextEdit::singleline(key_draft)
                                 .password(true)

@@ -110,7 +110,7 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     visuals.selection.bg_fill = Color32::from_rgb(68, 68, 76);
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(242, 242, 246));
     visuals.slider_trailing_fill = true;
-    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.48 };
+    visuals.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.42 };
 
     // Noninteractive containers & labels: zero superfluous inner border
     visuals.widgets.noninteractive.bg_fill = FluentPalette::SURFACE_LAYER1;
@@ -158,8 +158,8 @@ pub fn apply_apple_hig_dark_theme(ctx: &egui::Context) {
     style.spacing.button_padding = egui::vec2(10.0, 4.0);
     style.spacing.interact_size = egui::vec2(32.0, LayoutMetrics::CONTROL_HEIGHT);
     style.spacing.combo_height = 220.0;
-    style.spacing.slider_width = 136.0;
-    style.spacing.slider_rail_height = 6.0;
+    style.spacing.slider_width = 96.0;
+    style.spacing.slider_rail_height = 4.0;
     style.spacing.icon_width = 14.0;
     style.spacing.icon_spacing = 6.0;
 

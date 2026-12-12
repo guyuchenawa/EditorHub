@@ -76,6 +76,11 @@ pub fn install_system_fonts(ctx: &egui::Context) {
 fn insert_face(fonts: &mut FontDefinitions, face: Face) {
     let mut data = FontData::from_owned(face.bytes);
     data.index = face.index;
+    // Calibrate Consolas baseline against Microsoft YaHei UI / Segoe UI so mixed CJK + monospace
+    // badges and status readouts sit on the exact same visual horizontal center.
+    if face.name == "nle_mono" {
+        data.tweak.y_offset_factor = 0.10;
+    }
     fonts.font_data.insert(face.name, Arc::new(data));
 }
 

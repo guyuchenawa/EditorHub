@@ -118,5 +118,23 @@ This repository permanently enforces a dual-IDE collaborative engineering model 
 ### 6.4 High-Frequency Checkpoint & Quota-Exhaustion Auto-Failover
 - The `active_lead` MUST commit a verifiable checkpoint (`wip(checkpoint)` or clean atomic feature commit) every **5–10 minutes** (or after each compilable sub-step) and refresh root **`HANDOFF_STATE.json`** (`last_checkpoint_commit`, `last_heartbeat_utc`, `next_exact_action`) via `scripts/update_handoff_state.ps1` (which simultaneously broadcasts to Agent Hub).
 - **Automatic Failover Trigger**: If `antigravity-lead` hits a quota warning, gets stuck fixing the same error **3 consecutive times**, or its `last_heartbeat_utc` exceeds **`lease_timeout_minutes` (10 minutes)** while `status` is `RUNNING` / `QUOTA_LOW` / `HANDOFF_READY`:
+- `cursor-partner` automatically promotes to `acting-lead`, checks out `feat/cursor-takeover` from the latest Checkpoint, unlocks full write permissions, and continues the roadmap until receiving `RECLAIM_REQUEST`.
+
+---
+
+## 7. Typography Baseline, Mixed CJK/Monospace Alignment & Layout Discipline
+
+1. **Mixed CJK / Monospace Baseline Calibration**:
+   - In `crates/nle-ui/src/fonts.rs`, `nle_mono` (`consola.ttf`) MUST apply a calibrated `FontTweak.y_offset_factor` so monospace digits/badges align horizontally on the same visual center as `Microsoft YaHei UI` / `Segoe UI` proportional text.
+2. **Exact Vertical Centering in Pills & Buttons**:
+   - Custom painted badges, pills, and buttons (`inline_pill_badge`, `secondary_button`, `primary_cta_button`, toolbar chips) MUST center text vertically using `rect.center().y - galley.rect.center().y` (never `rect.center().y - galley.size().y * 0.5`) and use `Align::Center` inside horizontal rows.
+3. **No Duplicate Stacked Tooltips**:
+   - Never attach `.on_hover_text(...)` to both an outer `Frame` and its inner `Label` (causes duplicate stacked tooltip popups).
+4. **Strict Root Panel Order & Central Canvas Protection**:
+   - Root `egui::Context` panel registration MUST follow `TopBottomPanel::top` -> `TopBottomPanel::bottom` -> `SidePanel::left` -> `SidePanel::right` -> `CentralPanel::default`.
+   - Central monitor/canvas MUST preserve `>= 42%` width at `>= 1280px` viewport widths.
+5. **Strict Workspace Purity & Monochrome Solid Dark UI**:
+   - Video / Audio / Picture / Encoder toolbars MUST only display controls belonging to that mode; all AI features are consolidated into one unified expandable `AI` entry.
+   - Maintain 100% pure monochrome black/gray solid dark surfaces (zero blue chrome, zero Liquid Glass, zero Emoji) and compact rectangular sliders.
   1. `cursor-partner` automatically promotes to **`acting-lead`**, creates/checks out **`feat/cursor-takeover`** from `last_checkpoint_commit`, unlocks full-repository write permissions, and continues from `next_exact_action`.
   2. When `antigravity-lead` recovers, it sends `RECLAIM_REQUEST`; `cursor-partner` commits its clean checkpoint and returns control smoothly per [docs/AGENT_HUB_PROTOCOL.md](../../docs/AGENT_HUB_PROTOCOL.md).

@@ -120,6 +120,15 @@ pub struct VramPoolView {
     pub reuse_pct: f32,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GpuInfoView {
+    pub adapter_name: String,
+    pub backend: String,
+    pub vram_used_mb: f32,
+    pub vram_total_mb: f32,
+    pub is_hardware: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EncoderQueueJobView {
     pub job_id: u64,
@@ -268,6 +277,9 @@ pub struct UiSnapshot {
     pub audio_waveform_peaks: Vec<f32>,
     pub proxy_playback_enabled: bool,
     pub vram_pool: VramPoolView,
+    pub gpu_info: GpuInfoView,
+    pub local_subtitle_model_path: String,
+    pub active_midi_preset: u32,
     pub onnx_enabled: bool,
     pub models: Vec<ModelEntryView>,
     pub vst3_plugins: Vec<Vst3EntryView>,
@@ -520,6 +532,10 @@ pub enum UiCommand {
     SelectMidiInputDevice {
         device_index: Option<u32>,
     },
+    SelectMidiInstrumentPreset {
+        preset_index: u32,
+    },
+    SelectLocalSubtitleModel,
     BounceMidiClipToAudio {
         clip_id: ClipId,
     },
@@ -605,6 +621,10 @@ pub enum UiCommand {
     OpenRecentProject(PathBuf),
     RemoveRecentProject(PathBuf),
     OpenFileInWorkspace(PathBuf),
+    DropFileIntoWorkspace {
+        path: PathBuf,
+        target_mode: WorkspaceMode,
+    },
     CreateDemoProject,
     EncoderAddFileJob {
         input_path: PathBuf,

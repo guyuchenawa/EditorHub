@@ -583,7 +583,10 @@ pub fn inline_pill_badge(ui: &mut Ui, text: &str, text_color: Color32) {
     ui.painter()
         .rect_filled(rect, CornerRadius::same(4), FluentPalette::SURFACE_LAYER2);
     ui.painter().galley(
-        Pos2::new(rect.left() + 6.0, rect.center().y - galley.size().y * 0.5),
+        Pos2::new(
+            rect.center().x - galley.rect.center().x,
+            rect.center().y - galley.rect.center().y,
+        ),
         galley,
         text_color,
     );
