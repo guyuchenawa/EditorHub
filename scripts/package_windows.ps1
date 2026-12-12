@@ -144,6 +144,11 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $stubExe)) {
         throw "Failed to compile C++20 SFX stub"
     }
+    $selfTest = Start-Process -FilePath $stubExe -ArgumentList "--self-test" -Wait -PassThru
+    if ($selfTest.ExitCode -ne 0) {
+        throw "SFX installer checkbox/script self-test failed with exit code $($selfTest.ExitCode)"
+    }
+    Write-Host "      SFX installer checkbox & script self-test PASSED."
 
     $setupExe = Join-Path $versionDir "EditorHub-$Version-win64-Setup.exe"
     if (Test-Path $setupExe) { Remove-Item -Force $setupExe }

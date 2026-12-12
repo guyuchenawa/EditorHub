@@ -67,6 +67,7 @@ enum ControlId : int {
     IDC_BROWSE_BTN = 102,
     IDC_CHK_DESKTOP = 103,
     IDC_CHK_STARTMENU = 104,
+    IDC_CHK_ASSOC_PROJ = 105,
     IDC_STATUS_LABEL = 106,
     IDC_CHK_LAUNCH = 107,
     IDC_BTN_PRIMARY = 108,
@@ -86,6 +87,7 @@ struct InstallOptions {
     std::filesystem::path install_dir;
     bool create_desktop_shortcut = true;
     bool create_start_menu = true;
+    bool associate_proj = true;
     bool launch_after = true;
     bool silent = false;
     bool is_upgrade = false;
@@ -264,6 +266,64 @@ void launch_installed_app(const std::filesystem::path& install_dir) {
     }
 }
 
+std::wstring build_post_install_ps_script(
+    const InstallOptions& opts,
+    const std::filesystem::path& app_exe,
+    const std::filesystem::path& uninstall_cmd,
+    bool upgrading) {
+    const std::wstring app_ps = escape_ps_single_quoted(app_exe.wstring());
+    const std::wstring dir_ps = escape_ps_single_quoted(opts.install_dir.wstring());
+    const std::wstring un_ps = escape_ps_single_quoted(uninstall_cmd.wstring());
+
+    std::wstring ps_body = L"$ws = New-Object -ComObject WScript.Shell; ";
+    if (opts.create_desktop_shortcut) {
+        ps_body +=
+            L"$desk = [Environment]::GetFolderPath('Desktop'); "
+            L"$lnk = $ws.CreateShortcut($desk + '\\EditorHub.lnk'); "
+            L"$lnk.TargetPath = '" + app_ps + L"'; "
+            L"$lnk.WorkingDirectory = '" + dir_ps + L"'; "
+            L"$lnk.Save(); ";
+    }
+    if (opts.create_start_menu) {
+        ps_body +=
+            L"$smDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'EditorHub'; "
+            L"New-Item -ItemType Directory -Force -Path $smDir | Out-Null; "
+            L"$smLnk = $ws.CreateShortcut((Join-Path $smDir 'EditorHub.lnk')); "
+            L"$smLnk.TargetPath = '" + app_ps + L"'; "
+            L"$smLnk.WorkingDirectory = '" + dir_ps + L"'; "
+            L"$smLnk.Save(); "
+            L"$unLnk = $ws.CreateShortcut((Join-Path $smDir 'Uninstall EditorHub.lnk')); "
+            L"$unLnk.TargetPath = '" + un_ps + L"'; "
+            L"$unLnk.WorkingDirectory = '" + dir_ps + L"'; "
+            L"$unLnk.Save(); ";
+    }
+    if (opts.associate_proj) {
+        ps_body +=
+            L"$extKey = 'HKCU:\\Software\\Classes\\.proj'; "
+            L"New-Item -Path $extKey -Force | Out-Null; "
+            L"Set-ItemProperty -Path $extKey -Name '(default)' -Value 'EditorHub.Project'; "
+            L"$progKey = 'HKCU:\\Software\\Classes\\EditorHub.Project'; "
+            L"New-Item -Path ($progKey + '\\DefaultIcon') -Force | Out-Null; "
+            L"Set-ItemProperty -Path ($progKey + '\\DefaultIcon') -Name '(default)' -Value '" + app_ps + L",0'; "
+            L"New-Item -Path ($progKey + '\\shell\\open\\command') -Force | Out-Null; "
+            L"Set-ItemProperty -Path ($progKey + '\\shell\\open\\command') -Name '(default)' -Value ('\"' + '" + app_ps + L"' + '\" \"%1\"'); ";
+    }
+    if (opts.create_start_menu || upgrading) {
+        ps_body +=
+            L"$reg = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EditorHub'; "
+            L"New-Item -Path $reg -Force | Out-Null; "
+            L"Set-ItemProperty -Path $reg -Name 'DisplayName' -Value 'EditorHub'; "
+            L"Set-ItemProperty -Path $reg -Name 'DisplayVersion' -Value '" + std::wstring(kVersionW) + L"'; "
+            L"Set-ItemProperty -Path $reg -Name 'Publisher' -Value 'EditorHub'; "
+            L"Set-ItemProperty -Path $reg -Name 'InstallLocation' -Value '" + dir_ps + L"'; "
+            L"Set-ItemProperty -Path $reg -Name 'DisplayIcon' -Value '" + app_ps + L"'; "
+            L"Set-ItemProperty -Path $reg -Name 'UninstallString' -Value 'cmd.exe /c \\\"" + un_ps + L"\\\"'; "
+            L"Set-ItemProperty -Path $reg -Name 'NoModify' -Type DWord -Value 1; "
+            L"Set-ItemProperty -Path $reg -Name 'NoRepair' -Type DWord -Value 1;";
+    }
+    return ps_body;
+}
+
 using ProgressCallback = std::function<void(int pct, const std::wstring& status)>;
 
 int perform_install(
@@ -379,48 +439,10 @@ int perform_install(
         }
     }
 
-    if (opts.create_desktop_shortcut || opts.create_start_menu || upgrading) {
+    if (opts.create_desktop_shortcut || opts.create_start_menu || opts.associate_proj || upgrading) {
         emit(92, tr(L"正在创建快捷方式...", L"Creating shortcuts & registering application..."));
-        const std::wstring app_ps = escape_ps_single_quoted(app_exe.wstring());
-        const std::wstring dir_ps = escape_ps_single_quoted(opts.install_dir.wstring());
-        const std::wstring un_ps = escape_ps_single_quoted(uninstall_cmd.wstring());
-
-        std::wstring ps_body = L"$ws = New-Object -ComObject WScript.Shell; ";
-        if (opts.create_desktop_shortcut) {
-            ps_body +=
-                L"$desk = [Environment]::GetFolderPath('Desktop'); "
-                L"$lnk = $ws.CreateShortcut($desk + '\\EditorHub.lnk'); "
-                L"$lnk.TargetPath = '" + app_ps + L"'; "
-                L"$lnk.WorkingDirectory = '" + dir_ps + L"'; "
-                L"$lnk.Save(); ";
-        }
-        if (opts.create_start_menu) {
-            ps_body +=
-                L"$smDir = Join-Path ([Environment]::GetFolderPath('Programs')) 'EditorHub'; "
-                L"New-Item -ItemType Directory -Force -Path $smDir | Out-Null; "
-                L"$smLnk = $ws.CreateShortcut((Join-Path $smDir 'EditorHub.lnk')); "
-                L"$smLnk.TargetPath = '" + app_ps + L"'; "
-                L"$smLnk.WorkingDirectory = '" + dir_ps + L"'; "
-                L"$smLnk.Save(); "
-                L"$unLnk = $ws.CreateShortcut((Join-Path $smDir 'Uninstall EditorHub.lnk')); "
-                L"$unLnk.TargetPath = '" + un_ps + L"'; "
-                L"$unLnk.WorkingDirectory = '" + dir_ps + L"'; "
-                L"$unLnk.Save(); ";
-        }
-        if (opts.create_start_menu || upgrading) {
-            ps_body +=
-                L"$reg = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EditorHub'; "
-                L"New-Item -Path $reg -Force | Out-Null; "
-                L"Set-ItemProperty -Path $reg -Name 'DisplayName' -Value 'EditorHub'; "
-                L"Set-ItemProperty -Path $reg -Name 'DisplayVersion' -Value '" + std::wstring(kVersionW) + L"'; "
-                L"Set-ItemProperty -Path $reg -Name 'Publisher' -Value 'EditorHub'; "
-                L"Set-ItemProperty -Path $reg -Name 'InstallLocation' -Value '" + dir_ps + L"'; "
-                L"Set-ItemProperty -Path $reg -Name 'DisplayIcon' -Value '" + app_ps + L"'; "
-                L"Set-ItemProperty -Path $reg -Name 'UninstallString' -Value 'cmd.exe /c \\\"" + un_ps + L"\\\"'; "
-                L"Set-ItemProperty -Path $reg -Name 'NoModify' -Type DWord -Value 1; "
-                L"Set-ItemProperty -Path $reg -Name 'NoRepair' -Type DWord -Value 1;";
-        }
-
+        const std::wstring ps_body =
+            build_post_install_ps_script(opts, app_exe, uninstall_cmd, upgrading);
         const std::wstring ps_cmd =
             L"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \"" + ps_body + L"\"";
         run_hidden_cmd(ps_cmd);
@@ -449,6 +471,7 @@ struct WizardState {
     HWND h_browse_btn = nullptr;
     HWND h_chk_desktop = nullptr;
     HWND h_chk_startmenu = nullptr;
+    HWND h_chk_assoc_proj = nullptr;
     HWND h_status_label = nullptr;
     HWND h_done_path = nullptr;
     HWND h_chk_launch = nullptr;
@@ -512,6 +535,7 @@ void apply_wizard_page(HWND hwnd, WizardState* st, WizardPage next_page) {
     set_ctrl_visible(st->h_browse_btn, is_opts);
     set_ctrl_visible(st->h_chk_desktop, is_opts);
     set_ctrl_visible(st->h_chk_startmenu, is_opts);
+    set_ctrl_visible(st->h_chk_assoc_proj, is_opts);
 
     set_ctrl_visible(st->h_status_label, is_inst);
 
@@ -605,10 +629,6 @@ void start_install_worker(HWND hwnd, WizardState* st) {
 
     st->opts.install_dir = std::filesystem::path(dir_str);
     detect_existing_installation(st->opts, false);
-    st->opts.create_desktop_shortcut =
-        (SendMessageW(st->h_chk_desktop, BM_GETCHECK, 0, 0) == BST_CHECKED);
-    st->opts.create_start_menu =
-        (SendMessageW(st->h_chk_startmenu, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
     st->progress_pct = 0;
     SetWindowTextW(st->h_status_label, tr(L"正在准备...", L"Starting..."));
@@ -688,10 +708,48 @@ void draw_owner_button(const DRAWITEMSTRUCT* dis, WizardState* st, bool is_prima
     SelectObject(hdc, old_f);
 }
 
+bool checkbox_state_for_id(const WizardState* st, int ctl_id) {
+    if (!st) return false;
+    switch (ctl_id) {
+        case IDC_CHK_DESKTOP: return st->opts.create_desktop_shortcut;
+        case IDC_CHK_STARTMENU: return st->opts.create_start_menu;
+        case IDC_CHK_ASSOC_PROJ: return st->opts.associate_proj;
+        case IDC_CHK_LAUNCH: return st->opts.launch_after;
+        default: return false;
+    }
+}
+
+bool toggle_checkbox_for_id(WizardState* st, int ctl_id) {
+    if (!st) return false;
+    switch (ctl_id) {
+        case IDC_CHK_DESKTOP:
+            st->opts.create_desktop_shortcut = !st->opts.create_desktop_shortcut;
+            return true;
+        case IDC_CHK_STARTMENU:
+            st->opts.create_start_menu = !st->opts.create_start_menu;
+            return true;
+        case IDC_CHK_ASSOC_PROJ:
+            st->opts.associate_proj = !st->opts.associate_proj;
+            return true;
+        case IDC_CHK_LAUNCH:
+            st->opts.launch_after = !st->opts.launch_after;
+            return true;
+        default:
+            return false;
+    }
+}
+
 void draw_owner_checkbox(const DRAWITEMSTRUCT* dis, WizardState* st) {
     HDC hdc = dis->hDC;
     RECT rc = dis->rcItem;
-    const bool checked = (SendMessageW(dis->hwndItem, BM_GETCHECK, 0, 0) == BST_CHECKED);
+    const bool checked = checkbox_state_for_id(st, static_cast<int>(dis->CtlID));
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(dis->hwndItem, &pt);
+    RECT client_rc{};
+    GetClientRect(dis->hwndItem, &client_rc);
+    const bool hovered = PtInRect(&client_rc, pt) != 0;
 
     HBRUSH bg_br = CreateSolidBrush(COL_BG);
     FillRect(hdc, &rc, bg_br);
@@ -700,7 +758,11 @@ void draw_owner_checkbox(const DRAWITEMSTRUCT* dis, WizardState* st) {
     const int box_sz = st->sx(16);
     const int box_y = (rc.bottom - rc.top - box_sz) / 2;
     RECT box{rc.left, box_y, rc.left + box_sz, box_y + box_sz};
-    draw_round_rect(hdc, box, st->sx(4), checked ? COL_BTN_PRI : COL_INPUT_BG, checked ? COL_BORDER_PRI : COL_BORDER);
+    const COLORREF box_fill = checked
+        ? (hovered ? COL_BTN_PRI_HOV : COL_BTN_PRI)
+        : (hovered ? COL_BTN_SEC_HOV : COL_INPUT_BG);
+    const COLORREF box_border = (checked || hovered) ? COL_BORDER_PRI : COL_BORDER;
+    draw_round_rect(hdc, box, st->sx(4), box_fill, box_border);
 
     if (checked) {
         HPEN chk_pen = CreatePen(PS_SOLID, std::max(2, st->sx(2)), COL_TEXT_PRI);
@@ -803,23 +865,24 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             st->h_chk_desktop = CreateWindowExW(
                 0, L"BUTTON", tr(L"创建桌面快捷方式", L"Create Desktop shortcut"),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW,
-                pad_x, st->sx(242), st->sx(360), st->sx(24),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                pad_x, st->sx(238), st->sx(360), st->sx(24),
                 hwnd, reinterpret_cast<HMENU>(IDC_CHK_DESKTOP), cs->hInstance, nullptr);
             set_font(st->h_chk_desktop, st->font_normal);
-            SendMessageW(
-                st->h_chk_desktop, BM_SETCHECK,
-                st->opts.create_desktop_shortcut ? BST_CHECKED : BST_UNCHECKED, 0);
 
             st->h_chk_startmenu = CreateWindowExW(
                 0, L"BUTTON", tr(L"创建开始菜单快捷方式与卸载入口", L"Create Start Menu shortcuts && Uninstall entry"),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW,
-                pad_x, st->sx(272), st->sx(440), st->sx(24),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                pad_x, st->sx(266), st->sx(440), st->sx(24),
                 hwnd, reinterpret_cast<HMENU>(IDC_CHK_STARTMENU), cs->hInstance, nullptr);
             set_font(st->h_chk_startmenu, st->font_normal);
-            SendMessageW(
-                st->h_chk_startmenu, BM_SETCHECK,
-                st->opts.create_start_menu ? BST_CHECKED : BST_UNCHECKED, 0);
+
+            st->h_chk_assoc_proj = CreateWindowExW(
+                0, L"BUTTON", tr(L"关联 .proj 工程文件", L"Associate .proj project files"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                pad_x, st->sx(294), st->sx(360), st->sx(24),
+                hwnd, reinterpret_cast<HMENU>(IDC_CHK_ASSOC_PROJ), cs->hInstance, nullptr);
+            set_font(st->h_chk_assoc_proj, st->font_normal);
 
             // Page 2: Installing
             st->h_status_label = CreateWindowExW(
@@ -839,13 +902,10 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             st->h_chk_launch = CreateWindowExW(
                 0, L"BUTTON", tr(L"立即启动 EditorHub", L"Launch EditorHub now"),
-                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW,
+                WS_CHILD | WS_TABSTOP | BS_OWNERDRAW,
                 pad_x, st->sx(252), st->sx(300), st->sx(24),
                 hwnd, reinterpret_cast<HMENU>(IDC_CHK_LAUNCH), cs->hInstance, nullptr);
             set_font(st->h_chk_launch, st->font_normal);
-            SendMessageW(
-                st->h_chk_launch, BM_SETCHECK,
-                st->opts.launch_after ? BST_CHECKED : BST_UNCHECKED, 0);
 
             // Footer buttons
             st->h_btn_primary = CreateWindowExW(
@@ -896,7 +956,8 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 draw_owner_button(dis, st, false);
                 return TRUE;
             }
-            if (dis->CtlID == IDC_CHK_DESKTOP || dis->CtlID == IDC_CHK_STARTMENU || dis->CtlID == IDC_CHK_LAUNCH) {
+            if (dis->CtlID == IDC_CHK_DESKTOP || dis->CtlID == IDC_CHK_STARTMENU ||
+                dis->CtlID == IDC_CHK_ASSOC_PROJ || dis->CtlID == IDC_CHK_LAUNCH) {
                 draw_owner_checkbox(dis, st);
                 return TRUE;
             }
@@ -1078,6 +1139,13 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND: {
             if (!st) break;
             const int id = LOWORD(wp);
+            if (toggle_checkbox_for_id(st, id)) {
+                HWND h_ctl = reinterpret_cast<HWND>(lp);
+                if (h_ctl) {
+                    InvalidateRect(h_ctl, nullptr, FALSE);
+                }
+                return 0;
+            }
             if (id == IDC_BROWSE_BTN) {
                 browse_for_install_folder(hwnd, st);
                 return 0;
@@ -1086,8 +1154,7 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (st->page == WizardPage::Options) {
                     start_install_worker(hwnd, st);
                 } else if (st->page == WizardPage::Complete) {
-                    const bool want_launch = st->install_succeeded &&
-                        (SendMessageW(st->h_chk_launch, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                    const bool want_launch = st->install_succeeded && st->opts.launch_after;
                     if (want_launch) {
                         launch_installed_app(st->opts.install_dir);
                     }
@@ -1163,6 +1230,43 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 } // namespace
 
+int run_installer_self_test() {
+    WizardState st;
+    st.opts.install_dir = L"C:\\Temp\\EditorHubTest";
+    if (!checkbox_state_for_id(&st, IDC_CHK_DESKTOP) ||
+        !checkbox_state_for_id(&st, IDC_CHK_STARTMENU) ||
+        !checkbox_state_for_id(&st, IDC_CHK_ASSOC_PROJ) ||
+        !checkbox_state_for_id(&st, IDC_CHK_LAUNCH)) {
+        return 21;
+    }
+    for (int id : {IDC_CHK_DESKTOP, IDC_CHK_STARTMENU, IDC_CHK_ASSOC_PROJ, IDC_CHK_LAUNCH}) {
+        if (!toggle_checkbox_for_id(&st, id) || checkbox_state_for_id(&st, id)) {
+            return 22;
+        }
+        if (!toggle_checkbox_for_id(&st, id) || !checkbox_state_for_id(&st, id)) {
+            return 23;
+        }
+    }
+    const std::filesystem::path app_exe = st.opts.install_dir / L"EditorHub.exe";
+    const std::filesystem::path un_cmd = st.opts.install_dir / L"Uninstall.cmd";
+    const std::wstring ps_all = build_post_install_ps_script(st.opts, app_exe, un_cmd, false);
+    if (ps_all.find(L"Desktop") == std::wstring::npos ||
+        ps_all.find(L"Programs") == std::wstring::npos ||
+        ps_all.find(L"EditorHub.Project") == std::wstring::npos) {
+        return 24;
+    }
+    st.opts.create_desktop_shortcut = false;
+    st.opts.create_start_menu = false;
+    st.opts.associate_proj = false;
+    const std::wstring ps_none = build_post_install_ps_script(st.opts, app_exe, un_cmd, false);
+    if (ps_none.find(L"Desktop") != std::wstring::npos ||
+        ps_none.find(L"Programs") != std::wstring::npos ||
+        ps_none.find(L"EditorHub.Project") != std::wstring::npos) {
+        return 25;
+    }
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
     enable_per_monitor_dpi();
 
@@ -1172,10 +1276,13 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
     InstallOptions opts;
     bool has_install_dir_arg = false;
     bool has_no_launch_arg = false;
+    bool self_test = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
-        if (arg == L"--silent" || arg == L"/S" || arg == L"/s") {
+        if (arg == L"--self-test") {
+            self_test = true;
+        } else if (arg == L"--silent" || arg == L"/S" || arg == L"/s") {
             opts.silent = true;
         } else if (arg == L"--no-launch") {
             opts.launch_after = false;
@@ -1190,6 +1297,9 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
     }
     if (argv) {
         LocalFree(argv);
+    }
+    if (self_test) {
+        return run_installer_self_test();
     }
 
     if (opts.install_dir.empty()) {
