@@ -1,10 +1,11 @@
-// Standard Native Win32 GUI Installation Wizard + Self-Extracting Installer for EditorHub.
+// Modern Dark Monochrome Win32 GUI Installation Wizard + Self-Extracting Installer for EditorHub.
 // Layout of Setup EXE: [stub.exe bytes][payload.zip bytes][uint64_t payload_size][8-byte magic "NLESFX01"]
 //
 // Interactive mode (double-click):
-//   Page 1: Welcome & Install Options (Install directory + Browse..., Desktop / Start Menu shortcuts)
-//   Page 2: Installing (Background worker thread + native Win32 progress bar + live status)
-//   Page 3: Complete (Optional "Launch EditorHub now" checkbox + Finish button)
+//   - Auto-detects existing EditorHub installation (Registry + EditorHub.exe) and switches to Upgrade Mode.
+//   - Page 1: Welcome & Install/Upgrade Options (Destination folder + Browse..., Desktop / Start Menu shortcuts)
+//   - Page 2: Installing / Upgrading (Closes running EditorHub.exe, extracts files, updates shortcuts & registry)
+//   - Page 3: Complete ("Launch EditorHub now" + Finish)
 //
 // Silent / CI automation mode:
 //   --silent | /S   or   --install-dir <dir> --no-launch [--no-shortcut]
@@ -37,17 +38,35 @@ namespace {
 
 constexpr char kMagic[8] = {'N', 'L', 'E', 'S', 'F', 'X', '0', '1'};
 constexpr wchar_t kVersionW[] = L"1.0.1";
-constexpr wchar_t kWindowClass[] = L"EditorHubSetupWizardWnd";
+constexpr wchar_t kWindowClass[] = L"EditorHubModernSetupWnd";
+constexpr wchar_t kUninstallRegKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EditorHub";
 
 constexpr UINT WM_INSTALL_PROGRESS = WM_APP + 1;
 constexpr UINT WM_INSTALL_DONE = WM_APP + 2;
+
+// Monochrome Dark Studio Palette (strictly zero blue)
+constexpr COLORREF COL_BG = RGB(20, 20, 23);           // #141417
+constexpr COLORREF COL_SURFACE = RGB(25, 25, 28);      // #19191C
+constexpr COLORREF COL_INPUT_BG = RGB(30, 30, 34);     // #1E1E22
+constexpr COLORREF COL_BTN_SEC = RGB(36, 36, 40);      // #242428
+constexpr COLORREF COL_BTN_SEC_HOV = RGB(50, 50, 58);  // #32323A
+constexpr COLORREF COL_BTN_PRI = RGB(68, 68, 76);      // #44444C
+constexpr COLORREF COL_BTN_PRI_HOV = RGB(86, 86, 96);  // #565660
+constexpr COLORREF COL_BTN_PRI_DN = RGB(54, 54, 60);   // #36363C
+constexpr COLORREF COL_BORDER = RGB(44, 44, 50);       // #2C2C32
+constexpr COLORREF COL_BORDER_PRI = RGB(112, 112, 122);// #70707A
+constexpr COLORREF COL_TEXT_PRI = RGB(235, 235, 240);  // #EBEBF0
+constexpr COLORREF COL_TEXT_SEC = RGB(150, 150, 160);  // #9696A0
+constexpr COLORREF COL_TEXT_MUTED = RGB(110, 110, 118);// #6E6E76
+constexpr COLORREF COL_PROG_FILL = RGB(220, 220, 228); // #DCDCE4
+constexpr COLORREF COL_CLOSE_HOV = RGB(196, 43, 28);   // #C42B1C
 
 enum ControlId : int {
     IDC_DIR_EDIT = 101,
     IDC_BROWSE_BTN = 102,
     IDC_CHK_DESKTOP = 103,
     IDC_CHK_STARTMENU = 104,
-    IDC_PROGRESS_BAR = 105,
     IDC_STATUS_LABEL = 106,
     IDC_CHK_LAUNCH = 107,
     IDC_BTN_PRIMARY = 108,
@@ -69,7 +88,51 @@ struct InstallOptions {
     bool create_start_menu = true;
     bool launch_after = true;
     bool silent = false;
+    bool is_upgrade = false;
+    std::wstring existing_version;
 };
+
+bool is_zh_ui() {
+    const LANGID lang = GetUserDefaultUILanguage();
+    return (lang & 0x3FF) == 0x04;
+}
+
+const wchar_t* tr(const wchar_t* zh, const wchar_t* en) {
+    return is_zh_ui() ? zh : en;
+}
+
+void enable_per_monitor_dpi() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32) {
+        using FnSetDpiCtx = BOOL(WINAPI*)(HANDLE);
+        auto fn = reinterpret_cast<FnSetDpiCtx>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "SetProcessDpiAwarenessContext")));
+        if (fn && fn(reinterpret_cast<HANDLE>(-4))) { // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            return;
+        }
+        using FnSetDpiAware = BOOL(WINAPI*)();
+        auto fn2 = reinterpret_cast<FnSetDpiAware>(
+            reinterpret_cast<void*>(GetProcAddress(user32, "SetProcessDPIAware")));
+        if (fn2) {
+            fn2();
+        }
+    }
+}
+
+void enable_win11_rounded_corners(HWND hwnd) {
+    HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) return;
+    using FnDwmSetAttr = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+    auto fn = reinterpret_cast<FnDwmSetAttr>(
+        reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")));
+    if (fn) {
+        DWORD pref = 2; // DWMWCP_ROUND
+        fn(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof(pref));
+        BOOL dark = TRUE;
+        fn(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+    }
+    FreeLibrary(dwm);
+}
 
 int run_hidden_cmd(const std::wstring& cmd_line) {
     STARTUPINFOW si{};
@@ -127,6 +190,43 @@ std::filesystem::path default_install_dir() {
     return std::filesystem::temp_directory_path() / L"EditorHub";
 }
 
+bool read_reg_string(HKEY root, const wchar_t* subkey, const wchar_t* value_name, std::wstring& out) {
+    HKEY hkey = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hkey) != ERROR_SUCCESS) {
+        return false;
+    }
+    DWORD type = 0;
+    DWORD bytes = 0;
+    LONG rc = RegQueryValueExW(hkey, value_name, nullptr, &type, nullptr, &bytes);
+    if (rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+        std::vector<wchar_t> buf(bytes / sizeof(wchar_t) + 1, L'\0');
+        rc = RegQueryValueExW(hkey, value_name, nullptr, &type, reinterpret_cast<LPBYTE>(buf.data()), &bytes);
+        if (rc == ERROR_SUCCESS) {
+            out = buf.data();
+            RegCloseKey(hkey);
+            return !out.empty();
+        }
+    }
+    RegCloseKey(hkey);
+    return false;
+}
+
+void detect_existing_installation(InstallOptions& opts, bool allow_override_dir) {
+    std::wstring reg_dir;
+    std::wstring reg_ver;
+    if (read_reg_string(HKEY_CURRENT_USER, kUninstallRegKey, L"InstallLocation", reg_dir)) {
+        std::error_code ec;
+        if (allow_override_dir && std::filesystem::exists(std::filesystem::path(reg_dir) / L"EditorHub.exe", ec)) {
+            opts.install_dir = std::filesystem::path(reg_dir);
+        }
+    }
+    if (read_reg_string(HKEY_CURRENT_USER, kUninstallRegKey, L"DisplayVersion", reg_ver)) {
+        opts.existing_version = reg_ver;
+    }
+    std::error_code ec;
+    opts.is_upgrade = std::filesystem::exists(opts.install_dir / L"EditorHub.exe", ec);
+}
+
 std::wstring escape_ps_single_quoted(const std::wstring& s) {
     std::wstring out;
     out.reserve(s.size() + 8);
@@ -176,17 +276,17 @@ int perform_install(
         }
     };
 
-    emit(5, L"Verifying installer package...");
+    emit(5, tr(L"正在校验安装包...", L"Verifying installer package..."));
     const std::filesystem::path self_path = get_self_path();
     std::ifstream in(self_path, std::ios::binary | std::ios::ate);
     if (!in.is_open()) {
-        error_out = L"Unable to open installer executable.";
+        error_out = tr(L"无法打开安装程序。", L"Unable to open installer executable.");
         return 2;
     }
 
     const std::streamoff total_size = in.tellg();
     if (total_size < 16) {
-        error_out = L"Invalid installer payload (file too small).";
+        error_out = tr(L"安装包数据无效（文件过小）。", L"Invalid installer payload (file too small).");
         return 3;
     }
 
@@ -198,24 +298,32 @@ int perform_install(
     if (std::memcmp(magic, kMagic, 8) != 0 ||
         payload_size == 0 ||
         static_cast<uint64_t>(total_size - 16) < payload_size) {
-        error_out = L"Invalid or corrupted EditorHub installer payload.";
+        error_out = tr(L"安装包已损坏或格式无效。", L"Invalid or corrupted EditorHub installer payload.");
         return 4;
     }
 
     std::error_code ec;
+    const bool upgrading = std::filesystem::exists(opts.install_dir / L"EditorHub.exe", ec);
+    if (upgrading) {
+        emit(8, tr(L"正在关闭运行中的 EditorHub...", L"Closing running EditorHub instances..."));
+        run_hidden_cmd(L"taskkill /F /IM EditorHub.exe");
+        Sleep(350);
+    }
+
     std::filesystem::create_directories(opts.install_dir, ec);
     if (ec) {
-        error_out = L"Cannot create installation folder:\n" + opts.install_dir.wstring();
+        error_out = std::wstring(tr(L"无法创建安装目录:\n", L"Cannot create installation folder:\n")) +
+                    opts.install_dir.wstring();
         return 5;
     }
 
-    emit(10, L"Preparing archive payload...");
+    emit(12, tr(L"正在准备安装数据...", L"Preparing archive payload..."));
     const std::filesystem::path temp_zip =
         std::filesystem::temp_directory_path() / L"EditorHub_payload.zip";
     {
         std::ofstream out(temp_zip, std::ios::binary | std::ios::trunc);
         if (!out.is_open()) {
-            error_out = L"Cannot write temporary extraction archive.";
+            error_out = tr(L"无法写入临时解压文件。", L"Cannot write temporary extraction archive.");
             return 6;
         }
         in.seekg(total_size - 16 - static_cast<std::streamoff>(payload_size), std::ios::beg);
@@ -227,28 +335,31 @@ int perform_install(
             in.read(chunk.data(), static_cast<std::streamsize>(to_read));
             const std::streamsize got = in.gcount();
             if (got <= 0) {
-                error_out = L"Unexpected end of file while reading payload.";
+                error_out = tr(L"读取安装包数据时发生意外中断。", L"Unexpected end of file while reading payload.");
                 return 7;
             }
             out.write(chunk.data(), got);
             remaining -= static_cast<uint64_t>(got);
             copied += static_cast<uint64_t>(got);
-            const int pct = 10 + static_cast<int>((copied * 35) / payload_size);
-            emit(pct, L"Reading embedded package...");
+            const int pct = 12 + static_cast<int>((copied * 36) / payload_size);
+            emit(pct, tr(L"正在读取内置组件包...", L"Reading embedded package..."));
         }
     }
 
-    emit(50, L"Extracting EditorHub files and FFmpeg runtime...");
+    emit(52, upgrading
+        ? tr(L"正在覆盖升级 EditorHub 与 FFmpeg 运行库...", L"Upgrading EditorHub files and FFmpeg runtime...")
+        : tr(L"正在解压 EditorHub 与 FFmpeg 运行库...", L"Extracting EditorHub files and FFmpeg runtime..."));
     const std::wstring extract_cmd =
         L"tar.exe -xf \"" + temp_zip.wstring() + L"\" -C \"" + opts.install_dir.wstring() + L"\"";
     const int tar_rc = run_hidden_cmd(extract_cmd);
     std::filesystem::remove(temp_zip, ec);
     if (tar_rc != 0) {
-        error_out = L"Failed to extract EditorHub files to:\n" + opts.install_dir.wstring();
+        error_out = std::wstring(tr(L"解压文件失败:\n", L"Failed to extract EditorHub files to:\n")) +
+                    opts.install_dir.wstring();
         return 8;
     }
 
-    emit(82, L"Creating uninstaller...");
+    emit(84, tr(L"正在更新卸载程序与系统注册信息...", L"Updating uninstaller and registry..."));
     const std::filesystem::path app_exe = opts.install_dir / L"EditorHub.exe";
     const std::filesystem::path uninstall_cmd = opts.install_dir / L"Uninstall.cmd";
     {
@@ -268,8 +379,8 @@ int perform_install(
         }
     }
 
-    if (opts.create_desktop_shortcut || opts.create_start_menu) {
-        emit(90, L"Creating shortcuts & registering application...");
+    if (opts.create_desktop_shortcut || opts.create_start_menu || upgrading) {
+        emit(92, tr(L"正在创建快捷方式...", L"Creating shortcuts & registering application..."));
         const std::wstring app_ps = escape_ps_single_quoted(app_exe.wstring());
         const std::wstring dir_ps = escape_ps_single_quoted(opts.install_dir.wstring());
         const std::wstring un_ps = escape_ps_single_quoted(uninstall_cmd.wstring());
@@ -294,7 +405,10 @@ int perform_install(
                 L"$unLnk = $ws.CreateShortcut((Join-Path $smDir 'Uninstall EditorHub.lnk')); "
                 L"$unLnk.TargetPath = '" + un_ps + L"'; "
                 L"$unLnk.WorkingDirectory = '" + dir_ps + L"'; "
-                L"$unLnk.Save(); "
+                L"$unLnk.Save(); ";
+        }
+        if (opts.create_start_menu || upgrading) {
+            ps_body +=
                 L"$reg = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EditorHub'; "
                 L"New-Item -Path $reg -Force | Out-Null; "
                 L"Set-ItemProperty -Path $reg -Name 'DisplayName' -Value 'EditorHub'; "
@@ -312,16 +426,22 @@ int perform_install(
         run_hidden_cmd(ps_cmd);
     }
 
-    emit(100, L"Installation complete!");
+    emit(100, upgrading ? tr(L"升级完成！", L"Upgrade complete!") : tr(L"安装完成！", L"Installation complete!"));
     return 0;
 }
 
 struct WizardState {
     InstallOptions opts;
     WizardPage page = WizardPage::Options;
+    UINT dpi = 96;
+
     HFONT font_normal = nullptr;
     HFONT font_bold = nullptr;
     HFONT font_title = nullptr;
+    HFONT font_small = nullptr;
+    HBRUSH br_bg = nullptr;
+    HBRUSH br_surface = nullptr;
+    HBRUSH br_input = nullptr;
 
     HWND h_body_desc = nullptr;
     HWND h_dir_label = nullptr;
@@ -329,24 +449,54 @@ struct WizardState {
     HWND h_browse_btn = nullptr;
     HWND h_chk_desktop = nullptr;
     HWND h_chk_startmenu = nullptr;
-    HWND h_progress = nullptr;
     HWND h_status_label = nullptr;
     HWND h_done_path = nullptr;
     HWND h_chk_launch = nullptr;
     HWND h_btn_primary = nullptr;
     HWND h_btn_cancel = nullptr;
 
+    int progress_pct = 0;
+    bool hover_min = false;
+    bool hover_close = false;
+
     std::mutex mu;
     std::wstring pending_status;
     std::wstring error_message;
     std::thread worker;
-    bool worker_started = false;
     bool install_succeeded = false;
+
+    int sx(int px) const { return MulDiv(px, static_cast<int>(dpi), 96); }
 };
 
 void set_ctrl_visible(HWND h, bool show) {
     if (h) {
         ShowWindow(h, show ? SW_SHOW : SW_HIDE);
+    }
+}
+
+void update_mode_copy(WizardState* st) {
+    if (st->opts.is_upgrade) {
+        std::wstring desc = tr(
+            L"检测到本机已安装 EditorHub",
+            L"Existing EditorHub installation detected");
+        if (!st->opts.existing_version.empty()) {
+            desc += L" (v" + st->opts.existing_version + L")";
+        }
+        desc += tr(
+            L"。\r\n点击“立即升级”将原地更新至 v1.0.1，保留现有工程、设置与密钥。",
+            L".\r\nClick Upgrade Now to update in place to v1.0.1 while preserving projects and settings.");
+        SetWindowTextW(st->h_body_desc, desc.c_str());
+        if (st->page == WizardPage::Options) {
+            SetWindowTextW(st->h_btn_primary, tr(L"立即升级", L"Upgrade Now"));
+        }
+    } else {
+        SetWindowTextW(
+            st->h_body_desc,
+            tr(L"将 EditorHub（视频剪辑、音频与 MIDI、图像工作室、批量转码）安装到您的电脑。\r\n选择安装目录后点击“立即安装”。",
+               L"Install EditorHub (Video, Audio & MIDI, Picture Studio, Batch Encoder) on your computer.\r\nChoose the destination folder and click Install Now."));
+        if (st->page == WizardPage::Options) {
+            SetWindowTextW(st->h_btn_primary, tr(L"立即安装", L"Install Now"));
+        }
     }
 }
 
@@ -363,31 +513,37 @@ void apply_wizard_page(HWND hwnd, WizardState* st, WizardPage next_page) {
     set_ctrl_visible(st->h_chk_desktop, is_opts);
     set_ctrl_visible(st->h_chk_startmenu, is_opts);
 
-    set_ctrl_visible(st->h_progress, is_inst);
     set_ctrl_visible(st->h_status_label, is_inst);
 
     set_ctrl_visible(st->h_done_path, is_done);
     set_ctrl_visible(st->h_chk_launch, is_done && st->install_succeeded);
 
     if (is_opts) {
-        SetWindowTextW(st->h_btn_primary, L"Install");
+        update_mode_copy(st);
         EnableWindow(st->h_btn_primary, TRUE);
         EnableWindow(st->h_btn_cancel, TRUE);
-        SetWindowTextW(st->h_btn_cancel, L"Cancel");
+        SetWindowTextW(st->h_btn_cancel, tr(L"取消", L"Cancel"));
     } else if (is_inst) {
-        SetWindowTextW(st->h_btn_primary, L"Installing...");
+        SetWindowTextW(
+            st->h_btn_primary,
+            st->opts.is_upgrade ? tr(L"正在升级...", L"Upgrading...") : tr(L"正在安装...", L"Installing..."));
         EnableWindow(st->h_btn_primary, FALSE);
         EnableWindow(st->h_btn_cancel, FALSE);
     } else if (is_done) {
-        SetWindowTextW(st->h_btn_primary, L"Finish");
+        SetWindowTextW(st->h_btn_primary, tr(L"完成", L"Finish"));
         EnableWindow(st->h_btn_primary, TRUE);
         EnableWindow(st->h_btn_cancel, FALSE);
         ShowWindow(st->h_btn_cancel, SW_HIDE);
 
         if (st->install_succeeded) {
             const std::wstring summary =
-                L"EditorHub v" + std::wstring(kVersionW) +
-                L" has been successfully installed.\r\n\r\nInstallation folder:\r\n" +
+                std::wstring(st->opts.is_upgrade
+                    ? tr(L"EditorHub 已成功升级至 v", L"EditorHub has been upgraded to v")
+                    : tr(L"EditorHub v", L"EditorHub v")) +
+                std::wstring(kVersionW) +
+                std::wstring(st->opts.is_upgrade
+                    ? tr(L"。\r\n\r\n安装目录：\r\n", L".\r\n\r\nInstallation folder:\r\n")
+                    : tr(L" 已成功安装。\r\n\r\n安装目录：\r\n", L" has been installed.\r\n\r\nInstallation folder:\r\n")) +
                 st->opts.install_dir.wstring();
             SetWindowTextW(st->h_done_path, summary.c_str());
         } else {
@@ -396,7 +552,8 @@ void apply_wizard_page(HWND hwnd, WizardState* st, WizardPage next_page) {
                 std::lock_guard<std::mutex> lock(st->mu);
                 err = st->error_message;
             }
-            const std::wstring summary = L"Installation failed:\r\n\r\n" + err;
+            const std::wstring summary =
+                std::wstring(tr(L"安装失败：\r\n\r\n", L"Installation failed:\r\n\r\n")) + err;
             SetWindowTextW(st->h_done_path, summary.c_str());
         }
     }
@@ -407,7 +564,7 @@ void apply_wizard_page(HWND hwnd, WizardState* st, WizardPage next_page) {
 void browse_for_install_folder(HWND hwnd, WizardState* st) {
     BROWSEINFOW bi{};
     bi.hwndOwner = hwnd;
-    bi.lpszTitle = L"Select installation folder for EditorHub:";
+    bi.lpszTitle = tr(L"选择 EditorHub 安装目录：", L"Select installation folder for EditorHub:");
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_USENEWUI;
 
     PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
@@ -422,6 +579,10 @@ void browse_for_install_folder(HWND hwnd, WizardState* st) {
             p /= L"EditorHub";
         }
         SetWindowTextW(st->h_dir_edit, p.wstring().c_str());
+        st->opts.install_dir = p;
+        detect_existing_installation(st->opts, false);
+        update_mode_copy(st);
+        InvalidateRect(hwnd, nullptr, TRUE);
     }
     CoTaskMemFree(pidl);
 }
@@ -434,21 +595,25 @@ void start_install_worker(HWND hwnd, WizardState* st) {
         dir_str.pop_back();
     }
     if (dir_str.empty()) {
-        MessageBoxW(hwnd, L"Please enter a valid installation folder.", L"EditorHub Setup", MB_ICONWARNING);
+        MessageBoxW(
+            hwnd,
+            tr(L"请输入有效的安装目录。", L"Please enter a valid installation folder."),
+            L"EditorHub Setup",
+            MB_ICONWARNING);
         return;
     }
 
     st->opts.install_dir = std::filesystem::path(dir_str);
+    detect_existing_installation(st->opts, false);
     st->opts.create_desktop_shortcut =
         (SendMessageW(st->h_chk_desktop, BM_GETCHECK, 0, 0) == BST_CHECKED);
     st->opts.create_start_menu =
         (SendMessageW(st->h_chk_startmenu, BM_GETCHECK, 0, 0) == BST_CHECKED);
 
-    SendMessageW(st->h_progress, PBM_SETPOS, 0, 0);
-    SetWindowTextW(st->h_status_label, L"Starting installation...");
+    st->progress_pct = 0;
+    SetWindowTextW(st->h_status_label, tr(L"正在准备...", L"Starting..."));
     apply_wizard_page(hwnd, st, WizardPage::Installing);
 
-    st->worker_started = true;
     const InstallOptions opts_copy = st->opts;
     st->worker = std::thread([hwnd, st, opts_copy]() {
         std::wstring err;
@@ -464,10 +629,109 @@ void start_install_worker(HWND hwnd, WizardState* st) {
             err);
         if (rc != 0) {
             std::lock_guard<std::mutex> lock(st->mu);
-            st->error_message = err.empty() ? L"Unknown installation error." : err;
+            st->error_message = err.empty() ? tr(L"未知错误。", L"Unknown installation error.") : err;
         }
         PostMessageW(hwnd, WM_INSTALL_DONE, static_cast<WPARAM>(rc), 0);
     });
+}
+
+void draw_round_rect(HDC hdc, RECT rc, int radius, COLORREF fill, COLORREF border) {
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    HGDIOBJ old_br = SelectObject(hdc, br);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, old_br);
+    SelectObject(hdc, old_pen);
+    DeleteObject(br);
+    DeleteObject(pen);
+}
+
+void draw_owner_button(const DRAWITEMSTRUCT* dis, WizardState* st, bool is_primary) {
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    const bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+    const bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(dis->hwndItem, &pt);
+    RECT client_rc{};
+    GetClientRect(dis->hwndItem, &client_rc);
+    const bool hovered = !disabled && PtInRect(&client_rc, pt);
+
+    COLORREF fill = is_primary ? COL_BTN_PRI : COL_BTN_SEC;
+    COLORREF border = is_primary ? COL_BORDER_PRI : COL_BORDER;
+    COLORREF fg = COL_TEXT_PRI;
+    if (disabled) {
+        fill = COL_SURFACE;
+        border = COL_BORDER;
+        fg = COL_TEXT_MUTED;
+    } else if (pressed) {
+        fill = is_primary ? COL_BTN_PRI_DN : COL_INPUT_BG;
+    } else if (hovered) {
+        fill = is_primary ? COL_BTN_PRI_HOV : COL_BTN_SEC_HOV;
+    }
+
+    HBRUSH bg_br = CreateSolidBrush(is_primary || dis->CtlID == IDC_BTN_CANCEL ? COL_SURFACE : COL_BG);
+    FillRect(hdc, &rc, bg_br);
+    DeleteObject(bg_br);
+
+    draw_round_rect(hdc, rc, st->sx(8), fill, border);
+
+    wchar_t text[128]{};
+    GetWindowTextW(dis->hwndItem, text, static_cast<int>(std::size(text)));
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, fg);
+    HGDIOBJ old_f = SelectObject(hdc, st->font_normal);
+    DrawTextW(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, old_f);
+}
+
+void draw_owner_checkbox(const DRAWITEMSTRUCT* dis, WizardState* st) {
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+    const bool checked = (SendMessageW(dis->hwndItem, BM_GETCHECK, 0, 0) == BST_CHECKED);
+
+    HBRUSH bg_br = CreateSolidBrush(COL_BG);
+    FillRect(hdc, &rc, bg_br);
+    DeleteObject(bg_br);
+
+    const int box_sz = st->sx(16);
+    const int box_y = (rc.bottom - rc.top - box_sz) / 2;
+    RECT box{rc.left, box_y, rc.left + box_sz, box_y + box_sz};
+    draw_round_rect(hdc, box, st->sx(4), checked ? COL_BTN_PRI : COL_INPUT_BG, checked ? COL_BORDER_PRI : COL_BORDER);
+
+    if (checked) {
+        HPEN chk_pen = CreatePen(PS_SOLID, std::max(2, st->sx(2)), COL_TEXT_PRI);
+        HGDIOBJ old_p = SelectObject(hdc, chk_pen);
+        MoveToEx(hdc, box.left + st->sx(3), box.top + st->sx(8), nullptr);
+        LineTo(hdc, box.left + st->sx(7), box.top + st->sx(12));
+        LineTo(hdc, box.left + st->sx(13), box.top + st->sx(4));
+        SelectObject(hdc, old_p);
+        DeleteObject(chk_pen);
+    }
+
+    wchar_t text[256]{};
+    GetWindowTextW(dis->hwndItem, text, static_cast<int>(std::size(text)));
+    RECT text_rc{box.right + st->sx(8), rc.top, rc.right, rc.bottom};
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, COL_TEXT_PRI);
+    HGDIOBJ old_f = SelectObject(hdc, st->font_normal);
+    DrawTextW(hdc, text, -1, &text_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, old_f);
+}
+
+RECT title_min_rect(const WizardState* st, int w) {
+    const int btn_w = st->sx(38);
+    const int btn_h = st->sx(36);
+    return RECT{w - btn_w * 2, 0, w - btn_w, btn_h};
+}
+
+RECT title_close_rect(const WizardState* st, int w) {
+    const int btn_w = st->sx(38);
+    const int btn_h = st->sx(36);
+    return RECT{w - btn_w, 0, w, btn_h};
 }
 
 LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -479,112 +743,215 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             st = reinterpret_cast<WizardState*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
 
+            st->br_bg = CreateSolidBrush(COL_BG);
+            st->br_surface = CreateSolidBrush(COL_SURFACE);
+            st->br_input = CreateSolidBrush(COL_INPUT_BG);
+
+            const wchar_t* ui_font = is_zh_ui() ? L"Microsoft YaHei UI" : L"Segoe UI";
             st->font_normal = CreateFontW(
-                -14, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                -st->sx(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+                DEFAULT_PITCH | FF_DONTCARE, ui_font);
             st->font_bold = CreateFontW(
-                -15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                -st->sx(13), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+                DEFAULT_PITCH | FF_DONTCARE, ui_font);
             st->font_title = CreateFontW(
-                -20, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                -st->sx(18), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+                DEFAULT_PITCH | FF_DONTCARE, ui_font);
+            st->font_small = CreateFontW(
+                -st->sx(11), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                DEFAULT_PITCH | FF_DONTCARE, ui_font);
 
             auto set_font = [&](HWND h, HFONT f) {
                 SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(f), TRUE);
             };
 
-            // Page 1: Options controls
+            const int pad_x = st->sx(28);
+            const int body_w = st->sx(504);
+
+            // Page 1: Options
             st->h_body_desc = CreateWindowExW(
-                0, L"STATIC",
-                L"This wizard will install EditorHub (Video, Audio & MIDI, Picture Studio) on your computer.\r\n"
-                L"Choose the installation folder and click Install to continue.",
+                0, L"STATIC", L"",
                 WS_CHILD | WS_VISIBLE,
-                24, 92, 460, 42, hwnd, reinterpret_cast<HMENU>(IDC_BODY_DESC), cs->hInstance, nullptr);
+                pad_x, st->sx(116), body_w, st->sx(44),
+                hwnd, reinterpret_cast<HMENU>(IDC_BODY_DESC), cs->hInstance, nullptr);
             set_font(st->h_body_desc, st->font_normal);
 
             st->h_dir_label = CreateWindowExW(
-                0, L"STATIC", L"Destination Folder:",
+                0, L"STATIC", tr(L"安装目录", L"Destination Folder"),
                 WS_CHILD | WS_VISIBLE,
-                24, 146, 200, 20, hwnd, reinterpret_cast<HMENU>(IDC_DIR_LABEL), cs->hInstance, nullptr);
+                pad_x, st->sx(172), st->sx(200), st->sx(20),
+                hwnd, reinterpret_cast<HMENU>(IDC_DIR_LABEL), cs->hInstance, nullptr);
             set_font(st->h_dir_label, st->font_bold);
 
             st->h_dir_edit = CreateWindowExW(
-                WS_EX_CLIENTEDGE, L"EDIT", st->opts.install_dir.wstring().c_str(),
+                0, L"EDIT", st->opts.install_dir.wstring().c_str(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                24, 170, 368, 26, hwnd, reinterpret_cast<HMENU>(IDC_DIR_EDIT), cs->hInstance, nullptr);
+                pad_x + st->sx(8), st->sx(200), st->sx(394), st->sx(22),
+                hwnd, reinterpret_cast<HMENU>(IDC_DIR_EDIT), cs->hInstance, nullptr);
             set_font(st->h_dir_edit, st->font_normal);
 
             st->h_browse_btn = CreateWindowExW(
-                0, L"BUTTON", L"Browse...",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                400, 170, 84, 26, hwnd, reinterpret_cast<HMENU>(IDC_BROWSE_BTN), cs->hInstance, nullptr);
+                0, L"BUTTON", tr(L"浏览...", L"Browse..."),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                pad_x + st->sx(418), st->sx(196), st->sx(86), st->sx(30),
+                hwnd, reinterpret_cast<HMENU>(IDC_BROWSE_BTN), cs->hInstance, nullptr);
             set_font(st->h_browse_btn, st->font_normal);
 
             st->h_chk_desktop = CreateWindowExW(
-                0, L"BUTTON", L"Create Desktop shortcut",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                24, 212, 360, 22, hwnd, reinterpret_cast<HMENU>(IDC_CHK_DESKTOP), cs->hInstance, nullptr);
+                0, L"BUTTON", tr(L"创建桌面快捷方式", L"Create Desktop shortcut"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW,
+                pad_x, st->sx(242), st->sx(360), st->sx(24),
+                hwnd, reinterpret_cast<HMENU>(IDC_CHK_DESKTOP), cs->hInstance, nullptr);
             set_font(st->h_chk_desktop, st->font_normal);
             SendMessageW(
                 st->h_chk_desktop, BM_SETCHECK,
                 st->opts.create_desktop_shortcut ? BST_CHECKED : BST_UNCHECKED, 0);
 
             st->h_chk_startmenu = CreateWindowExW(
-                0, L"BUTTON", L"Create Start Menu shortcuts && Uninstall entry",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
-                24, 240, 400, 22, hwnd, reinterpret_cast<HMENU>(IDC_CHK_STARTMENU), cs->hInstance, nullptr);
+                0, L"BUTTON", tr(L"创建开始菜单快捷方式与卸载入口", L"Create Start Menu shortcuts && Uninstall entry"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW,
+                pad_x, st->sx(272), st->sx(440), st->sx(24),
+                hwnd, reinterpret_cast<HMENU>(IDC_CHK_STARTMENU), cs->hInstance, nullptr);
             set_font(st->h_chk_startmenu, st->font_normal);
             SendMessageW(
                 st->h_chk_startmenu, BM_SETCHECK,
                 st->opts.create_start_menu ? BST_CHECKED : BST_UNCHECKED, 0);
 
-            // Page 2: Installing controls
+            // Page 2: Installing
             st->h_status_label = CreateWindowExW(
-                0, L"STATIC", L"Preparing installation...",
+                0, L"STATIC", tr(L"正在准备...", L"Preparing..."),
                 WS_CHILD,
-                24, 130, 460, 24, hwnd, reinterpret_cast<HMENU>(IDC_STATUS_LABEL), cs->hInstance, nullptr);
+                pad_x, st->sx(168), st->sx(420), st->sx(22),
+                hwnd, reinterpret_cast<HMENU>(IDC_STATUS_LABEL), cs->hInstance, nullptr);
             set_font(st->h_status_label, st->font_normal);
 
-            st->h_progress = CreateWindowExW(
-                0, PROGRESS_CLASSW, nullptr,
-                WS_CHILD | PBS_SMOOTH,
-                24, 164, 460, 24, hwnd, reinterpret_cast<HMENU>(IDC_PROGRESS_BAR), cs->hInstance, nullptr);
-            SendMessageW(st->h_progress, PBM_SETRANGE32, 0, 100);
-
-            // Page 3: Complete controls
+            // Page 3: Complete
             st->h_done_path = CreateWindowExW(
                 0, L"STATIC", L"",
                 WS_CHILD,
-                24, 102, 460, 96, hwnd, reinterpret_cast<HMENU>(IDC_DONE_PATH), cs->hInstance, nullptr);
+                pad_x, st->sx(124), body_w, st->sx(108),
+                hwnd, reinterpret_cast<HMENU>(IDC_DONE_PATH), cs->hInstance, nullptr);
             set_font(st->h_done_path, st->font_normal);
 
             st->h_chk_launch = CreateWindowExW(
-                0, L"BUTTON", L"Launch EditorHub now",
-                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX,
-                24, 214, 300, 24, hwnd, reinterpret_cast<HMENU>(IDC_CHK_LAUNCH), cs->hInstance, nullptr);
+                0, L"BUTTON", tr(L"立即启动 EditorHub", L"Launch EditorHub now"),
+                WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX | BS_OWNERDRAW,
+                pad_x, st->sx(252), st->sx(300), st->sx(24),
+                hwnd, reinterpret_cast<HMENU>(IDC_CHK_LAUNCH), cs->hInstance, nullptr);
             set_font(st->h_chk_launch, st->font_normal);
             SendMessageW(
                 st->h_chk_launch, BM_SETCHECK,
                 st->opts.launch_after ? BST_CHECKED : BST_UNCHECKED, 0);
 
-            // Footer action buttons
+            // Footer buttons
             st->h_btn_primary = CreateWindowExW(
-                0, L"BUTTON", L"Install",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                302, 300, 88, 28, hwnd, reinterpret_cast<HMENU>(IDC_BTN_PRIMARY), cs->hInstance, nullptr);
+                0, L"BUTTON", tr(L"立即安装", L"Install Now"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                st->sx(336), st->sx(348), st->sx(104), st->sx(32),
+                hwnd, reinterpret_cast<HMENU>(IDC_BTN_PRIMARY), cs->hInstance, nullptr);
             set_font(st->h_btn_primary, st->font_normal);
 
             st->h_btn_cancel = CreateWindowExW(
-                0, L"BUTTON", L"Cancel",
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                398, 300, 86, 28, hwnd, reinterpret_cast<HMENU>(IDC_BTN_CANCEL), cs->hInstance, nullptr);
+                0, L"BUTTON", tr(L"取消", L"Cancel"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                st->sx(450), st->sx(348), st->sx(82), st->sx(32),
+                hwnd, reinterpret_cast<HMENU>(IDC_BTN_CANCEL), cs->hInstance, nullptr);
             set_font(st->h_btn_cancel, st->font_normal);
 
             apply_wizard_page(hwnd, st, WizardPage::Options);
             return 0;
+        }
+
+        case WM_CTLCOLORSTATIC: {
+            HDC hdc = reinterpret_cast<HDC>(wp);
+            SetBkColor(hdc, COL_BG);
+            SetTextColor(hdc, COL_TEXT_SEC);
+            if (st && reinterpret_cast<HWND>(lp) == st->h_dir_label) {
+                SetTextColor(hdc, COL_TEXT_PRI);
+            } else if (st && reinterpret_cast<HWND>(lp) == st->h_done_path) {
+                SetTextColor(hdc, COL_TEXT_PRI);
+            }
+            return reinterpret_cast<LRESULT>(st ? st->br_bg : GetStockObject(BLACK_BRUSH));
+        }
+
+        case WM_CTLCOLOREDIT: {
+            HDC hdc = reinterpret_cast<HDC>(wp);
+            SetBkColor(hdc, COL_INPUT_BG);
+            SetTextColor(hdc, COL_TEXT_PRI);
+            return reinterpret_cast<LRESULT>(st ? st->br_input : GetStockObject(BLACK_BRUSH));
+        }
+
+        case WM_DRAWITEM: {
+            if (!st) break;
+            const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lp);
+            if (dis->CtlID == IDC_BTN_PRIMARY) {
+                draw_owner_button(dis, st, true);
+                return TRUE;
+            }
+            if (dis->CtlID == IDC_BTN_CANCEL || dis->CtlID == IDC_BROWSE_BTN) {
+                draw_owner_button(dis, st, false);
+                return TRUE;
+            }
+            if (dis->CtlID == IDC_CHK_DESKTOP || dis->CtlID == IDC_CHK_STARTMENU || dis->CtlID == IDC_CHK_LAUNCH) {
+                draw_owner_checkbox(dis, st);
+                return TRUE;
+            }
+            break;
+        }
+
+        case WM_NCHITTEST: {
+            if (!st) break;
+            POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            ScreenToClient(hwnd, &pt);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            const RECT r_min = title_min_rect(st, rc.right);
+            const RECT r_cls = title_close_rect(st, rc.right);
+            if (pt.y < st->sx(44) && !PtInRect(&r_min, pt) && !PtInRect(&r_cls, pt)) {
+                return HTCAPTION;
+            }
+            return HTCLIENT;
+        }
+
+        case WM_MOUSEMOVE: {
+            if (!st) break;
+            POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            const RECT r_min = title_min_rect(st, rc.right);
+            const RECT r_cls = title_close_rect(st, rc.right);
+            const bool hm = PtInRect(&r_min, pt) != 0;
+            const bool hc = PtInRect(&r_cls, pt) != 0;
+            if (hm != st->hover_min || hc != st->hover_close) {
+                st->hover_min = hm;
+                st->hover_close = hc;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            break;
+        }
+
+        case WM_LBUTTONUP: {
+            if (!st) break;
+            POINT pt{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            const RECT r_min = title_min_rect(st, rc.right);
+            const RECT r_cls = title_close_rect(st, rc.right);
+            if (PtInRect(&r_min, pt)) {
+                ShowWindow(hwnd, SW_MINIMIZE);
+                return 0;
+            }
+            if (PtInRect(&r_cls, pt)) {
+                if (st->page != WizardPage::Installing) {
+                    DestroyWindow(hwnd);
+                }
+                return 0;
+            }
+            break;
         }
 
         case WM_PAINT: {
@@ -593,45 +960,114 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RECT rc{};
             GetClientRect(hwnd, &rc);
 
-            // Crisp white header banner
-            RECT header_rc{0, 0, rc.right, 74};
-            HBRUSH white_br = CreateSolidBrush(RGB(255, 255, 255));
-            FillRect(hdc, &header_rc, white_br);
-            DeleteObject(white_br);
-
-            // Header divider line & footer divider line
-            HPEN pen = CreatePen(PS_SOLID, 1, RGB(214, 214, 214));
-            HPEN old_pen = reinterpret_cast<HPEN>(SelectObject(hdc, pen));
-            MoveToEx(hdc, 0, 74, nullptr);
-            LineTo(hdc, rc.right, 74);
-            MoveToEx(hdc, 0, 284, nullptr);
-            LineTo(hdc, rc.right, 284);
-            SelectObject(hdc, old_pen);
-            DeleteObject(pen);
+            // Base canvas
+            FillRect(hdc, &rc, st ? st->br_bg : reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
 
             if (st) {
-                const wchar_t* title = L"EditorHub Setup";
-                const wchar_t* subtitle = L"Install EditorHub v1.0.1 — Video, Audio & MIDI, Picture Studio";
+                // Top title bar (#19191C)
+                RECT top_rc{0, 0, rc.right, st->sx(44)};
+                FillRect(hdc, &top_rc, st->br_surface);
+
+                // Footer bar (#19191C)
+                RECT foot_rc{0, st->sx(332), rc.right, rc.bottom};
+                FillRect(hdc, &foot_rc, st->br_surface);
+
+                // 1px hairline dividers + outer 1px border
+                HPEN pen = CreatePen(PS_SOLID, 1, COL_BORDER);
+                HGDIOBJ old_pen = SelectObject(hdc, pen);
+                HGDIOBJ old_br = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                MoveToEx(hdc, 0, st->sx(44), nullptr);
+                LineTo(hdc, rc.right, st->sx(44));
+                MoveToEx(hdc, 0, st->sx(332), nullptr);
+                LineTo(hdc, rc.right, st->sx(332));
+                Rectangle(hdc, 0, 0, rc.right, rc.bottom);
+                SelectObject(hdc, old_br);
+                SelectObject(hdc, old_pen);
+                DeleteObject(pen);
+
+                // Top bar app badge ("E") + title + version pill
+                RECT badge{st->sx(16), st->sx(11), st->sx(38), st->sx(33)};
+                draw_round_rect(hdc, badge, st->sx(5), COL_BTN_PRI, COL_BORDER_PRI);
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, COL_TEXT_PRI);
+                HGDIOBJ old_f = SelectObject(hdc, st->font_bold);
+                DrawTextW(hdc, L"E", -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                RECT app_rc{st->sx(46), 0, st->sx(220), st->sx(44)};
+                DrawTextW(hdc, L"EditorHub Setup", -1, &app_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+                // Minimize & Close buttons
+                const RECT r_min = title_min_rect(st, rc.right);
+                const RECT r_cls = title_close_rect(st, rc.right);
+                if (st->hover_min) {
+                    HBRUSH hbr = CreateSolidBrush(COL_BTN_SEC_HOV);
+                    FillRect(hdc, &r_min, hbr);
+                    DeleteObject(hbr);
+                }
+                if (st->hover_close) {
+                    HBRUSH hbr = CreateSolidBrush(COL_CLOSE_HOV);
+                    FillRect(hdc, &r_cls, hbr);
+                    DeleteObject(hbr);
+                }
+                SelectObject(hdc, st->font_normal);
+                SetTextColor(hdc, COL_TEXT_SEC);
+                DrawTextW(hdc, L"\u2014", -1, const_cast<RECT*>(&r_min), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                SetTextColor(hdc, st->hover_close ? COL_TEXT_PRI : COL_TEXT_SEC);
+                DrawTextW(hdc, L"\u00D7", -1, const_cast<RECT*>(&r_cls), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                // Hero section title + mode pill
+                const wchar_t* hero = st->opts.is_upgrade
+                    ? tr(L"升级 EditorHub v1.0.1", L"Upgrade EditorHub v1.0.1")
+                    : tr(L"安装 EditorHub v1.0.1", L"Install EditorHub v1.0.1");
                 if (st->page == WizardPage::Installing) {
-                    title = L"Installing EditorHub";
-                    subtitle = L"Please wait while files are extracted and configured...";
+                    hero = st->opts.is_upgrade
+                        ? tr(L"正在升级 EditorHub", L"Upgrading EditorHub")
+                        : tr(L"正在安装 EditorHub", L"Installing EditorHub");
                 } else if (st->page == WizardPage::Complete) {
-                    title = st->install_succeeded ? L"Installation Complete" : L"Installation Failed";
-                    subtitle = st->install_succeeded
-                        ? L"EditorHub is ready to use on your computer."
-                        : L"Review the error message below and try again.";
+                    hero = st->install_succeeded
+                        ? (st->opts.is_upgrade ? tr(L"升级完成", L"Upgrade Complete") : tr(L"安装完成", L"Installation Complete"))
+                        : tr(L"安装失败", L"Installation Failed");
                 }
 
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, RGB(24, 24, 28));
-                HFONT old_f = reinterpret_cast<HFONT>(SelectObject(hdc, st->font_title));
-                RECT title_rc{24, 14, rc.right - 20, 42};
-                DrawTextW(hdc, title, -1, &title_rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                SelectObject(hdc, st->font_title);
+                SetTextColor(hdc, COL_TEXT_PRI);
+                RECT hero_rc{st->sx(28), st->sx(66), st->sx(400), st->sx(98)};
+                DrawTextW(hdc, hero, -1, &hero_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-                SetTextColor(hdc, RGB(96, 96, 104));
-                SelectObject(hdc, st->font_normal);
-                RECT sub_rc{24, 42, rc.right - 20, 66};
-                DrawTextW(hdc, subtitle, -1, &sub_rc, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+                // Mode badge pill on top right of hero
+                RECT mode_pill{st->sx(438), st->sx(70), st->sx(532), st->sx(94)};
+                draw_round_rect(hdc, mode_pill, st->sx(6), COL_BTN_SEC, COL_BORDER);
+                SelectObject(hdc, st->font_small);
+                SetTextColor(hdc, COL_TEXT_SEC);
+                DrawTextW(
+                    hdc,
+                    st->opts.is_upgrade ? tr(L"升级模式", L"Upgrade") : tr(L"全新安装", L"Fresh"),
+                    -1,
+                    &mode_pill,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                // Input box border on Options page
+                if (st->page == WizardPage::Options) {
+                    RECT edit_box{st->sx(28), st->sx(196), st->sx(438), st->sx(226)};
+                    draw_round_rect(hdc, edit_box, st->sx(6), COL_INPUT_BG, COL_BORDER);
+                }
+
+                // Sleek monochrome progress bar on Installing page
+                if (st->page == WizardPage::Installing) {
+                    RECT bar_bg{st->sx(28), st->sx(202), st->sx(532), st->sx(210)};
+                    draw_round_rect(hdc, bar_bg, st->sx(4), COL_INPUT_BG, COL_BORDER);
+                    const int fill_w = (bar_bg.right - bar_bg.left) * std::clamp(st->progress_pct, 0, 100) / 100;
+                    if (fill_w > st->sx(4)) {
+                        RECT bar_fg{bar_bg.left, bar_bg.top, bar_bg.left + fill_w, bar_bg.bottom};
+                        draw_round_rect(hdc, bar_fg, st->sx(4), COL_PROG_FILL, COL_PROG_FILL);
+                    }
+                    std::wstring pct_str = std::to_wstring(st->progress_pct) + L"%";
+                    RECT pct_rc{st->sx(460), st->sx(168), st->sx(532), st->sx(190)};
+                    SelectObject(hdc, st->font_bold);
+                    SetTextColor(hdc, COL_TEXT_PRI);
+                    DrawTextW(hdc, pct_str.c_str(), -1, &pct_rc, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                }
+
                 SelectObject(hdc, old_f);
             }
 
@@ -640,9 +1076,7 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
 
         case WM_COMMAND: {
-            if (!st) {
-                break;
-            }
+            if (!st) break;
             const int id = LOWORD(wp);
             if (id == IDC_BROWSE_BTN) {
                 browse_for_install_folder(hwnd, st);
@@ -670,14 +1104,15 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         case WM_INSTALL_PROGRESS: {
             if (st) {
-                const int pct = static_cast<int>(wp);
-                SendMessageW(st->h_progress, PBM_SETPOS, pct, 0);
+                st->progress_pct = static_cast<int>(wp);
                 std::wstring msg_text;
                 {
                     std::lock_guard<std::mutex> lock(st->mu);
                     msg_text = st->pending_status;
                 }
                 SetWindowTextW(st->h_status_label, msg_text.c_str());
+                RECT prog_rc{st->sx(28), st->sx(168), st->sx(532), st->sx(216)};
+                InvalidateRect(hwnd, &prog_rc, FALSE);
             }
             return 0;
         }
@@ -710,6 +1145,10 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (st->font_normal) DeleteObject(st->font_normal);
                 if (st->font_bold) DeleteObject(st->font_bold);
                 if (st->font_title) DeleteObject(st->font_title);
+                if (st->font_small) DeleteObject(st->font_small);
+                if (st->br_bg) DeleteObject(st->br_bg);
+                if (st->br_surface) DeleteObject(st->br_surface);
+                if (st->br_input) DeleteObject(st->br_input);
             }
             PostQuitMessage(0);
             return 0;
@@ -725,6 +1164,8 @@ LRESULT CALLBACK wizard_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
+    enable_per_monitor_dpi();
+
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 
@@ -754,6 +1195,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
     if (opts.install_dir.empty()) {
         opts.install_dir = default_install_dir();
     }
+    detect_existing_installation(opts, !has_install_dir_arg);
 
     // Headless automation mode: `--silent` or explicit `--install-dir ... --no-launch`
     if (opts.silent || (has_install_dir_arg && has_no_launch_arg)) {
@@ -765,11 +1207,10 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
         return rc;
     }
 
-    // Standard Native Win32 GUI Installation Wizard
     (void)CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
+    icc.dwICC = ICC_STANDARD_CLASSES;
     InitCommonControlsEx(&icc);
 
     WNDCLASSEXW wc{};
@@ -779,28 +1220,33 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
     wc.hInstance = hinst;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.hbrBackground = CreateSolidBrush(COL_BG);
     wc.lpszClassName = kWindowClass;
     if (!RegisterClassExW(&wc)) {
         CoUninitialize();
         return 10;
     }
 
-    const int win_w = 516;
-    const int win_h = 378;
+    WizardState state;
+    state.opts = opts;
+    HDC screen_dc = GetDC(nullptr);
+    if (screen_dc) {
+        state.dpi = static_cast<UINT>(GetDeviceCaps(screen_dc, LOGPIXELSX));
+        ReleaseDC(nullptr, screen_dc);
+    }
+
+    const int win_w = state.sx(560);
+    const int win_h = state.sx(400);
     const int screen_w = GetSystemMetrics(SM_CXSCREEN);
     const int screen_h = GetSystemMetrics(SM_CYSCREEN);
     const int pos_x = std::max(0, (screen_w - win_w) / 2);
     const int pos_y = std::max(0, (screen_h - win_h) / 2);
 
-    WizardState state;
-    state.opts = opts;
-
     HWND hwnd = CreateWindowExW(
         0,
         kWindowClass,
         L"EditorHub v1.0.1 Setup",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
         pos_x,
         pos_y,
         win_w,
@@ -815,6 +1261,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int ncmdshow) {
         return 11;
     }
 
+    enable_win11_rounded_corners(hwnd);
     ShowWindow(hwnd, ncmdshow);
     UpdateWindow(hwnd);
 

@@ -140,7 +140,7 @@ try {
     $stubExe = Join-Path $sfxTmp "sfx_stub.exe"
     $sfxSrc = Join-Path $repoRoot "scripts\sfx_installer.cpp"
     g++ -std=c++20 -Wall -Wextra -O2 -s -mwindows -municode -static-libgcc -static-libstdc++ -static `
-        $sfxSrc -o $stubExe -lshell32 -luser32 -lgdi32 -lcomctl32 -lole32
+        $sfxSrc -o $stubExe -lshell32 -luser32 -lgdi32 -lcomctl32 -lole32 -ladvapi32
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $stubExe)) {
         throw "Failed to compile C++20 SFX stub"
     }
@@ -194,6 +194,28 @@ try {
             -Wait -PassThru -NoNewWindow
         if ($smoke2.ExitCode -ne 0) {
             throw "Extracted Setup EXE smoke test failed with exit code $($smoke2.ExitCode)"
+        }
+
+        # Verify in-place upgrade preserves user data (.autosave) and succeeds cleanly
+        $keepDir = Join-Path $verifyDir ".autosave"
+        New-Item -ItemType Directory -Force -Path $keepDir | Out-Null
+        $keepFile = Join-Path $keepDir "user_keep.txt"
+        [System.IO.File]::WriteAllText($keepFile, "keep")
+        $upg = Start-Process -FilePath $setupExe `
+            -ArgumentList "--install-dir `"$verifyDir`" --no-shortcut --no-launch" `
+            -Wait -PassThru
+        if ($upg.ExitCode -ne 0) {
+            throw "Setup EXE in-place upgrade test failed with exit code $($upg.ExitCode)"
+        }
+        if (-not (Test-Path $keepFile)) {
+            throw "In-place upgrade removed existing user data: $keepFile"
+        }
+        $smoke3 = Start-Process -FilePath (Join-Path $verifyDir "EditorHub.exe") `
+            -ArgumentList "--headless-smoke" `
+            -WorkingDirectory $env:TEMP `
+            -Wait -PassThru -NoNewWindow
+        if ($smoke3.ExitCode -ne 0) {
+            throw "Upgraded Setup EXE smoke test failed with exit code $($smoke3.ExitCode)"
         }
     } finally {
         $env:PATH = $savedPath2
