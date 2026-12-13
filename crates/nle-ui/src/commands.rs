@@ -238,6 +238,23 @@ pub struct PreviewFrame {
     pub rgba: Arc<Vec<u8>>,
 }
 
+/// Preview composite resolution scale mirrored to `nle_render::RenderScale`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewScale {
+    #[default]
+    Full,
+    Half,
+    Quarter,
+}
+
+/// Zero-readback GPU preview texture registered directly with `egui_wgpu::Renderer`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuPreviewTexture {
+    pub texture_id: egui::TextureId,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Immutable state snapshot pushed from `nle-app` into `nle-ui` each frame.
 #[derive(Debug, Clone, Default)]
 pub struct VideoScopesSnapshot {
@@ -268,6 +285,8 @@ pub struct UiSnapshot {
     pub status_banner: String,
     pub plugins: Vec<PluginSummaryView>,
     pub preview_frame: Option<PreviewFrame>,
+    pub gpu_preview: Option<GpuPreviewTexture>,
+    pub preview_scale: PreviewScale,
     pub active_placeholder_overlay: Option<(f32, String, bool)>,
     pub i2v_first_frame_ready: bool,
     pub i2v_last_frame_ready: bool,
@@ -1044,4 +1063,6 @@ pub enum UiCommand {
         clip_id: ClipId,
         preserve_pitch: bool,
     },
+    /// Switches Program Monitor GPU preview composite scale (`Full` / `1/2` / `1/4`).
+    SetPreviewScale(PreviewScale),
 }

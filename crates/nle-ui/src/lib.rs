@@ -25,10 +25,10 @@ pub mod workspace;
 
 pub use commands::{
     AiFrameSlot, AppScreen, AudioMeterView, EncoderCodecInfoView, EncoderQueueJobView,
-    EncoderQueueSummaryView, GpuInfoView, LoudnessMetricsView, MidiDeviceView, ModelEntryView,
-    ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView,
-    ScriptEffectView, SettingsDiagnosticsView, TimelineTool, UiCommand, UiSnapshot, VramPoolView,
-    Vst3EntryView, WorkspacePreset,
+    EncoderQueueSummaryView, GpuInfoView, GpuPreviewTexture, LoudnessMetricsView, MidiDeviceView,
+    ModelEntryView, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, PreviewScale,
+    RasterLayerView, ScriptEffectView, SettingsDiagnosticsView, TimelineTool, UiCommand,
+    UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
 };
 pub use settings_view::{SettingsCategory, SettingsDialogState};
 pub use icons::Icon;
@@ -72,6 +72,8 @@ mod tests {
             status_banner: "Ready".into(),
             plugins: vec![],
             preview_frame: None,
+            gpu_preview: None,
+            preview_scale: PreviewScale::Full,
             active_placeholder_overlay: None,
             i2v_first_frame_ready: false,
             i2v_last_frame_ready: false,
@@ -1496,5 +1498,94 @@ mod tests {
         }
         let avg_ms = start.elapsed().as_secs_f64() * 1000.0 / 10.0;
         assert!(avg_ms < 50.0, "debug frame time too slow: {avg_ms:.2}ms");
+    }
+
+    #[test]
+    fn program_monitor_preview_scale_switch_and_gpu_texture_work() {
+        let (tx, rx) = unbounded();
+        let mut ui_state = NleWorkspaceUi::new(tx);
+        ui_state.set_locale(crate::i18n::Locale::EnUs);
+        let project = Project::new("GPU Preview UI");
+        let mut snap = base_snapshot(&project);
+        snap.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+        snap.preview_frame = None;
+        snap.gpu_preview = Some(GpuPreviewTexture {
+            texture_id: egui::TextureId::User(42),
+            width: 1920,
+            height: 1080,
+        });
+        snap.preview_scale = PreviewScale::Full;
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw.clone(), |ctx| ui_state.render(ctx, &snap));
+        let out = ctx.run(raw, |ctx| ui_state.render(ctx, &snap));
+        assert!(find_text_center(&out.shapes, "Full").is_some());
+        assert!(find_text_center(&out.shapes, "1/2").is_some());
+        assert!(find_text_center(&out.shapes, "1/4").is_some());
+
+        click_label(&ctx, &mut ui_state, &snap, "1/2");
+        let cmds: Vec<UiCommand> = rx.try_iter().collect();
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, UiCommand::SetPreviewScale(PreviewScale::Half))),
+            "clicking 1/2 should emit SetPreviewScale(Half), got: {cmds:?}"
+        );
+
+        // Match exact "1/4" segment (distinguished from top-bar "Proxy 1/4" button)
+        fn find_exact_text_center(
+            shapes: &[egui::epaint::ClippedShape],
+            needle: &str,
+        ) -> Option<egui::Pos2> {
+            fn visit(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+                match shape {
+                    egui::epaint::Shape::Text(t) => {
+                        if t.galley.text().trim() == needle {
+                            return Some(t.pos + t.galley.rect.center().to_vec2());
+                        }
+                        None
+                    }
+                    egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| visit(s, needle)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|cs| visit(&cs.shape, needle))
+        }
+        let pos_q = find_exact_text_center(&out.shapes, "1/4")
+            .expect("exact '1/4' segment label should exist in Program Monitor");
+        let mut click_in = egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(pos_q),
+                egui::Event::PointerButton {
+                    pos: pos_q,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = ctx.run(click_in.clone(), |ctx| ui_state.render(ctx, &snap));
+        click_in.events = vec![
+            egui::Event::PointerMoved(pos_q),
+            egui::Event::PointerButton {
+                pos: pos_q,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = ctx.run(click_in, |ctx| ui_state.render(ctx, &snap));
+        let cmds: Vec<UiCommand> = rx.try_iter().collect();
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, UiCommand::SetPreviewScale(PreviewScale::Quarter))),
+            "clicking 1/4 should emit SetPreviewScale(Quarter), got: {cmds:?}"
+        );
     }
 }

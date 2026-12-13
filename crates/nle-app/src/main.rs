@@ -50,15 +50,16 @@ use nle_plugin::{
     ParameterField, ParameterType, PluginManifest, ScriptEffectManifest,
 };
 use nle_render::{
-    build_render_plan_with_project, EvaluatedTransform, GpuTexturePool, RenderLayerSource,
-    TextureDescriptor, TextureFormat,
+    build_render_plan_with_project, vram_budget_for, EvaluatedTransform, GpuRenderEngine,
+    GpuTexturePool, PooledTextureId, PostFx, RenderGraphPlan, RenderLayerSource, RenderNode,
+    RenderScale, ScaleFilter, TextureDescriptor, TextureFormat, ToneMapMode, YuvMatrix, YuvRange,
 };
 use nle_ui::{
     AiFrameSlot, AppScreen, AudioMeterView, EncoderCodecInfoView, EncoderQueueJobView,
-    EncoderQueueSummaryView, LoudnessMetricsView, MidiDeviceView, ModelEntryView, NleWorkspaceUi,
-    ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, RasterLayerView,
-    ScriptEffectView, SettingsDiagnosticsView, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView,
-    WorkspacePreset,
+    EncoderQueueSummaryView, GpuPreviewTexture, LoudnessMetricsView, MidiDeviceView,
+    ModelEntryView, NleWorkspaceUi, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
+    PreviewScale, RasterLayerView, ScriptEffectView, SettingsDiagnosticsView, UiCommand,
+    UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
 };
 use settings_store::{clear_cache_directories, compute_dirs_total_bytes, SettingsStore};
 use tokio::sync::mpsc;
@@ -79,6 +80,46 @@ DOMAIN_MAX 1.0 1.0 1.0
 0.08 0.92 0.95
 1.00 0.97 0.92
 ";
+
+fn preview_scale_to_render(scale: PreviewScale) -> RenderScale {
+    match scale {
+        PreviewScale::Full => RenderScale::Full,
+        PreviewScale::Half => RenderScale::Half,
+        PreviewScale::Quarter => RenderScale::Quarter,
+    }
+}
+
+fn render_scale_to_preview(scale: RenderScale) -> PreviewScale {
+    match scale {
+        RenderScale::Full => PreviewScale::Full,
+        RenderScale::Half => PreviewScale::Half,
+        RenderScale::Quarter => PreviewScale::Quarter,
+    }
+}
+
+fn yuv_matrix_from_code(code: u32) -> YuvMatrix {
+    match code {
+        0 => YuvMatrix::Bt601,
+        2 => YuvMatrix::Bt2020,
+        _ => YuvMatrix::Bt709,
+    }
+}
+
+fn yuv_range_from_code(code: u32) -> YuvRange {
+    match code {
+        0 => YuvRange::Full,
+        _ => YuvRange::Limited,
+    }
+}
+
+fn grade_needs_cpu_fallback(g: &ColorGradeParams) -> bool {
+    g.lift.iter().any(|&v| v.abs() > 1e-4)
+        || g.gamma.iter().any(|&v| (v - 1.0).abs() > 1e-4)
+        || g.gain.iter().any(|&v| (v - 1.0).abs() > 1e-4)
+        || g.tint.abs() > 1e-4
+        || g.sharpen.abs() > 1e-4
+        || g.lut_path.is_some()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PreviewCacheKey {
@@ -316,6 +357,13 @@ struct AppController {
     last_frame_instant: Instant,
     cached_preview: Option<PreviewFrame>,
     cached_preview_key: Option<PreviewCacheKey>,
+    wgpu_render_state: Option<eframe::egui_wgpu::RenderState>,
+    gpu_engine: Option<GpuRenderEngine>,
+    gpu_preview_tex_id: Option<egui::TextureId>,
+    gpu_preview_info: Option<GpuPreviewTexture>,
+    gpu_preview_last_pooled: Option<(PooledTextureId, u32, u32)>,
+    gpu_budget_scene_size: Option<(u32, u32)>,
+    preview_render_scale: RenderScale,
     audio_waveform_peaks: Vec<f32>,
     texture_pool: GpuTexturePool,
     gpu_monitor: gpu_telemetry::GpuTelemetryMonitor,
@@ -410,6 +458,9 @@ struct AppController {
 impl Drop for AppController {
     fn drop(&mut self) {
         self.audio.stop_device();
+        if let (Some(rs), Some(tex_id)) = (&self.wgpu_render_state, self.gpu_preview_tex_id.take()) {
+            rs.renderer.write().free_texture(&tex_id);
+        }
     }
 }
 
@@ -600,6 +651,13 @@ impl AppController {
             last_frame_instant: Instant::now(),
             cached_preview: None,
             cached_preview_key: None,
+            wgpu_render_state: None,
+            gpu_engine: None,
+            gpu_preview_tex_id: None,
+            gpu_preview_info: None,
+            gpu_preview_last_pooled: None,
+            gpu_budget_scene_size: None,
+            preview_render_scale: RenderScale::Full,
             audio_waveform_peaks,
             texture_pool: GpuTexturePool::new(vram_budget_bytes),
             gpu_monitor: gpu_telemetry::GpuTelemetryMonitor::new(),
@@ -2131,6 +2189,22 @@ impl AppController {
                 } => {
                     if let Some((_, clip)) = self.project.active_sequence_mut().find_clip_mut(clip_id) {
                         clip.preserve_pitch = preserve_pitch;
+                    }
+                }
+                UiCommand::SetPreviewScale(scale) => {
+                    let next_scale = preview_scale_to_render(scale);
+                    if self.preview_render_scale != next_scale {
+                        self.preview_render_scale = next_scale;
+                        if let Some(gpu) = self.gpu_engine.as_mut() {
+                            gpu.set_render_scale(next_scale);
+                        }
+                        self.cached_preview_key = None;
+                        let label = match scale {
+                            PreviewScale::Full => "Full (1/1)",
+                            PreviewScale::Half => "1/2",
+                            PreviewScale::Quarter => "1/4",
+                        };
+                        self.status_banner = format!("Preview resolution set to {label}");
                     }
                 }
                 UiCommand::ExportCurrentFramePpm => {
@@ -4544,31 +4618,44 @@ impl AppController {
         let seq_dur = seq.duration_ticks().max(frame_step * 8);
         let max_export_frames = ((seq_dur / frame_step) as usize).clamp(8, 30);
 
-        let saved_screen = self.app_screen;
-        let saved_playhead = self.project.active_sequence().playhead;
-        let saved_cache_key = self.cached_preview_key.clone();
-        self.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+        let (mut width, mut height, mut owned_frames) = if let Some((gpu_w, gpu_h, gpu_frames)) =
+            self.try_export_timeline_frames_gpu(max_export_frames, frame_step)
+        {
+            (gpu_w, gpu_h, gpu_frames)
+        } else {
+            let saved_screen = self.app_screen;
+            let saved_playhead = self.project.active_sequence().playhead;
+            let saved_cache_key = self.cached_preview_key.clone();
+            let saved_gpu_info = self.gpu_preview_info;
+            self.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
 
-        let mut owned_frames: Vec<Vec<u8>> = Vec::with_capacity(max_export_frames);
-        let mut width = 320u32;
-        let mut height = 180u32;
-        for i in 0..max_export_frames {
-            let pts = (i as TimeTicks) * frame_step;
-            self.project.active_sequence_mut().playhead = pts;
-            self.cached_preview_key = None;
-            let _ = self.evaluate_preview_frame();
-            if let Some(ref pf) = self.cached_preview {
-                if owned_frames.is_empty() {
-                    width = pf.width;
-                    height = pf.height;
-                }
-                if pf.width == width && pf.height == height {
-                    owned_frames.push(pf.rgba.as_ref().clone());
-                } else {
-                    owned_frames.push(vec![0u8; (width as usize) * (height as usize) * 4]);
+            let mut cpu_frames: Vec<Vec<u8>> = Vec::with_capacity(max_export_frames);
+            let mut cpu_w = 320u32;
+            let mut cpu_h = 180u32;
+            for i in 0..max_export_frames {
+                let pts = (i as TimeTicks) * frame_step;
+                self.project.active_sequence_mut().playhead = pts;
+                self.cached_preview_key = None;
+                let _ = self.evaluate_preview_frame_cpu_only();
+                if let Some(ref pf) = self.cached_preview {
+                    if cpu_frames.is_empty() {
+                        cpu_w = pf.width;
+                        cpu_h = pf.height;
+                    }
+                    if pf.width == cpu_w && pf.height == cpu_h {
+                        cpu_frames.push(pf.rgba.as_ref().clone());
+                    } else {
+                        cpu_frames.push(vec![0u8; (cpu_w as usize) * (cpu_h as usize) * 4]);
+                    }
                 }
             }
-        }
+            // Restore live UI state cleanly
+            self.project.active_sequence_mut().playhead = saved_playhead;
+            self.app_screen = saved_screen;
+            self.cached_preview_key = saved_cache_key;
+            self.gpu_preview_info = saved_gpu_info;
+            (cpu_w, cpu_h, cpu_frames)
+        };
         // Fallback frame if timeline had no video clips
         if owned_frames.is_empty() {
             for i in 0..8 {
@@ -4583,11 +4670,6 @@ impl AppController {
                 }
             }
         }
-
-        // Restore live UI state cleanly
-        self.project.active_sequence_mut().playhead = saved_playhead;
-        self.app_screen = saved_screen;
-        self.cached_preview_key = saved_cache_key;
 
         let frame_refs: Vec<&[u8]> = owned_frames.iter().map(|v| v.as_slice()).collect();
 
@@ -4646,7 +4728,358 @@ impl AppController {
         }
     }
 
+    fn attach_wgpu_render_state(&mut self, render_state: eframe::egui_wgpu::RenderState) {
+        let seq = self.project.active_sequence();
+        let settings_budget = (self.settings.performance.vram_budget_mb as usize) * 1024 * 1024;
+        let budget = settings_budget.max(vram_budget_for(seq.width, seq.height));
+        match GpuRenderEngine::from_shared_adapter(
+            &render_state.adapter,
+            Arc::new(render_state.device.clone()),
+            render_state.queue.clone(),
+            budget,
+        ) {
+            Ok(mut gpu) => {
+                let _ = gpu.warmup();
+                gpu.set_render_scale(self.preview_render_scale);
+                gpu.set_tone_map(ToneMapMode::None);
+                self.gpu_budget_scene_size = Some((seq.width, seq.height));
+                self.gpu_engine = Some(gpu);
+                self.wgpu_render_state = Some(render_state);
+            }
+            Err(err) => {
+                tracing::warn!("GpuRenderEngine shared device init failed, using CPU fallback: {err}");
+                self.gpu_engine = None;
+                self.wgpu_render_state = None;
+            }
+        }
+    }
+
+    fn plan_supports_gpu_path(&self, plan: &RenderGraphPlan, adj_lut_intensity: f32) -> bool {
+        let effective_lut = if self.lut_enabled {
+            self.lut_intensity
+        } else {
+            adj_lut_intensity
+        };
+        if effective_lut > 1e-4 || self.active_script_effect.is_some() {
+            return false;
+        }
+        let seq = self.project.active_sequence();
+        let mut media_count = 0usize;
+        for layer in &plan.layers {
+            match &layer.source {
+                RenderLayerSource::MediaFrame { .. } => {
+                    media_count += 1;
+                    let xf = &layer.evaluated_transform;
+                    if xf.hsl_secondary.enabled
+                        || xf.bezier_mask_enabled
+                        || xf.smart_matte_enabled
+                        || grade_needs_cpu_fallback(&xf.color_grade)
+                    {
+                        return false;
+                    }
+                    if let Some(clip) = seq.clip(layer.clip_id) {
+                        for fx in &clip.effects {
+                            if !fx.enabled {
+                                continue;
+                            }
+                            if !matches!(
+                                fx.kind,
+                                nle_core::BuiltinEffectKind::GaussianBlur
+                                    | nle_core::BuiltinEffectKind::Vignette
+                                    | nle_core::BuiltinEffectKind::ChromaticAberration
+                                    | nle_core::BuiltinEffectKind::FilmGrain
+                                    | nle_core::BuiltinEffectKind::ChromaKey
+                            ) {
+                                return false;
+                            }
+                        }
+                        let local_pts = (plan.pts - clip.timeline_start).max(0);
+                        let in_active = clip
+                            .transition_in
+                            .as_ref()
+                            .is_some_and(|t| t.duration_ticks > 0 && local_pts < t.duration_ticks);
+                        let remaining = (clip.duration - local_pts).max(0);
+                        let out_active = clip
+                            .transition_out
+                            .as_ref()
+                            .is_some_and(|t| t.duration_ticks > 0 && remaining < t.duration_ticks);
+                        if in_active || out_active {
+                            return false;
+                        }
+                    }
+                }
+                RenderLayerSource::NestedFrame { .. } => {
+                    if grade_needs_cpu_fallback(&layer.evaluated_transform.color_grade) {
+                        return false;
+                    }
+                }
+                RenderLayerSource::PlaceholderOverlay { .. }
+                | RenderLayerSource::TitleOverlay { .. }
+                | RenderLayerSource::AdjustmentLayer { .. } => {}
+            }
+        }
+        let extra_photo = usize::from(self.photo_overlay_on_video);
+        media_count > 0 && (media_count + extra_photo) <= 8
+    }
+
+    fn render_plan_on_gpu_engine(
+        engine: &NleEngine,
+        project: &Project,
+        raster_doc: &RasterDocument,
+        photo_overlay_on_video: bool,
+        gpu: &mut GpuRenderEngine,
+        plan: &RenderGraphPlan,
+    ) -> Option<(PooledTextureId, u32, u32)> {
+        let seq = project.active_sequence();
+        let mut resolved_nodes: Vec<RenderNode> = Vec::with_capacity(plan.layers.len() + 1);
+        let mut layer_textures: Vec<PooledTextureId> = Vec::with_capacity(plan.layers.len() + 1);
+        let mut post_fx = PostFx::default();
+        let mut has_blur = false;
+
+        for layer in &plan.layers {
+            match &layer.source {
+                RenderLayerSource::MediaFrame {
+                    asset_path,
+                    source_pts,
+                } => {
+                    let slot = layer_textures.len();
+                    if slot >= 8 {
+                        return None;
+                    }
+                    let decode_uri = if project.proxy_playback_enabled {
+                        seq.clip(layer.clip_id)
+                            .and_then(|c| match &c.kind {
+                                ClipKind::Media(m) if m.proxy.enabled => m.proxy.proxy_path.clone(),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| asset_path.clone())
+                    } else {
+                        asset_path.clone()
+                    };
+
+                    let tex_id = if decode_uri == nle_core::PHOTO_LIVE_ASSET_URI {
+                        let pw = raster_doc.width().max(1);
+                        let ph = raster_doc.height().max(1);
+                        let prgba = raster_doc.composite_rgba_slice();
+                        if prgba.len() < (pw * ph * 4) as usize {
+                            return None;
+                        }
+                        gpu.upload_rgba_frame(slot, pw, ph, prgba).ok()?
+                    } else if let Ok(nv12) = engine.decode_frame_nv12(&decode_uri, *source_pts) {
+                        let matrix = yuv_matrix_from_code(nv12.color_matrix());
+                        let range = yuv_range_from_code(nv12.color_range());
+                        gpu.upload_nv12_frame(
+                            slot,
+                            nv12.width(),
+                            nv12.height(),
+                            matrix,
+                            range,
+                            nv12.y_plane(),
+                            nv12.uv_plane(),
+                        )
+                        .ok()?
+                    } else {
+                        let rgba = engine.decode_frame_rgba8(&decode_uri, *source_pts).ok()?;
+                        gpu.upload_rgba_frame(slot, rgba.width(), rgba.height(), rgba.as_rgba_slice())
+                            .ok()?
+                    };
+
+                    if let Some(clip) = seq.clip(layer.clip_id) {
+                        for fx in &clip.effects {
+                            if !fx.enabled {
+                                continue;
+                            }
+                            match fx.kind {
+                                nle_core::BuiltinEffectKind::GaussianBlur => has_blur = true,
+                                nle_core::BuiltinEffectKind::Vignette => post_fx.vignette = true,
+                                nle_core::BuiltinEffectKind::ChromaticAberration => {
+                                    post_fx.chromatic = true;
+                                }
+                                nle_core::BuiltinEffectKind::FilmGrain => post_fx.grain = true,
+                                nle_core::BuiltinEffectKind::ChromaKey => post_fx.chroma_key = true,
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    resolved_nodes.push(layer.clone());
+                    layer_textures.push(tex_id);
+                }
+                RenderLayerSource::NestedFrame { .. } => {
+                    if let Some(last) = resolved_nodes.last_mut() {
+                        if layer.evaluated_transform.color_grade != ColorGradeParams::default() {
+                            last.evaluated_transform.color_grade =
+                                layer.evaluated_transform.color_grade.clone();
+                        }
+                        last.evaluated_transform.opacity =
+                            (last.evaluated_transform.opacity * layer.evaluated_transform.opacity)
+                                .clamp(0.0, 1.0);
+                        last.evaluated_opacity = last.evaluated_transform.opacity;
+                        if layer.evaluated_transform.blend_mode != BlendMode::Normal {
+                            last.evaluated_transform.blend_mode =
+                                layer.evaluated_transform.blend_mode;
+                        }
+                    }
+                }
+                RenderLayerSource::PlaceholderOverlay { .. }
+                | RenderLayerSource::TitleOverlay { .. }
+                | RenderLayerSource::AdjustmentLayer { .. } => {}
+            }
+        }
+
+        if resolved_nodes.is_empty() {
+            return None;
+        }
+
+        if photo_overlay_on_video && layer_textures.len() < 8 {
+            let pw = raster_doc.width();
+            let ph = raster_doc.height();
+            let photo_rgba = raster_doc.composite_rgba_slice();
+            if !photo_rgba.is_empty() && pw > 0 && ph > 0 {
+                let slot = layer_textures.len();
+                let photo_tex = gpu.upload_rgba_frame(slot, pw, ph, photo_rgba).ok()?;
+                let mut xform = nle_core::Transform2D::default();
+                xform.opacity = 0.85;
+                let eval = EvaluatedTransform::evaluate(&xform, 0);
+                resolved_nodes.push(RenderNode {
+                    id: resolved_nodes.len(),
+                    clip_id: Uuid::nil(),
+                    track_index: resolved_nodes.len(),
+                    source: RenderLayerSource::MediaFrame {
+                        asset_path: nle_core::PHOTO_LIVE_ASSET_URI.to_string(),
+                        source_pts: 0,
+                    },
+                    transform: xform,
+                    evaluated_opacity: 0.85,
+                    evaluated_transform: eval,
+                    inputs: vec![resolved_nodes.len().saturating_sub(1)],
+                });
+                layer_textures.push(photo_tex);
+            }
+        }
+
+        let gpu_plan = RenderGraphPlan {
+            pts: plan.pts,
+            width: plan.width,
+            height: plan.height,
+            layers: resolved_nodes,
+            active_subtitle: None,
+        };
+        gpu.set_post_fx(post_fx);
+        let out_id = gpu.render_plan(&gpu_plan, &layer_textures, has_blur).ok()?;
+        let (out_w, out_h) = gpu.output_size(gpu_plan.width, gpu_plan.height);
+        Some((out_id, out_w, out_h))
+    }
+
+    fn try_export_timeline_frames_gpu(
+        &mut self,
+        max_export_frames: usize,
+        frame_step: TimeTicks,
+    ) -> Option<(u32, u32, Vec<Vec<u8>>)> {
+        if max_export_frames == 0 {
+            return None;
+        }
+        let seq = self.project.active_sequence();
+        let seq_id = seq.id;
+        let seq_w = seq.width;
+        let seq_h = seq.height;
+
+        // Pre-validate all frames can run on GPU without CPU-only features
+        let mut plans = Vec::with_capacity(max_export_frames);
+        for i in 0..max_export_frames {
+            let pts = (i as TimeTicks) * frame_step;
+            let plan = build_render_plan_with_project(&self.project, seq_id, pts).ok()?;
+            let adj_lut = plan
+                .layers
+                .iter()
+                .filter_map(|l| match &l.source {
+                    RenderLayerSource::AdjustmentLayer { lut_intensity, .. } => {
+                        Some(lut_intensity.clamp(0.0, 1.0))
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f32, f32::max);
+            if !self.plan_supports_gpu_path(&plan, adj_lut) {
+                return None;
+            }
+            plans.push(plan);
+        }
+
+        let mut owned_headless: Option<GpuRenderEngine>;
+        let gpu: &mut GpuRenderEngine = if let Some(existing) = self.gpu_engine.as_mut() {
+            existing
+        } else {
+            owned_headless = GpuRenderEngine::open_for_frame(seq_w, seq_h).ok();
+            owned_headless.as_mut()?
+        };
+
+        let saved_scale = gpu.render_scale();
+        let saved_filter = gpu.scale_filter();
+        gpu.set_render_scale(RenderScale::Full);
+        gpu.set_scale_filter(ScaleFilter::Lanczos);
+        gpu.set_tone_map(ToneMapMode::None);
+
+        let mut out_frames: Vec<Vec<u8>> = Vec::with_capacity(max_export_frames);
+        let mut scratch: Vec<u8> = Vec::new();
+        let mut out_w = seq_w;
+        let mut out_h = seq_h;
+        let mut ok = true;
+
+        for plan in &plans {
+            let Some((tex_id, w, h)) = Self::render_plan_on_gpu_engine(
+                &self.engine,
+                &self.project,
+                &self.raster_doc,
+                self.photo_overlay_on_video,
+                gpu,
+                plan,
+            ) else {
+                ok = false;
+                break;
+            };
+            out_w = w;
+            out_h = h;
+            if gpu.stage_readback(tex_id, w, h).is_err() {
+                ok = false;
+                break;
+            }
+            match gpu.take_delayed_readback(&mut scratch) {
+                Ok(Some(())) => out_frames.push(scratch.clone()),
+                Ok(None) => {}
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+
+        if ok {
+            while let Ok(Some(())) = gpu.flush_delayed_readback(&mut scratch) {
+                out_frames.push(scratch.clone());
+            }
+        } else {
+            while let Ok(Some(())) = gpu.flush_delayed_readback(&mut scratch) {}
+        }
+
+        gpu.set_render_scale(saved_scale);
+        gpu.set_scale_filter(saved_filter);
+
+        if ok && out_frames.len() == plans.len() {
+            Some((out_w, out_h, out_frames))
+        } else {
+            None
+        }
+    }
+
     fn evaluate_preview_frame(&mut self) -> Option<(f32, String, bool)> {
+        self.evaluate_preview_frame_inner(true)
+    }
+
+    fn evaluate_preview_frame_cpu_only(&mut self) -> Option<(f32, String, bool)> {
+        self.evaluate_preview_frame_inner(false)
+    }
+
+    fn evaluate_preview_frame_inner(&mut self, allow_gpu: bool) -> Option<(f32, String, bool)> {
         if self.app_screen == AppScreen::Home {
             return None;
         }
@@ -4655,6 +5088,8 @@ impl AppController {
         let Ok(plan) = build_render_plan_with_project(&self.project, seq.id, pts) else {
             self.cached_preview = None;
             self.cached_preview_key = None;
+            self.gpu_preview_info = None;
+            self.gpu_preview_last_pooled = None;
             return None;
         };
 
@@ -4710,7 +5145,7 @@ impl AppController {
             let local_pts_for_key = clip_ref
                 .map(|c| (pts - c.timeline_start).max(0))
                 .unwrap_or(0);
-            let key = PreviewCacheKey::from_parts(
+            let mut key = PreviewCacheKey::from_parts(
                 asset_path.clone(),
                 source_pts,
                 self.lut_enabled,
@@ -4720,21 +5155,123 @@ impl AppController {
                 clip_ref,
                 local_pts_for_key,
             );
+            // Mix preview scale, photo overlay, proxy flag, and multi-layer plan state into cache key
+            let mut extra = key.extra_hash;
+            let mut mix_u64 = |val: u64| {
+                extra ^= val;
+                extra = extra.wrapping_mul(0x100000001b3);
+            };
+            mix_u64(self.preview_render_scale.divisor() as u64);
+            mix_u64(u64::from(self.photo_overlay_on_video));
+            mix_u64(self.photo_generation as u64);
+            mix_u64(u64::from(self.project.proxy_playback_enabled));
+            mix_u64(plan.layers.len() as u64);
+            mix_u64(u64::from(self.active_script_effect.is_some()));
+            mix_u64(u64::from(allow_gpu && self.gpu_engine.is_some()));
+            for layer in &plan.layers {
+                if let RenderLayerSource::MediaFrame {
+                    asset_path: lp,
+                    source_pts: lpts,
+                } = &layer.source
+                {
+                    mix_u64(lp.len() as u64);
+                    mix_u64(((*lpts) / 20_000) as u64);
+                    mix_u64(layer.evaluated_transform.opacity.to_bits() as u64);
+                }
+            }
+            key.extra_hash = extra;
 
             if self.cached_preview_key.as_ref() != Some(&key) {
-                // Phase 4: Transparently switch to low-res Proxy URI when Proxy Playback is enabled
-                let decode_uri = if self.project.proxy_playback_enabled {
-                    self.project
-                        .active_sequence()
-                        .clip(clip_id)
-                        .and_then(|c| match &c.kind {
-                            ClipKind::Media(m) if m.proxy.enabled => m.proxy.proxy_path.clone(),
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| asset_path.clone())
+                // Zero-readback GPU preview primary path (shared eframe wgpu::Device)
+                let gpu_rendered = if allow_gpu
+                    && self.gpu_engine.is_some()
+                    && self.wgpu_render_state.is_some()
+                    && self.plan_supports_gpu_path(&plan, adj_lut_intensity)
+                {
+                    if self.gpu_budget_scene_size != Some((plan.width, plan.height)) {
+                        let settings_budget =
+                            (self.settings.performance.vram_budget_mb as usize) * 1024 * 1024;
+                        let target_budget =
+                            settings_budget.max(vram_budget_for(plan.width, plan.height));
+                        if let Some(gpu) = self.gpu_engine.as_mut() {
+                            gpu.set_vram_budget(target_budget);
+                        }
+                        self.gpu_budget_scene_size = Some((plan.width, plan.height));
+                    }
+                    let rendered = if let Some(gpu) = self.gpu_engine.as_mut() {
+                        gpu.set_render_scale(self.preview_render_scale);
+                        gpu.set_scale_filter(ScaleFilter::Bilinear);
+                        gpu.set_tone_map(ToneMapMode::None);
+                        Self::render_plan_on_gpu_engine(
+                            &self.engine,
+                            &self.project,
+                            &self.raster_doc,
+                            self.photo_overlay_on_video,
+                            gpu,
+                            &plan,
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some((out_id, out_w, out_h)) = rendered {
+                        if let (Some(rs), Some(gpu)) = (&self.wgpu_render_state, &self.gpu_engine) {
+                            let view = gpu.texture_view(out_id);
+                            let mut renderer = rs.renderer.write();
+                            let tex_id = match self.gpu_preview_tex_id {
+                                Some(existing) => {
+                                    renderer.update_egui_texture_from_wgpu_texture(
+                                        &rs.device,
+                                        view,
+                                        eframe::wgpu::FilterMode::Linear,
+                                        existing,
+                                    );
+                                    existing
+                                }
+                                None => {
+                                    let id = renderer.register_native_texture(
+                                        &rs.device,
+                                        view,
+                                        eframe::wgpu::FilterMode::Linear,
+                                    );
+                                    self.gpu_preview_tex_id = Some(id);
+                                    id
+                                }
+                            };
+                            self.gpu_preview_info = Some(GpuPreviewTexture {
+                                texture_id: tex_id,
+                                width: out_w,
+                                height: out_h,
+                            });
+                            self.gpu_preview_last_pooled = Some((out_id, out_w, out_h));
+                            self.cached_preview = None;
+                            self.cached_preview_key = Some(key.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
                 } else {
-                    asset_path.clone()
+                    false
                 };
+
+                if !gpu_rendered {
+                    self.gpu_preview_info = None;
+                    self.gpu_preview_last_pooled = None;
+                    // Phase 4: Transparently switch to low-res Proxy URI when Proxy Playback is enabled
+                    let decode_uri = if self.project.proxy_playback_enabled {
+                        self.project
+                            .active_sequence()
+                            .clip(clip_id)
+                            .and_then(|c| match &c.kind {
+                                ClipKind::Media(m) if m.proxy.enabled => m.proxy.proxy_path.clone(),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| asset_path.clone())
+                    } else {
+                        asset_path.clone()
+                    };
 
                 let decoded_opt = if decode_uri == nle_core::PHOTO_LIVE_ASSET_URI {
                     let pw = self.raster_doc.width().max(1);
@@ -4990,10 +5527,13 @@ impl AppController {
                     });
                     self.cached_preview_key = Some(key);
                 }
+                }
             }
         } else {
             self.cached_preview = None;
             self.cached_preview_key = None;
+            self.gpu_preview_info = None;
+            self.gpu_preview_last_pooled = None;
         }
 
         placeholder_hud
@@ -5072,7 +5612,11 @@ impl AppController {
             .map(|c| c.text.clone());
 
         self.poll_model_download_events();
-        let pool_stats = self.texture_pool.stats();
+        let pool_stats = self
+            .gpu_engine
+            .as_ref()
+            .map(GpuRenderEngine::pool_stats)
+            .unwrap_or_else(|| self.texture_pool.stats());
         let models = self
             .model_manager
             .catalog()
@@ -5130,6 +5674,8 @@ impl AppController {
             status_banner: self.status_banner.clone(),
             plugins,
             preview_frame: self.cached_preview.clone(),
+            gpu_preview: self.gpu_preview_info,
+            preview_scale: render_scale_to_preview(self.preview_render_scale),
             active_placeholder_overlay,
             i2v_first_frame_ready: self.pending_first_frame_base64.is_some(),
             i2v_last_frame_ready: self.pending_last_frame_base64.is_some(),
@@ -6017,6 +6563,10 @@ impl AppController {
 
         let budget_bytes = (sanitized.performance.vram_budget_mb as usize) * 1024 * 1024;
         self.texture_pool.set_budget_bytes(budget_bytes);
+        if let Some(gpu) = self.gpu_engine.as_mut() {
+            let seq = self.project.active_sequence();
+            gpu.set_vram_budget(budget_bytes.max(vram_budget_for(seq.width, seq.height)));
+        }
 
         let conc = sanitized.export.max_concurrent_jobs.clamp(1, 4);
         self.encoder_concurrency = conc;
@@ -6561,8 +7111,11 @@ fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     eframe::run_native(
         "EditorHub",
         native_options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
             let mut app = AppController::new(project_dir)?;
+            if let Some(render_state) = cc.wgpu_render_state.clone() {
+                app.attach_wgpu_render_state(render_state);
+            }
             app.interactive_dialogs = true;
             if let Some(screen) = initial_screen {
                 app.app_screen = screen;
@@ -8216,6 +8769,45 @@ DOMAIN_MAX 1.0 1.0 1.0
 
         let xform_bytes = ctrl.build_snapshot().preview_frame.unwrap().rgba;
         assert_ne!(*base_bytes, *xform_bytes);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_scale_command_updates_snapshot_and_gpu_export_pipeline_works() {
+        let dir = make_temp_project_dir("gpu_preview_scale");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        let snap0 = ctrl.build_snapshot();
+        assert_eq!(snap0.preview_scale, PreviewScale::Full);
+        assert!(snap0.gpu_preview.is_none());
+        assert!(snap0.preview_frame.is_some());
+
+        ctrl.cmd_tx
+            .send(UiCommand::SetPreviewScale(PreviewScale::Half))
+            .unwrap();
+        ctrl.process_ui_commands();
+        let snap1 = ctrl.build_snapshot();
+        assert_eq!(snap1.preview_scale, PreviewScale::Half);
+
+        ctrl.cmd_tx
+            .send(UiCommand::SetPreviewScale(PreviewScale::Quarter))
+            .unwrap();
+        ctrl.process_ui_commands();
+        let snap2 = ctrl.build_snapshot();
+        assert_eq!(snap2.preview_scale, PreviewScale::Quarter);
+
+        // Exercise the GPU export pipeline (Full + Lanczos + delayed readback ring) when GPU is present
+        let step = ctrl.project.active_sequence().fps.frame_duration_ticks().max(1);
+        if let Some((w, h, frames)) = ctrl.try_export_timeline_frames_gpu(5, step) {
+            assert_eq!(w, ctrl.project.active_sequence().width);
+            assert_eq!(h, ctrl.project.active_sequence().height);
+            assert_eq!(frames.len(), 5);
+            for frame in &frames {
+                assert_eq!(frame.len(), (w * h * 4) as usize);
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

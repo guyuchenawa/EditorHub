@@ -62,6 +62,7 @@ struct AudioClipDrag {
     kind: AudioClipDragKind,
     start_pointer: Pos2,
     orig_start_ticks: nle_core::TimeTicks,
+    #[allow(dead_code)]
     orig_duration_ticks: nle_core::TimeTicks,
 }
 

@@ -43,6 +43,8 @@ fn ui_stress_renders_20_tracks_50_clips_and_settings_at_720p_and_1080p() {
         status_banner: "Stress".into(),
         plugins: vec![],
         preview_frame: None,
+        gpu_preview: None,
+        preview_scale: nle_ui::PreviewScale::Full,
         active_placeholder_overlay: None,
         i2v_first_frame_ready: false,
         i2v_last_frame_ready: false,

@@ -316,9 +316,9 @@ pub struct GpuRenderEngine {
     tone_map: ToneMapMode,
     post_fx: PostFx,
     p010_supported: bool,
-    nv12_slots: [Option<Nv12Slot>; 4],
-    pending_nv12: [Option<PendingNv12Pass>; 4],
-    rgba_slots: [Option<RgbaSlot>; 4],
+    nv12_slots: [Option<Nv12Slot>; MAX_COMPOSITE_LAYERS],
+    pending_nv12: [Option<PendingNv12Pass>; MAX_COMPOSITE_LAYERS],
+    rgba_slots: [Option<RgbaSlot>; MAX_COMPOSITE_LAYERS],
     timestamps: Option<TimestampKit>,
     timestamp_supported: bool,
     binding_rebuilds: u64,
@@ -338,15 +338,84 @@ impl GpuRenderEngine {
         let adapter = request_adapter(&instance)?;
         let info = adapter.get_info();
         let software = is_software(&info);
-        let (device, queue, timestamp_supported) = open_device(&adapter)?;
-        let device = Arc::new(device);
+        let (device, queue, _ts) = open_device(&adapter)?;
+        let (working_format, linear_working) = choose_working_format(&adapter);
+        Self::init_with_device(
+            Arc::new(device),
+            queue,
+            format!("{} / {:?}", info.name, info.backend),
+            software,
+            budget_bytes,
+            working_format,
+            linear_working,
+        )
+    }
+
+    /// Creates a `GpuRenderEngine` backed by an externally owned `wgpu::Device` and `wgpu::Queue`
+    /// (for example `eframe`'s shared `egui_wgpu::RenderState`), enabling zero-readback preview.
+    pub fn from_shared_device(
+        device: Arc<wgpu::Device>,
+        queue: wgpu::Queue,
+        adapter_name: String,
+        software: bool,
+        budget_bytes: usize,
+    ) -> Result<Self, RenderError> {
+        let (working_format, linear_working) = if software {
+            (TextureFormat::Rgba8Unorm, false)
+        } else {
+            (TextureFormat::Rgba16Float, true)
+        };
+        Self::init_with_device(
+            device,
+            queue,
+            adapter_name,
+            software,
+            budget_bytes,
+            working_format,
+            linear_working,
+        )
+    }
+
+    /// Creates a `GpuRenderEngine` from an externally owned `wgpu::Adapter`, `Device`, and `Queue`,
+    /// probing `adapter` for `Rgba16Float` linear-target support and hardware/software classification.
+    pub fn from_shared_adapter(
+        adapter: &wgpu::Adapter,
+        device: Arc<wgpu::Device>,
+        queue: wgpu::Queue,
+        budget_bytes: usize,
+    ) -> Result<Self, RenderError> {
+        let info = adapter.get_info();
+        let software = is_software(&info);
+        let (working_format, linear_working) = choose_working_format(adapter);
+        Self::init_with_device(
+            device,
+            queue,
+            format!("{} / {:?}", info.name, info.backend),
+            software,
+            budget_bytes,
+            working_format,
+            linear_working,
+        )
+    }
+
+    fn init_with_device(
+        device: Arc<wgpu::Device>,
+        queue: wgpu::Queue,
+        adapter_name: String,
+        software: bool,
+        budget_bytes: usize,
+        working_format: TextureFormat,
+        linear_working: bool,
+    ) -> Result<Self, RenderError> {
+        let timestamp_features =
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let timestamp_supported = device.features().contains(timestamp_features);
         let timestamps = if timestamp_supported {
             Some(TimestampKit::new(&device, &queue))
         } else {
             None
         };
         let max_texture_2d = device.limits().max_texture_dimension_2d;
-        let (working_format, linear_working) = choose_working_format(&adapter);
         let mut pipelines = PipelineCache::new(Arc::clone(&device)).map_err(RenderError::Gpu)?;
         pipelines.set_working_format(match working_format {
             TextureFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
@@ -486,18 +555,36 @@ impl GpuRenderEngine {
             tone_map: ToneMapMode::None,
             post_fx: PostFx::default(),
             p010_supported: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
-            nv12_slots: [None, None, None, None],
-            pending_nv12: [None, None, None, None],
-            rgba_slots: [None, None, None, None],
+            nv12_slots: std::array::from_fn(|_| None),
+            pending_nv12: [None; MAX_COMPOSITE_LAYERS],
+            rgba_slots: std::array::from_fn(|_| None),
             timestamps,
             timestamp_supported,
             binding_rebuilds: 0,
-            adapter_name: format!("{} / {:?}", info.name, info.backend),
+            adapter_name,
             software,
             max_texture_2d,
             queue,
             device,
         })
+    }
+
+    /// Returns the underlying `wgpu::TextureView` for a live pooled texture so callers sharing the
+    /// same `wgpu::Device` (such as `egui_wgpu::Renderer`) can display it with zero CPU readback.
+    pub fn texture_view(&self, id: PooledTextureId) -> &wgpu::TextureView {
+        self.pool.view(id)
+    }
+
+    pub fn render_scale(&self) -> RenderScale {
+        self.render_scale
+    }
+
+    pub fn scale_filter(&self) -> ScaleFilter {
+        self.scale_filter
+    }
+
+    pub fn set_vram_budget(&mut self, budget_bytes: usize) {
+        self.pool.set_budget_bytes(budget_bytes);
     }
 
     pub fn adapter_name(&self) -> &str {
@@ -601,7 +688,7 @@ impl GpuRenderEngine {
         height: u32,
         pixels: &[u8],
     ) -> Result<PooledTextureId, RenderError> {
-        if slot >= 4 || width == 0 || height == 0 {
+        if slot >= MAX_COMPOSITE_LAYERS || width == 0 || height == 0 {
             return Err(RenderError::InvalidDimensions(width, height));
         }
         let need = (width as usize)
@@ -653,7 +740,7 @@ impl GpuRenderEngine {
         y_plane: &[u8],
         uv_plane: &[u8],
     ) -> Result<PooledTextureId, RenderError> {
-        if slot >= 4 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        if slot >= MAX_COMPOSITE_LAYERS || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(RenderError::InvalidDimensions(width, height));
         }
         let half_w = width / 2;
@@ -721,7 +808,7 @@ impl GpuRenderEngine {
                 "P010 needs TEXTURE_FORMAT_16BIT_NORM on this adapter".into(),
             ));
         }
-        if slot >= 4 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        if slot >= MAX_COMPOSITE_LAYERS || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(RenderError::InvalidDimensions(width, height));
         }
         let half_w = width / 2;
@@ -2292,4 +2379,71 @@ fn request_device(
         None,
     ))
     .map_err(|err| err.to_string())
+}
+
+#[cfg(test)]
+mod shared_device_tests {
+    use super::*;
+    use crate::{build_render_plan, RenderError};
+    use nle_core::{Clip, Project, TICKS_PER_SECOND};
+
+    #[test]
+    fn shared_device_renders_plan_and_exposes_texture_view() {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let Ok(adapter) = request_adapter(&instance) else {
+            return;
+        };
+        let info = adapter.get_info();
+        let Ok((device, queue)) = request_device(
+            &adapter,
+            wgpu::Features::empty(),
+            adapter.limits(),
+            "nle-shared-test",
+        ) else {
+            return;
+        };
+        let mut engine = GpuRenderEngine::from_shared_device(
+            Arc::new(device),
+            queue,
+            format!("{} / {:?}", info.name, info.backend),
+            is_software(&info),
+            DEFAULT_VRAM_BUDGET,
+        )
+        .expect("from_shared_device");
+
+        engine.set_render_scale(RenderScale::Half);
+        assert_eq!(engine.render_scale(), RenderScale::Half);
+        assert_eq!(engine.output_size(128, 72), (64, 36));
+
+        let y = vec![128u8; 128 * 72];
+        let uv = vec![128u8; 64 * 36 * 2];
+        let src_id = engine
+            .upload_nv12_frame(0, 128, 72, YuvMatrix::Bt709, YuvRange::Limited, &y, &uv)
+            .expect("upload nv12");
+
+        let mut project = Project::new("Shared Device Test");
+        let v1 = project.active_sequence().tracks[0].id;
+        project.active_sequence_mut().width = 128;
+        project.active_sequence_mut().height = 72;
+        project
+            .active_sequence_mut()
+            .track_mut(v1)
+            .unwrap()
+            .clips
+            .push(Clip::new_media("Shot", "synthetic://bars", 0, 2 * TICKS_PER_SECOND));
+        let plan = build_render_plan(project.active_sequence(), 0).expect("plan");
+
+        let out_id = engine.render_plan(&plan, &[src_id], false).expect("render_plan");
+        let _view: &wgpu::TextureView = engine.texture_view(out_id);
+        let (out_w, out_h) = engine.output_size(plan.width, plan.height);
+        let rgba = engine.read_rgba(out_id, out_w, out_h).expect("read_rgba");
+        assert_eq!(rgba.len(), (out_w * out_h * 4) as usize);
+        assert_ne!(
+            engine.render_plan(&plan, &[], false).unwrap_err(),
+            RenderError::CycleDetected(0)
+        );
+    }
 }

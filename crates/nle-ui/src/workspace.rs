@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::commands::{
     AiFrameSlot, AppScreen, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
-    TimelineTool, UiCommand, UiSnapshot,
+    PreviewScale, TimelineTool, UiCommand, UiSnapshot,
 };
 use crate::encoder_view::EncoderWorkspaceState;
 use crate::home::HomeHubState;
@@ -301,7 +301,9 @@ impl NleWorkspaceUi {
         if !self.settings_dialog.open {
             self.handle_keyboard_shortcuts(ctx, snap);
         }
-        self.sync_preview_texture(ctx, snap.preview_frame.as_ref());
+        if snap.gpu_preview.is_none() {
+            self.sync_preview_texture(ctx, snap.preview_frame.as_ref());
+        }
 
         self.render_top_menu_and_toolbar(ctx, snap);
         match self.workspace_mode {
@@ -2994,9 +2996,14 @@ impl NleWorkspaceUi {
                 }
                 let video_rect = Rect::from_center_size(inner.center(), Vec2::new(draw_w, draw_h));
 
-                if let Some(tex) = &self.preview_texture {
+                let active_preview_tex_id = snap
+                    .gpu_preview
+                    .map(|g| g.texture_id)
+                    .or_else(|| self.preview_texture.as_ref().map(|t| t.id()));
+
+                if let Some(tex_id) = active_preview_tex_id {
                     painter.image(
-                        tex.id(),
+                        tex_id,
                         video_rect,
                         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                         Color32::WHITE,
@@ -3210,6 +3217,20 @@ impl NleWorkspaceUi {
                                 .strong()
                                 .color(FluentPalette::ACCENT_LIGHT),
                         );
+                        ui.add_space(8.0);
+                        let mut scale = snap.preview_scale;
+                        if segmented_control(
+                            ui,
+                            "preview_render_scale",
+                            &mut scale,
+                            &[
+                                (PreviewScale::Full, None, "Full"),
+                                (PreviewScale::Half, None, "1/2"),
+                                (PreviewScale::Quarter, None, "1/4"),
+                            ],
+                        ) {
+                            self.emit(UiCommand::SetPreviewScale(scale));
+                        }
                     });
                 });
             });
