@@ -1919,6 +1919,130 @@ uint32_t nle_audio_capture_is_running(const NleAudioEngineHandle* handle);
 size_t nle_audio_capture_read_pcm(NleAudioEngineHandle* handle, float* out_interleaved, size_t max_frames);
 float nle_audio_capture_get_level_db(const NleAudioEngineHandle* handle);
 
+/* ==================== Native Zero-FFmpeg MOV Demuxer & ProRes DCT ABI ==================== */
+
+typedef struct NleNativeMovHandle NleNativeMovHandle;
+typedef struct NleProResDecoderHandle NleProResDecoderHandle;
+typedef struct NleProResDctBuffer NleProResDctBuffer;
+
+typedef enum NleCodecKind {
+    NLE_CODEC_UNKNOWN = 0,
+    NLE_CODEC_PRORES_422_HQ = 1,
+    NLE_CODEC_PRORES_422 = 2,
+    NLE_CODEC_PRORES_422_LT = 3,
+    NLE_CODEC_PRORES_422_PROXY = 4,
+    NLE_CODEC_PRORES_4444 = 5,
+    NLE_CODEC_PRORES_4444_XQ = 6,
+    NLE_CODEC_H264 = 7,
+    NLE_CODEC_HEVC = 8,
+    NLE_CODEC_AAC = 9,
+    NLE_CODEC_PCM = 10
+} NleCodecKind;
+
+typedef enum NleColorMatrix {
+    NLE_COLOR_MATRIX_BT601 = 0,
+    NLE_COLOR_MATRIX_BT709 = 1,
+    NLE_COLOR_MATRIX_BT2020 = 2
+} NleColorMatrix;
+
+typedef enum NleColorRange {
+    NLE_COLOR_RANGE_FULL = 0,
+    NLE_COLOR_RANGE_LIMITED = 1
+} NleColorRange;
+
+typedef struct NleNativeMovInfo {
+    uint32_t width;
+    uint32_t height;
+    int64_t duration_ticks;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    uint64_t video_frame_count;
+    NleCodecKind video_codec;
+    uint32_t video_fourcc;
+    NleColorMatrix color_matrix;
+    NleColorRange color_range;
+    uint32_t audio_sample_rate;
+    uint32_t audio_channels;
+    NleCodecKind audio_codec;
+    uint32_t has_video;
+    uint32_t has_audio;
+} NleNativeMovInfo;
+
+typedef struct NleMovSampleInfo {
+    uint64_t file_offset;
+    uint32_t size_bytes;
+    uint32_t is_keyframe;
+    int64_t pts_ticks;
+    int64_t dts_ticks;
+    int64_t duration_ticks;
+    uint64_t sample_index;
+} NleMovSampleInfo;
+
+typedef struct NleProResDctInfo {
+    uint32_t width;
+    uint32_t height;
+    uint32_t mb_width;
+    uint32_t mb_height;
+    uint32_t slice_mb_width;
+    uint32_t slice_count;
+    NleColorMatrix color_matrix;
+    NleColorRange color_range;
+    int64_t pts_ticks;
+    size_t y_i16_len;              /* exact int16_t element count = mb_width * mb_height * 4 * 64 */
+    size_t u_i16_len;              /* exact int16_t element count = mb_width * mb_height * 2 * 64 */
+    size_t v_i16_len;              /* exact int16_t element count = mb_width * mb_height * 2 * 64 */
+    size_t mb_count;               /* exact uint16_t element count = mb_width * mb_height */
+    uint8_t luma_qmat[64];
+    uint8_t chroma_qmat[64];
+} NleProResDctInfo;
+
+NleStatus nle_mov_open(const char* path_utf8, NleNativeMovHandle** out_handle);
+void nle_mov_close(NleNativeMovHandle* handle);
+NleStatus nle_mov_probe(const NleNativeMovHandle* handle, NleNativeMovInfo* out_info);
+NleStatus nle_mov_seek_pts(const NleNativeMovHandle* handle, int64_t pts_ticks, NleMovSampleInfo* out_sample);
+NleStatus nle_mov_get_sample_info(const NleNativeMovHandle* handle, uint64_t sample_index, NleMovSampleInfo* out_sample);
+NleStatus nle_mov_read_sample(
+    NleNativeMovHandle* handle,
+    uint64_t sample_index,
+    uint8_t* out_buf,
+    size_t buf_cap,
+    size_t* out_bytes
+);
+
+NleStatus nle_prores_decoder_create(uint32_t worker_threads, NleProResDecoderHandle** out_handle);
+void nle_prores_decoder_destroy(NleProResDecoderHandle* handle);
+NleStatus nle_prores_decode_packet_dct(
+    NleProResDecoderHandle* decoder,
+    const uint8_t* packet_bytes,
+    size_t packet_len,
+    int64_t pts_ticks,
+    NleColorMatrix fallback_matrix,
+    NleColorRange fallback_range,
+    NleProResDctBuffer** out_dct
+);
+
+NleStatus nle_mov_extract_prores_dct_at_pts(
+    NleNativeMovHandle* mov,
+    NleProResDecoderHandle* decoder,
+    int64_t pts_ticks,
+    NleProResDctBuffer** out_dct
+);
+NleStatus nle_mov_extract_prores_dct_frame(
+    NleNativeMovHandle* mov,
+    NleProResDecoderHandle* decoder,
+    uint64_t frame_index,
+    NleProResDctBuffer** out_dct
+);
+
+NleStatus nle_prores_dct_info(const NleProResDctBuffer* buf, NleProResDctInfo* out_info);
+const int16_t* nle_prores_dct_y_blocks(const NleProResDctBuffer* buf);
+const int16_t* nle_prores_dct_u_blocks(const NleProResDctBuffer* buf);
+const int16_t* nle_prores_dct_v_blocks(const NleProResDctBuffer* buf);
+const uint16_t* nle_prores_dct_slice_qscales(const NleProResDctBuffer* buf, size_t* out_count);
+const uint16_t* nle_prores_dct_mb_qscales(const NleProResDctBuffer* buf, size_t* out_count);
+void nle_prores_dct_release(NleProResDctBuffer* buf);
+
+
 #ifdef __cplusplus
 }
 #endif

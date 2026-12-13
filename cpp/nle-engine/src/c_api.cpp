@@ -10,6 +10,8 @@
 #include "audio/vst3_host.hpp"
 #include "eval/timeline_eval.hpp"
 #include "media/media_engine.hpp"
+#include "media/native_mov_demuxer.hpp"
+#include "media/prores_entropy_decoder.hpp"
 #include "midi/midi_engine.hpp"
 #include "midi/tsf_bridge.hpp"
 #include "processing/color_processing.hpp"
@@ -32,10 +34,12 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <string>
 #include <string_view>
+#include <vector>
 
 struct NleEngineHandle {
     std::unique_ptr<nle::media::MediaEngine> media;
@@ -74,6 +78,137 @@ struct NleEncoderQueueHandle {
 struct NleRasterDocHandle {
     std::unique_ptr<nle::raster::RasterDocument> doc;
 };
+
+struct NleNativeMovHandle {
+    std::unique_ptr<nle::media::NativeMovDemuxer> demuxer;
+};
+
+struct NleProResDecoderHandle {
+    std::unique_ptr<nle::media::ProResEntropyDecoder> decoder;
+};
+
+struct NleProResDctBuffer {
+    nle::media::ProResDctFrame frame;
+};
+
+namespace {
+
+bool checked_mul_size(size_t a, size_t b, size_t& out) noexcept {
+    if (a != 0 && b > (std::numeric_limits<size_t>::max() / a)) {
+        return false;
+    }
+    out = a * b;
+    return true;
+}
+
+NleCodecKind to_c_codec(nle::media::MovCodecKind kind) noexcept {
+    switch (kind) {
+        case nle::media::MovCodecKind::ProRes422Hq: return NLE_CODEC_PRORES_422_HQ;
+        case nle::media::MovCodecKind::ProRes422: return NLE_CODEC_PRORES_422;
+        case nle::media::MovCodecKind::ProRes422Lt: return NLE_CODEC_PRORES_422_LT;
+        case nle::media::MovCodecKind::ProRes422Proxy: return NLE_CODEC_PRORES_422_PROXY;
+        case nle::media::MovCodecKind::ProRes4444: return NLE_CODEC_PRORES_4444;
+        case nle::media::MovCodecKind::ProRes4444Xq: return NLE_CODEC_PRORES_4444_XQ;
+        case nle::media::MovCodecKind::H264: return NLE_CODEC_H264;
+        case nle::media::MovCodecKind::Hevc: return NLE_CODEC_HEVC;
+        case nle::media::MovCodecKind::Aac: return NLE_CODEC_AAC;
+        case nle::media::MovCodecKind::Pcm: return NLE_CODEC_PCM;
+        case nle::media::MovCodecKind::Unknown:
+        default:
+            return NLE_CODEC_UNKNOWN;
+    }
+}
+
+NleColorMatrix to_c_matrix(nle::media::MovColorMatrix m) noexcept {
+    switch (m) {
+        case nle::media::MovColorMatrix::Bt601: return NLE_COLOR_MATRIX_BT601;
+        case nle::media::MovColorMatrix::Bt2020: return NLE_COLOR_MATRIX_BT2020;
+        case nle::media::MovColorMatrix::Bt709:
+        default:
+            return NLE_COLOR_MATRIX_BT709;
+    }
+}
+
+NleColorRange to_c_range(nle::media::MovColorRange r) noexcept {
+    switch (r) {
+        case nle::media::MovColorRange::Full: return NLE_COLOR_RANGE_FULL;
+        case nle::media::MovColorRange::Limited:
+        default:
+            return NLE_COLOR_RANGE_LIMITED;
+    }
+}
+
+bool from_c_matrix(NleColorMatrix m, nle::media::MovColorMatrix& out) noexcept {
+    switch (m) {
+        case NLE_COLOR_MATRIX_BT601: out = nle::media::MovColorMatrix::Bt601; return true;
+        case NLE_COLOR_MATRIX_BT709: out = nle::media::MovColorMatrix::Bt709; return true;
+        case NLE_COLOR_MATRIX_BT2020: out = nle::media::MovColorMatrix::Bt2020; return true;
+        default: return false;
+    }
+}
+
+bool from_c_range(NleColorRange r, nle::media::MovColorRange& out) noexcept {
+    switch (r) {
+        case NLE_COLOR_RANGE_FULL: out = nle::media::MovColorRange::Full; return true;
+        case NLE_COLOR_RANGE_LIMITED: out = nle::media::MovColorRange::Limited; return true;
+        default: return false;
+    }
+}
+
+void fill_mov_sample_info(const nle::media::MovSampleEntry& src, NleMovSampleInfo& dst) noexcept {
+    dst.file_offset = src.file_offset;
+    dst.size_bytes = src.size_bytes;
+    dst.is_keyframe = src.is_keyframe;
+    dst.pts_ticks = src.pts_ticks;
+    dst.dts_ticks = src.dts_ticks;
+    dst.duration_ticks = src.duration_ticks;
+    dst.sample_index = src.sample_index;
+}
+
+NleStatus extract_prores_dct_for_sample(
+    nle::media::NativeMovDemuxer& demuxer,
+    nle::media::ProResEntropyDecoder& decoder,
+    const nle::media::MovSampleEntry& sample,
+    NleProResDctBuffer** out_dct
+) {
+    const auto& info = demuxer.info();
+    if (info.has_video == 0u) {
+        return NLE_ERR_PARSE;
+    }
+    if (info.video_codec == nle::media::MovCodecKind::H264 ||
+        info.video_codec == nle::media::MovCodecKind::Hevc ||
+        info.video_codec == nle::media::MovCodecKind::ProRes4444 ||
+        info.video_codec == nle::media::MovCodecKind::ProRes4444Xq) {
+        return NLE_ERR_UNSUPPORTED;
+    }
+    if (sample.size_bytes == 0u) {
+        return NLE_ERR_DECODE;
+    }
+    std::vector<uint8_t> packet;
+    const NleStatus read_st = demuxer.read_sample(sample.sample_index, packet);
+    if (read_st != NLE_OK) {
+        return read_st;
+    }
+    if (packet.empty()) {
+        return NLE_ERR_DECODE;
+    }
+    auto buf = std::make_unique<NleProResDctBuffer>();
+    const NleStatus dec_st = decoder.decode_packet(
+        packet.data(),
+        packet.size(),
+        sample.pts_ticks,
+        info.color_matrix,
+        info.color_range,
+        buf->frame
+    );
+    if (dec_st != NLE_OK) {
+        return dec_st;
+    }
+    *out_dct = buf.release();
+    return NLE_OK;
+}
+
+} // namespace
 
 namespace {
 
@@ -2922,6 +3057,307 @@ size_t nle_audio_capture_read_pcm(NleAudioEngineHandle* handle, float* out_inter
 
 float nle_audio_capture_get_level_db(const NleAudioEngineHandle* handle) {
     return (handle && handle->audio) ? handle->audio->capture_level_db() : -96.0f;
+}
+
+/* ==================== Native Zero-FFmpeg MOV Demuxer & ProRes DCT ABI ==================== */
+
+NleStatus nle_mov_open(const char* path_utf8, NleNativeMovHandle** out_handle) {
+    if (!out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    if (!path_utf8 || path_utf8[0] == '\0') {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        auto h = std::make_unique<NleNativeMovHandle>();
+        const NleStatus st = nle::media::NativeMovDemuxer::open(std::string(path_utf8), h->demuxer);
+        if (st != NLE_OK) {
+            return st;
+        }
+        if (!h->demuxer) {
+            return NLE_ERR_INTERNAL;
+        }
+        *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+void nle_mov_close(NleNativeMovHandle* handle) {
+    delete handle;
+}
+
+NleStatus nle_mov_probe(const NleNativeMovHandle* handle, NleNativeMovInfo* out_info) {
+    if (!handle || !handle->demuxer || !out_info) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    const auto& src = handle->demuxer->info();
+    std::memset(out_info, 0, sizeof(*out_info));
+    out_info->width = src.width;
+    out_info->height = src.height;
+    out_info->duration_ticks = src.duration_ticks;
+    out_info->fps_num = src.fps_num;
+    out_info->fps_den = src.fps_den;
+    out_info->video_frame_count = src.video_frame_count;
+    out_info->video_codec = to_c_codec(src.video_codec);
+    out_info->video_fourcc = src.video_fourcc;
+    out_info->color_matrix = to_c_matrix(src.color_matrix);
+    out_info->color_range = to_c_range(src.color_range);
+    out_info->audio_sample_rate = src.audio_sample_rate;
+    out_info->audio_channels = src.audio_channels;
+    out_info->audio_codec = to_c_codec(src.audio_codec);
+    out_info->has_video = src.has_video;
+    out_info->has_audio = src.has_audio;
+    return NLE_OK;
+}
+
+NleStatus nle_mov_seek_pts(
+    const NleNativeMovHandle* handle,
+    int64_t pts_ticks,
+    NleMovSampleInfo* out_sample
+) {
+    if (!handle || !handle->demuxer || !out_sample) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    std::memset(out_sample, 0, sizeof(*out_sample));
+    nle::media::MovSampleEntry entry{};
+    const NleStatus st = handle->demuxer->seek_pts(pts_ticks, entry);
+    if (st != NLE_OK) {
+        return st;
+    }
+    fill_mov_sample_info(entry, *out_sample);
+    return NLE_OK;
+}
+
+NleStatus nle_mov_get_sample_info(
+    const NleNativeMovHandle* handle,
+    uint64_t sample_index,
+    NleMovSampleInfo* out_sample
+) {
+    if (!handle || !handle->demuxer || !out_sample) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    std::memset(out_sample, 0, sizeof(*out_sample));
+    nle::media::MovSampleEntry entry{};
+    const NleStatus st = handle->demuxer->get_sample_info(sample_index, entry);
+    if (st != NLE_OK) {
+        return st;
+    }
+    fill_mov_sample_info(entry, *out_sample);
+    return NLE_OK;
+}
+
+NleStatus nle_mov_read_sample(
+    NleNativeMovHandle* handle,
+    uint64_t sample_index,
+    uint8_t* out_buf,
+    size_t buf_cap,
+    size_t* out_bytes
+) {
+    if (out_bytes) {
+        *out_bytes = 0;
+    }
+    if (!handle || !handle->demuxer || !out_bytes) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::media::MovSampleEntry entry{};
+        const NleStatus info_st = handle->demuxer->get_sample_info(sample_index, entry);
+        if (info_st != NLE_OK) {
+            return info_st;
+        }
+        if (static_cast<uint64_t>(entry.size_bytes) > std::numeric_limits<size_t>::max()) {
+            return NLE_ERR_OUT_OF_MEMORY;
+        }
+        const size_t required = static_cast<size_t>(entry.size_bytes);
+        *out_bytes = required;
+        if (!out_buf || buf_cap < required) {
+            return NLE_ERR_INVALID_ARG;
+        }
+        size_t read_len = 0;
+        const NleStatus read_st = handle->demuxer->read_sample_into(
+            sample_index, out_buf, buf_cap, read_len
+        );
+        *out_bytes = read_len;
+        return read_st;
+    });
+}
+
+NleStatus nle_prores_decoder_create(uint32_t worker_threads, NleProResDecoderHandle** out_handle) {
+    if (!out_handle) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_handle = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        auto h = std::make_unique<NleProResDecoderHandle>();
+        h->decoder = std::make_unique<nle::media::ProResEntropyDecoder>(worker_threads);
+        *out_handle = h.release();
+        return NLE_OK;
+    });
+}
+
+void nle_prores_decoder_destroy(NleProResDecoderHandle* handle) {
+    delete handle;
+}
+
+NleStatus nle_prores_decode_packet_dct(
+    NleProResDecoderHandle* decoder,
+    const uint8_t* packet_bytes,
+    size_t packet_len,
+    int64_t pts_ticks,
+    NleColorMatrix fallback_matrix,
+    NleColorRange fallback_range,
+    NleProResDctBuffer** out_dct
+) {
+    if (out_dct) {
+        *out_dct = nullptr;
+    }
+    if (!decoder || !decoder->decoder || !packet_bytes || packet_len == 0u || !out_dct) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    nle::media::MovColorMatrix mat{};
+    nle::media::MovColorRange rng{};
+    if (!from_c_matrix(fallback_matrix, mat) || !from_c_range(fallback_range, rng)) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        auto buf = std::make_unique<NleProResDctBuffer>();
+        const NleStatus st = decoder->decoder->decode_packet(
+            packet_bytes, packet_len, pts_ticks, mat, rng, buf->frame
+        );
+        if (st != NLE_OK) {
+            return st;
+        }
+        *out_dct = buf.release();
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_mov_extract_prores_dct_at_pts(
+    NleNativeMovHandle* mov,
+    NleProResDecoderHandle* decoder,
+    int64_t pts_ticks,
+    NleProResDctBuffer** out_dct
+) {
+    if (out_dct) {
+        *out_dct = nullptr;
+    }
+    if (!mov || !mov->demuxer || !decoder || !decoder->decoder || !out_dct) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::media::MovSampleEntry sample{};
+        const NleStatus st = mov->demuxer->seek_pts(pts_ticks, sample);
+        if (st != NLE_OK) {
+            return st;
+        }
+        return extract_prores_dct_for_sample(*mov->demuxer, *decoder->decoder, sample, out_dct);
+    });
+}
+
+NleStatus nle_mov_extract_prores_dct_frame(
+    NleNativeMovHandle* mov,
+    NleProResDecoderHandle* decoder,
+    uint64_t frame_index,
+    NleProResDctBuffer** out_dct
+) {
+    if (out_dct) {
+        *out_dct = nullptr;
+    }
+    if (!mov || !mov->demuxer || !decoder || !decoder->decoder || !out_dct) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        nle::media::MovSampleEntry sample{};
+        const NleStatus st = mov->demuxer->get_sample_info(frame_index, sample);
+        if (st != NLE_OK) {
+            return st;
+        }
+        return extract_prores_dct_for_sample(*mov->demuxer, *decoder->decoder, sample, out_dct);
+    });
+}
+
+NleStatus nle_prores_dct_info(const NleProResDctBuffer* buf, NleProResDctInfo* out_info) {
+    if (!buf || !out_info) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    std::memset(out_info, 0, sizeof(*out_info));
+    const auto& f = buf->frame;
+    size_t mb_count = 0;
+    size_t y_len = 0;
+    size_t uv_len = 0;
+    if (!checked_mul_size(static_cast<size_t>(f.mb_width), static_cast<size_t>(f.mb_height), mb_count) ||
+        !checked_mul_size(mb_count, 4u * 64u, y_len) ||
+        !checked_mul_size(mb_count, 2u * 64u, uv_len)) {
+        return NLE_ERR_INTERNAL;
+    }
+    if (f.y_blocks.size() != y_len ||
+        f.u_blocks.size() != uv_len ||
+        f.v_blocks.size() != uv_len ||
+        f.mb_qscales.size() != mb_count) {
+        return NLE_ERR_INTERNAL;
+    }
+    out_info->width = f.width;
+    out_info->height = f.height;
+    out_info->mb_width = f.mb_width;
+    out_info->mb_height = f.mb_height;
+    out_info->slice_mb_width = f.slice_mb_width;
+    out_info->slice_count = f.slice_count;
+    out_info->color_matrix = to_c_matrix(f.color_matrix);
+    out_info->color_range = to_c_range(f.color_range);
+    out_info->pts_ticks = f.pts_ticks;
+    out_info->y_i16_len = y_len;
+    out_info->u_i16_len = uv_len;
+    out_info->v_i16_len = uv_len;
+    out_info->mb_count = mb_count;
+    std::memcpy(out_info->luma_qmat, f.luma_qmat.data(), sizeof(out_info->luma_qmat));
+    std::memcpy(out_info->chroma_qmat, f.chroma_qmat.data(), sizeof(out_info->chroma_qmat));
+    return NLE_OK;
+}
+
+const int16_t* nle_prores_dct_y_blocks(const NleProResDctBuffer* buf) {
+    if (!buf || buf->frame.y_blocks.empty()) {
+        return nullptr;
+    }
+    return buf->frame.y_blocks.data();
+}
+
+const int16_t* nle_prores_dct_u_blocks(const NleProResDctBuffer* buf) {
+    if (!buf || buf->frame.u_blocks.empty()) {
+        return nullptr;
+    }
+    return buf->frame.u_blocks.data();
+}
+
+const int16_t* nle_prores_dct_v_blocks(const NleProResDctBuffer* buf) {
+    if (!buf || buf->frame.v_blocks.empty()) {
+        return nullptr;
+    }
+    return buf->frame.v_blocks.data();
+}
+
+const uint16_t* nle_prores_dct_slice_qscales(const NleProResDctBuffer* buf, size_t* out_count) {
+    if (out_count) {
+        *out_count = buf ? buf->frame.slice_qscales.size() : 0u;
+    }
+    if (!buf || buf->frame.slice_qscales.empty()) {
+        return nullptr;
+    }
+    return buf->frame.slice_qscales.data();
+}
+
+const uint16_t* nle_prores_dct_mb_qscales(const NleProResDctBuffer* buf, size_t* out_count) {
+    if (out_count) {
+        *out_count = buf ? buf->frame.mb_qscales.size() : 0u;
+    }
+    if (!buf || buf->frame.mb_qscales.empty()) {
+        return nullptr;
+    }
+    return buf->frame.mb_qscales.data();
+}
+
+void nle_prores_dct_release(NleProResDctBuffer* buf) {
+    delete buf;
 }
 
 } // extern "C"

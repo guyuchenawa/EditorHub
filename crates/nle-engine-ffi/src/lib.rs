@@ -1,6 +1,7 @@
 ﻿//! Memory-safe RAII Rust wrapper over the C++20 `nle-engine` C ABI (`nle_engine_c_api.h`).
 
 pub mod interop;
+pub mod native_prores;
 pub mod pro_enrich;
 pub mod raster_ext;
 pub mod sys;
@@ -237,6 +238,11 @@ use std::slice;
 
 use nle_core::TimeTicks;
 use thiserror::Error;
+
+pub use native_prores::{
+    CodecKind, ColorMatrix, ColorRange, MovSampleInfo, NativeMovDemuxer, NativeMovInfo,
+    ProResDctFrame, ProResDctInfo, ProResDecoder,
+};
 
 pub use sys::{
     NleAudioMeterLevels as AudioMeterLevels, NleBezierVertex as BezierVertex,

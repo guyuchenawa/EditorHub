@@ -264,23 +264,22 @@ fn p010_upload_reads_neutral_gray_or_reports_missing_feature() {
         pixel[0..2].copy_from_slice(&code.to_le_bytes());
         pixel[2..4].copy_from_slice(&code.to_le_bytes());
     }
-    if !engine.p010_supported() {
-        let err = engine
-            .upload_p010_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Full, &y, &uv)
-            .expect_err("unsupported p010");
-        assert!(err.to_string().contains("P010"));
-        return;
-    }
     let id = engine
         .upload_p010_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Full, &y, &uv)
-        .expect("p010");
+        .expect("p010 or 8-bit fallback");
     let pixels = engine.read_rgba(id, width, height).expect("read p010");
     assert_eq!(pixels.len(), (width * height * 4) as usize);
-    let mid = pixels[0];
-    assert!(
-        (mid as i16 - 128).abs() <= 8,
-        "p010 neutral gray byte {mid}"
-    );
+    for (idx, px) in pixels.chunks_exact(4).enumerate() {
+        for c in 0..3 {
+            assert!(
+                (px[c] as i16 - 128).abs() <= 8,
+                "p010 neutral gray pixel {idx} channel {c} byte {} (p010_supported={})",
+                px[c],
+                engine.p010_supported()
+            );
+        }
+        assert_eq!(px[3], 255);
+    }
 }
 
 fn srgb_to_linear(c: f32) -> f32 {

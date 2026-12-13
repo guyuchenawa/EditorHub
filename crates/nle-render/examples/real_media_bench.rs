@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use nle_core::{ColorGradeParams, TICKS_PER_SECOND};
+use nle_engine_ffi::{ColorMatrix, ColorRange, NativeMovDemuxer, ProResDecoder};
+use nle_render::ProResFrameUpload;
 use nle_engine_ffi::{
     apply_color_grade_rgba8, composite_overlay_rgba8, EncoderAudioCodec, EncoderJobConfig,
     EncoderJobState, EncoderQueue, EncoderRateControl, EncoderScaleMode, EncoderVideoCodec,
@@ -27,6 +29,7 @@ fn main() {
     let mut scale = RenderScale::Full;
     let mut scale_filter = ScaleFilter::Bilinear;
     let mut async_readback = false;
+    let mut native_prores = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -61,9 +64,10 @@ fn main() {
                 };
             }
             "--async-readback" => async_readback = true,
+            "--native-prores" => native_prores = true,
             "--help" => {
                 println!(
-                    "usage: real_media_bench [--input file.mp4] [--frames 120] [--warmup 10] [--layers 4] [--blur] [--scale full|half|quarter] [--scale-filter bilinear|bicubic|lanczos] [--async-readback] [--out-mp4 out.mp4]"
+                    "usage: real_media_bench [--native-prores] [--input file.mp4|.mov] [--frames 120] [--warmup 10] [--layers 4] [--blur] [--scale full|half|quarter] [--scale-filter bilinear|bicubic|lanczos] [--async-readback] [--out-mp4 out.mp4]"
                 );
                 return;
             }
@@ -74,6 +78,23 @@ fn main() {
         }
     }
     layers = layers.clamp(1, 4);
+    if native_prores {
+        if out_mp4.is_some() {
+            eprintln!("--out-mp4 is not supported with --native-prores (zero-FFmpeg mode)");
+            std::process::exit(2);
+        }
+        run_native_prores(
+            input,
+            frames.max(1),
+            warmup,
+            layers,
+            blur,
+            scale,
+            scale_filter,
+            async_readback,
+        );
+        return;
+    }
     let input_path = match input {
         Some(path) => path,
         None => generate_sample_mp4(960, 540, warmup + frames + 8),
@@ -596,4 +617,863 @@ fn timestamp_text(values: &[f32]) -> String {
     } else {
         format!("{:.3}", avg(values))
     }
+}
+
+fn timestamp_p99_text(values: &[f32]) -> String {
+    if values.is_empty() {
+        "n/a".into()
+    } else {
+        format!("{:.3}", p99(values))
+    }
+}
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn yuv_matrix_from_native(matrix: ColorMatrix) -> YuvMatrix {
+    match matrix {
+        ColorMatrix::Bt601 => YuvMatrix::Bt601,
+        ColorMatrix::Bt709 => YuvMatrix::Bt709,
+        ColorMatrix::Bt2020 => YuvMatrix::Bt2020,
+    }
+}
+
+fn yuv_range_from_native(range: ColorRange) -> YuvRange {
+    match range {
+        ColorRange::Full => YuvRange::Full,
+        ColorRange::Limited => YuvRange::Limited,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_native_prores(
+    input: Option<String>,
+    frames: u32,
+    warmup: u32,
+    layers: usize,
+    blur: bool,
+    scale: RenderScale,
+    scale_filter: ScaleFilter,
+    async_readback: bool,
+) {
+    let (input_path, _temp_guard) = match input {
+        Some(path) => (path, TempFileGuard(None)),
+        None => {
+            let path = generate_synthetic_prores_mov(960, 540, warmup + frames + 8);
+            let s = path.to_string_lossy().to_string();
+            (s, TempFileGuard(Some(path)))
+        }
+    };
+
+    let demuxer = NativeMovDemuxer::open(&input_path)
+        .unwrap_or_else(|err| panic!("NativeMovDemuxer::open({input_path}) failed: {err}"));
+    let info = demuxer.probe().expect("native mov probe");
+    assert!(
+        info.has_video != 0 && info.video_frame_count > 0,
+        "input has no video frames: {input_path}"
+    );
+    let decoder = ProResDecoder::new(0).expect("native ProResDecoder");
+
+    let mut gpu = GpuRenderEngine::open_for_frame(info.width, info.height).expect("gpu");
+    gpu.set_render_scale(scale);
+    gpu.set_scale_filter(scale_filter);
+    gpu.warmup().expect("warmup pipelines");
+
+    let fps_den = info.fps_den.max(1);
+    let fps_num = info.fps_num.max(1);
+    let frame_count = info.video_frame_count.max(1);
+    let start_pts = demuxer
+        .get_sample_info(0)
+        .map(|s| s.pts_ticks)
+        .unwrap_or(0);
+
+    println!("NATIVE-PRORES-BENCH (Zero-FFmpeg MOV demux + C++20 ProRes entropy + WGSL GPU IDCT)");
+    println!("input={input_path}");
+    println!(
+        "video={}x{} codec={:?} fps={}/{} video_frames={} duration_ticks={} measured_frames={frames} warmup={warmup} layers={layers} blur={blur} scale={scale:?} filter={scale_filter:?} async_readback={async_readback}",
+        info.width,
+        info.height,
+        info.video_codec,
+        fps_num,
+        fps_den,
+        info.video_frame_count,
+        info.duration_ticks
+    );
+    println!(
+        "adapter={} software={} timestamp_query={}",
+        gpu.adapter_name(),
+        gpu.is_software(),
+        gpu.timestamp_supported()
+    );
+
+    let params = layer_params(layers);
+    let mut packet_buf = Vec::new();
+    let mut readback_buf = Vec::new();
+
+    for index in 0..warmup {
+        let frame_idx = (index as u64) % frame_count;
+        let pts = start_pts + frame_pts(frame_idx as u32, fps_num, fps_den);
+        let sample = demuxer.seek_pts(pts).expect("warmup seek_pts");
+        let needed = sample.size_bytes as usize;
+        if packet_buf.len() < needed {
+            packet_buf.resize(needed, 0);
+        }
+        let packet_len = demuxer
+            .read_sample_into(sample.sample_index, &mut packet_buf)
+            .expect("warmup read_sample_into");
+        let dct = decoder
+            .decode_packet_dct(
+                &packet_buf[..packet_len],
+                sample.pts_ticks,
+                info.color_matrix,
+                info.color_range,
+            )
+            .expect("warmup decode_packet_dct");
+        let dct_info = dct.info();
+        let source = gpu
+            .upload_prores_frame(
+                0,
+                &ProResFrameUpload {
+                    width: dct_info.width,
+                    height: dct_info.height,
+                    mb_width: dct_info.mb_width,
+                    mb_height: dct_info.mb_height,
+                    matrix: yuv_matrix_from_native(dct_info.color_matrix),
+                    range: yuv_range_from_native(dct_info.color_range),
+                    luma_qmat: dct.luma_qmat(),
+                    chroma_qmat: dct.chroma_qmat(),
+                    mb_qscales: dct.mb_qscales(),
+                    y_blocks_bytes: dct.y_blocks_bytes(),
+                    u_blocks_bytes: dct.u_blocks_bytes(),
+                    v_blocks_bytes: dct.v_blocks_bytes(),
+                },
+            )
+            .expect("warmup upload_prores_frame");
+        let sources = [source; 4];
+        let _ = gpu
+            .render_external_layers(
+                dct_info.width,
+                dct_info.height,
+                &sources[..layers],
+                &params,
+                blur,
+            )
+            .expect("warmup composite");
+        let _ = gpu.wait_idle().expect("warmup wait_idle");
+    }
+
+    let creates_after_warmup = gpu.gpu_texture_creates();
+    let rebuilds_after_warmup = gpu.binding_rebuilds();
+
+    let mut demux_ms_samples = Vec::with_capacity(frames as usize);
+    let mut entropy_ms_samples = Vec::with_capacity(frames as usize);
+    let mut upload_ms_samples = Vec::with_capacity(frames as usize);
+    let mut gpu_sync_ms_samples = Vec::with_capacity(frames as usize);
+    let mut gpu_ts_samples = Vec::with_capacity(frames as usize);
+    let mut readback_ms_samples = Vec::with_capacity(frames as usize);
+    let mut no_readback_total_samples = Vec::with_capacity(frames as usize);
+    let mut total_sync_samples = Vec::with_capacity(frames as usize);
+
+    for step in 0..frames {
+        let index = warmup + step;
+        let frame_idx = (index as u64) % frame_count;
+        let target_pts = start_pts + frame_pts(frame_idx as u32, fps_num, fps_den);
+
+        let t_demux = Instant::now();
+        let sample = demuxer
+            .seek_pts(target_pts)
+            .unwrap_or_else(|err| panic!("seek_pts frame {index}: {err}"));
+        let needed = sample.size_bytes as usize;
+        if packet_buf.len() < needed {
+            packet_buf.resize(needed, 0);
+        }
+        let packet_len = demuxer
+            .read_sample_into(sample.sample_index, &mut packet_buf)
+            .unwrap_or_else(|err| panic!("read_sample_into {}: {err}", sample.sample_index));
+        let demux_ms = elapsed_ms(t_demux);
+
+        let t_entropy = Instant::now();
+        let dct = decoder
+            .decode_packet_dct(
+                &packet_buf[..packet_len],
+                sample.pts_ticks,
+                info.color_matrix,
+                info.color_range,
+            )
+            .unwrap_or_else(|err| panic!("decode_packet_dct frame {index}: {err}"));
+        let entropy_ms = elapsed_ms(t_entropy);
+
+        let dct_info = dct.info();
+        let width = dct_info.width;
+        let height = dct_info.height;
+        let t_upload = Instant::now();
+        let source = gpu
+            .upload_prores_frame(
+                0,
+                &ProResFrameUpload {
+                    width,
+                    height,
+                    mb_width: dct_info.mb_width,
+                    mb_height: dct_info.mb_height,
+                    matrix: yuv_matrix_from_native(dct_info.color_matrix),
+                    range: yuv_range_from_native(dct_info.color_range),
+                    luma_qmat: dct.luma_qmat(),
+                    chroma_qmat: dct.chroma_qmat(),
+                    mb_qscales: dct.mb_qscales(),
+                    y_blocks_bytes: dct.y_blocks_bytes(),
+                    u_blocks_bytes: dct.u_blocks_bytes(),
+                    v_blocks_bytes: dct.v_blocks_bytes(),
+                },
+            )
+            .expect("upload_prores_frame");
+        let upload_ms = elapsed_ms(t_upload);
+
+        let sources = [source; 4];
+        let t_sync = Instant::now();
+        let output = gpu
+            .render_external_layers(width, height, &sources[..layers], &params, blur)
+            .expect("render_external_layers");
+        let timing = gpu.wait_idle().expect("wait_idle");
+        let gpu_sync_ms = elapsed_ms(t_sync);
+
+        let (out_w, out_h) = gpu.output_size(width, height);
+        let t_rb = Instant::now();
+        if async_readback {
+            gpu.stage_readback(output, out_w, out_h)
+                .expect("stage_readback");
+            let _ = gpu
+                .take_delayed_readback(&mut readback_buf)
+                .expect("take_delayed_readback");
+        } else {
+            gpu.read_rgba_into(output, out_w, out_h, &mut readback_buf)
+                .expect("read_rgba_into");
+        }
+        let readback_ms = elapsed_ms(t_rb);
+
+        demux_ms_samples.push(demux_ms);
+        entropy_ms_samples.push(entropy_ms);
+        upload_ms_samples.push(upload_ms);
+        gpu_sync_ms_samples.push(gpu_sync_ms);
+        if let Some(ts) = timing.timestamp_ms {
+            gpu_ts_samples.push(ts);
+        }
+        readback_ms_samples.push(readback_ms);
+        let no_rb = demux_ms + entropy_ms + upload_ms + gpu_sync_ms;
+        no_readback_total_samples.push(no_rb);
+        total_sync_samples.push(no_rb + readback_ms);
+    }
+
+    if async_readback {
+        while gpu
+            .flush_delayed_readback(&mut readback_buf)
+            .expect("flush_delayed_readback")
+            .is_some()
+        {}
+    }
+
+    let sustained_fps = sustained_pipeline_native_prores(
+        &demuxer,
+        &decoder,
+        &info,
+        &mut gpu,
+        start_pts,
+        fps_num,
+        fps_den,
+        warmup,
+        frames,
+        layers,
+        blur,
+        &mut packet_buf,
+    );
+
+    let pool = gpu.pool_stats();
+    let total_sync_fps = fps_of(&total_sync_samples);
+    let no_readback_sync_fps = fps_of(&no_readback_total_samples);
+    let steady_texture_creates = gpu.gpu_texture_creates().saturating_sub(creates_after_warmup);
+    let steady_binding_rebuilds = gpu.binding_rebuilds().saturating_sub(rebuilds_after_warmup);
+
+    println!();
+    println!(
+        "PRORES STAGE  demux_avg_ms={:.3} demux_p99_ms={:.3} entropy_avg_ms={:.3} entropy_p99_ms={:.3} upload_avg_ms={:.3} upload_p99_ms={:.3} gpu_sync_avg_ms={:.3} gpu_sync_p99_ms={:.3} timestamp_avg_ms={} timestamp_p99_ms={} readback_avg_ms={:.3} readback_p99_ms={:.3}",
+        avg(&demux_ms_samples),
+        p99(&demux_ms_samples),
+        avg(&entropy_ms_samples),
+        p99(&entropy_ms_samples),
+        avg(&upload_ms_samples),
+        p99(&upload_ms_samples),
+        avg(&gpu_sync_ms_samples),
+        p99(&gpu_sync_ms_samples),
+        timestamp_text(&gpu_ts_samples),
+        timestamp_p99_text(&gpu_ts_samples),
+        avg(&readback_ms_samples),
+        p99(&readback_ms_samples),
+    );
+    println!(
+        "PRORES TOTAL  total_sync_avg_ms={:.3} total_sync_p99_ms={:.3} no_readback_avg_ms={:.3} no_readback_p99_ms={:.3} total_sync_fps={:.2} no_readback_sync_fps={:.2} sustained_pipeline_fps={:.2} pass_60fps={:.1}% pass_30fps={:.1}%",
+        avg(&total_sync_samples),
+        p99(&total_sync_samples),
+        avg(&no_readback_total_samples),
+        p99(&no_readback_total_samples),
+        total_sync_fps,
+        no_readback_sync_fps,
+        sustained_fps,
+        pass_rate(&no_readback_total_samples, 16.7),
+        pass_rate(&no_readback_total_samples, 33.3),
+    );
+    println!(
+        "VRAM   hit_rate={:.4} gpu_texture_creates={} steady_texture_creates={} active_vram_mb={:.2} binding_rebuilds={} steady_binding_rebuilds={} fresh_allocs={} evictions={}",
+        pool.hit_rate(),
+        gpu.gpu_texture_creates(),
+        steady_texture_creates,
+        pool.active_vram_mb(),
+        gpu.binding_rebuilds(),
+        steady_binding_rebuilds,
+        pool.fresh_allocs,
+        pool.evictions
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sustained_pipeline_native_prores(
+    demuxer: &NativeMovDemuxer,
+    decoder: &ProResDecoder,
+    info: &nle_engine_ffi::NativeMovInfo,
+    gpu: &mut GpuRenderEngine,
+    start_pts: i64,
+    fps_num: u32,
+    fps_den: u32,
+    warmup: u32,
+    frames: u32,
+    layers: usize,
+    blur: bool,
+    packet_buf: &mut Vec<u8>,
+) -> f32 {
+    let params = layer_params(layers);
+    let frame_count = info.video_frame_count.max(1);
+
+    let decode_frame = |index: u32, buf: &mut Vec<u8>| {
+        let frame_idx = (index as u64) % frame_count;
+        let pts = start_pts + frame_pts(frame_idx as u32, fps_num, fps_den);
+        let sample = demuxer.seek_pts(pts).expect("sustained seek_pts");
+        let needed = sample.size_bytes as usize;
+        if buf.len() < needed {
+            buf.resize(needed, 0);
+        }
+        let len = demuxer
+            .read_sample_into(sample.sample_index, buf)
+            .expect("sustained read_sample_into");
+        decoder
+            .decode_packet_dct(
+                &buf[..len],
+                sample.pts_ticks,
+                info.color_matrix,
+                info.color_range,
+            )
+            .expect("sustained decode_packet_dct")
+    };
+
+    let dct0 = decode_frame(warmup, packet_buf);
+    let dct0_info = dct0.info();
+    let src0 = gpu
+        .upload_prores_frame(
+            0,
+            &ProResFrameUpload {
+                width: dct0_info.width,
+                height: dct0_info.height,
+                mb_width: dct0_info.mb_width,
+                mb_height: dct0_info.mb_height,
+                matrix: yuv_matrix_from_native(dct0_info.color_matrix),
+                range: yuv_range_from_native(dct0_info.color_range),
+                luma_qmat: dct0.luma_qmat(),
+                chroma_qmat: dct0.chroma_qmat(),
+                mb_qscales: dct0.mb_qscales(),
+                y_blocks_bytes: dct0.y_blocks_bytes(),
+                u_blocks_bytes: dct0.u_blocks_bytes(),
+                v_blocks_bytes: dct0.v_blocks_bytes(),
+            },
+        )
+        .expect("sustained upload 0");
+    let sources0 = [src0; 4];
+    let _ = gpu
+        .render_external_layers(
+            dct0_info.width,
+            dct0_info.height,
+            &sources0[..layers],
+            &params,
+            blur,
+        )
+        .expect("sustained render 0");
+    drop(dct0);
+
+    let started = Instant::now();
+    for step in 1..frames {
+        let dct = decode_frame(warmup + step, packet_buf);
+        let _ = gpu.wait_idle().expect("sustained wait");
+        let dct_info = dct.info();
+        let src = gpu
+            .upload_prores_frame(
+                0,
+                &ProResFrameUpload {
+                    width: dct_info.width,
+                    height: dct_info.height,
+                    mb_width: dct_info.mb_width,
+                    mb_height: dct_info.mb_height,
+                    matrix: yuv_matrix_from_native(dct_info.color_matrix),
+                    range: yuv_range_from_native(dct_info.color_range),
+                    luma_qmat: dct.luma_qmat(),
+                    chroma_qmat: dct.chroma_qmat(),
+                    mb_qscales: dct.mb_qscales(),
+                    y_blocks_bytes: dct.y_blocks_bytes(),
+                    u_blocks_bytes: dct.u_blocks_bytes(),
+                    v_blocks_bytes: dct.v_blocks_bytes(),
+                },
+            )
+            .expect("sustained upload");
+        let sources = [src; 4];
+        let _ = gpu
+            .render_external_layers(
+                dct_info.width,
+                dct_info.height,
+                &sources[..layers],
+                &params,
+                blur,
+            )
+            .expect("sustained render");
+    }
+    let _ = gpu.wait_idle().expect("sustained final");
+    let secs = started.elapsed().as_secs_f32().max(0.000_1);
+    (frames.saturating_sub(1).max(1) as f32) / secs
+}
+
+fn generate_synthetic_prores_mov(width: u16, height: u16, total_frames: u32) -> PathBuf {
+    const PROGRESSIVE_SCAN: [usize; 64] = [
+        0, 1, 8, 9, 2, 3, 10, 11, 16, 17, 24, 25, 18, 19, 26, 27, 4, 5, 12, 13, 20, 21, 28, 29, 32,
+        33, 40, 41, 34, 35, 42, 43, 6, 7, 14, 15, 22, 23, 30, 31, 36, 37, 44, 45, 48, 49, 56, 57,
+        38, 39, 46, 47, 50, 51, 58, 59, 52, 53, 60, 61, 54, 55, 62, 63,
+    ];
+
+    #[derive(Clone, Copy)]
+    struct Codebook {
+        k_rice: u32,
+        k_exp: u32,
+        switch_bits: u32,
+    }
+
+    const FIRST_DC_CB: Codebook = Codebook {
+        k_rice: 5,
+        k_exp: 6,
+        switch_bits: 0,
+    };
+    const DC_CBS: [Codebook; 7] = [
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 2, k_exp: 3, switch_bits: 1 },
+        Codebook { k_rice: 2, k_exp: 3, switch_bits: 1 },
+        Codebook { k_rice: 3, k_exp: 4, switch_bits: 0 },
+        Codebook { k_rice: 3, k_exp: 4, switch_bits: 0 },
+    ];
+    const AC_RUN_CBS: [Codebook; 16] = [
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 2 },
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 2 },
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 1 },
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 1 },
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 1 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 1 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 1 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 1 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 2, k_exp: 3, switch_bits: 0 },
+    ];
+    const AC_LEVEL_CBS: [Codebook; 10] = [
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 0 },
+        Codebook { k_rice: 0, k_exp: 2, switch_bits: 2 },
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 1 },
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 2 },
+        Codebook { k_rice: 0, k_exp: 1, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 1, k_exp: 2, switch_bits: 0 },
+        Codebook { k_rice: 2, k_exp: 3, switch_bits: 0 },
+    ];
+
+    struct BitWriter {
+        bytes: Vec<u8>,
+        cur: u8,
+        bits: u8,
+    }
+    impl BitWriter {
+        fn new() -> Self {
+            Self {
+                bytes: Vec::new(),
+                cur: 0,
+                bits: 0,
+            }
+        }
+        fn write_bits(&mut self, val: u32, n: u32) {
+            for i in (0..n).rev() {
+                let bit = ((val >> i) & 1) as u8;
+                self.cur = (self.cur << 1) | bit;
+                self.bits += 1;
+                if self.bits == 8 {
+                    self.bytes.push(self.cur);
+                    self.cur = 0;
+                    self.bits = 0;
+                }
+            }
+        }
+        fn write_codeword(&mut self, cb: Codebook, val: u32) {
+            let switch_limit = (cb.switch_bits + 1) << cb.k_rice;
+            if val < switch_limit {
+                let q = val >> cb.k_rice;
+                let rem = val & ((1u32 << cb.k_rice) - 1);
+                self.write_bits(0, q);
+                self.write_bits(1, 1);
+                self.write_bits(rem, cb.k_rice);
+                return;
+            }
+            let mut adjusted = val - switch_limit;
+            let mut m = 0u32;
+            loop {
+                let bucket = 1u32 << (m + cb.k_exp);
+                if adjusted < bucket {
+                    break;
+                }
+                adjusted -= bucket;
+                m += 1;
+            }
+            let q = cb.switch_bits + 1 + m;
+            self.write_bits(0, q);
+            self.write_bits(1, 1);
+            self.write_bits(adjusted, m + cb.k_exp);
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if self.bits > 0 {
+                self.cur <<= 8 - self.bits;
+                self.bytes.push(self.cur);
+            }
+            self.bytes
+        }
+    }
+
+    fn encode_plane(blocks: &[i16], n_blocks: usize) -> Vec<u8> {
+        let mut bw = BitWriter::new();
+        let dc0 = blocks[0] as i32;
+        let u0 = if dc0 >= 0 {
+            (dc0 * 2) as u32
+        } else {
+            ((-dc0) * 2 - 1) as u32
+        };
+        bw.write_codeword(FIRST_DC_CB, u0);
+        let mut prev_dc = dc0;
+        let mut sign = 0u32;
+        let mut prev_u = 5u32;
+        for b in 1..n_blocks {
+            let dc = blocks[b * 64] as i32;
+            let diff = dc - prev_dc;
+            prev_dc = dc;
+            let u = if diff == 0 {
+                0
+            } else {
+                let abs_diff = diff.unsigned_abs();
+                let diff_sign = u32::from(diff < 0);
+                if diff_sign == sign {
+                    abs_diff * 2 - 1
+                } else {
+                    sign ^= 1;
+                    abs_diff * 2
+                }
+            };
+            bw.write_codeword(DC_CBS[(prev_u as usize).min(6)], u);
+            prev_u = u;
+        }
+        let mut prev_pos = n_blocks - 1;
+        let mut prev_run = 4u32;
+        let mut prev_level = 2u32;
+        let max_pos = 64 * n_blocks;
+        for pos in n_blocks..max_pos {
+            let block_idx = pos % n_blocks;
+            let scan_idx = pos / n_blocks;
+            let coeff = blocks[block_idx * 64 + PROGRESSIVE_SCAN[scan_idx]];
+            if coeff == 0 {
+                continue;
+            }
+            let run = (pos - prev_pos - 1) as u32;
+            prev_pos = pos;
+            let abs_coeff = coeff.unsigned_abs() as u32;
+            let lev_m1 = abs_coeff - 1;
+            let sign_bit = u32::from(coeff < 0);
+            bw.write_codeword(AC_RUN_CBS[(prev_run as usize).min(15)], run);
+            bw.write_codeword(AC_LEVEL_CBS[(prev_level as usize).min(9)], lev_m1);
+            bw.write_bits(sign_bit, 1);
+            prev_run = run;
+            prev_level = abs_coeff;
+        }
+        bw.finish()
+    }
+
+    fn make_box(fourcc: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + payload.len());
+        out.extend_from_slice(&((8 + payload.len()) as u32).to_be_bytes());
+        out.extend_from_slice(fourcc);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn make_fullbox(fourcc: &[u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+        let mut payload = Vec::with_capacity(4 + body.len());
+        payload.push(version);
+        payload.push(((flags >> 16) & 0xFF) as u8);
+        payload.push(((flags >> 8) & 0xFF) as u8);
+        payload.push((flags & 0xFF) as u8);
+        payload.extend_from_slice(body);
+        make_box(fourcc, &payload)
+    }
+
+    let mb_width = (width as usize).div_ceil(16);
+    let mb_height = (height as usize).div_ceil(16);
+    let total_mbs = mb_width * mb_height;
+    let luma_qmat = [4u8; 64];
+    let chroma_qmat = [6u8; 64];
+
+    let distinct = total_frames.clamp(1, 16) as usize;
+    let mut unique_packets = Vec::with_capacity(distinct);
+    let mut y_blocks = vec![0i16; total_mbs * 4 * 64];
+    let mut u_blocks = vec![0i16; total_mbs * 2 * 64];
+    let mut v_blocks = vec![0i16; total_mbs * 2 * 64];
+
+    for f in 0..distinct {
+        for mb in 0..total_mbs {
+            let mb_x = mb % mb_width;
+            let mb_y = mb / mb_width;
+            for b in 0..4 {
+                let base = (mb * 4 + b) * 64;
+                y_blocks[base] = (((mb_x + mb_y + f + b) % 17) as i16 - 8) * 6;
+                y_blocks[base + 1] = ((mb_x + f) % 5) as i16 - 2;
+                y_blocks[base + 8] = ((mb_y + f) % 5) as i16 - 2;
+            }
+            for b in 0..2 {
+                let base = (mb * 2 + b) * 64;
+                u_blocks[base] = (((mb_x + f + b) % 9) as i16 - 4) * 3;
+                v_blocks[base] = (((mb_y + f + b) % 9) as i16 - 4) * 3;
+            }
+        }
+
+        let log2_slice_mb_w = 3u8;
+        let slice_mb_width = 1usize << log2_slice_mb_w;
+        let mut slices = Vec::new();
+        for mb_y in 0..mb_height {
+            let mut mb_x = 0usize;
+            let mut rem = mb_width;
+            let mut step = slice_mb_width;
+            while rem > 0 {
+                while step > rem {
+                    step >>= 1;
+                }
+                let mb_idx_start = mb_y * mb_width + mb_x;
+                let y_bytes = encode_plane(&y_blocks[mb_idx_start * 4 * 64..], 4 * step);
+                let u_bytes = encode_plane(&u_blocks[mb_idx_start * 2 * 64..], 2 * step);
+                let v_bytes = encode_plane(&v_blocks[mb_idx_start * 2 * 64..], 2 * step);
+                let mut sl = Vec::with_capacity(8 + y_bytes.len() + u_bytes.len() + v_bytes.len());
+                sl.push(8u8 << 3);
+                sl.push(16);
+                sl.extend_from_slice(&(y_bytes.len() as u16).to_be_bytes());
+                sl.extend_from_slice(&(u_bytes.len() as u16).to_be_bytes());
+                sl.extend_from_slice(&(v_bytes.len() as u16).to_be_bytes());
+                sl.extend_from_slice(&y_bytes);
+                sl.extend_from_slice(&u_bytes);
+                sl.extend_from_slice(&v_bytes);
+                slices.push(sl);
+                mb_x += step;
+                rem -= step;
+            }
+        }
+
+        let hdr_size: u16 = 20 + 64 + 64;
+        let pic_hdr_size = 8u32;
+        let slice_table_size = (slices.len() * 2) as u32;
+        let total_slice_bytes: u32 = slices.iter().map(|s| s.len() as u32).sum();
+        let pic_data_size = pic_hdr_size + slice_table_size + total_slice_bytes;
+        let frame_size = 8 + hdr_size as u32 + pic_data_size;
+
+        let mut pkt = Vec::with_capacity(frame_size as usize);
+        pkt.extend_from_slice(&frame_size.to_be_bytes());
+        pkt.extend_from_slice(b"icpf");
+        pkt.extend_from_slice(&hdr_size.to_be_bytes());
+        pkt.extend_from_slice(&0u16.to_be_bytes());
+        pkt.extend_from_slice(b"nle0");
+        pkt.extend_from_slice(&width.to_be_bytes());
+        pkt.extend_from_slice(&height.to_be_bytes());
+        pkt.push(2u8 << 6); // 4:2:2 progressive
+        pkt.push(0);
+        pkt.push(1);
+        pkt.push(1);
+        pkt.push(1); // BT.709
+        pkt.push(0x30);
+        pkt.push(0);
+        pkt.push(0x03);
+        pkt.extend_from_slice(&luma_qmat);
+        pkt.extend_from_slice(&chroma_qmat);
+        pkt.push((pic_hdr_size as u8) << 3);
+        pkt.extend_from_slice(&pic_data_size.to_be_bytes());
+        pkt.extend_from_slice(&(slices.len() as u16).to_be_bytes());
+        pkt.push(log2_slice_mb_w << 4);
+        for sl in &slices {
+            pkt.extend_from_slice(&(sl.len() as u16).to_be_bytes());
+        }
+        for sl in &slices {
+            pkt.extend_from_slice(sl);
+        }
+        unique_packets.push(pkt);
+    }
+
+    let mut ftyp_payload = Vec::new();
+    ftyp_payload.extend_from_slice(b"qt  ");
+    ftyp_payload.extend_from_slice(&0x2005_0300u32.to_be_bytes());
+    ftyp_payload.extend_from_slice(b"qt  ");
+    let ftyp = make_box(b"ftyp", &ftyp_payload);
+
+    let mdat_data_start = ftyp.len() + 8;
+    let mut mdat_body = Vec::new();
+    let mut unique_offsets = Vec::with_capacity(distinct);
+    for pkt in &unique_packets {
+        unique_offsets.push((mdat_data_start + mdat_body.len()) as u32);
+        mdat_body.extend_from_slice(pkt);
+    }
+    let mdat = make_box(b"mdat", &mdat_body);
+
+    let count = total_frames.max(1) as usize;
+    let mut chunk_offsets = Vec::with_capacity(count);
+    let mut sample_sizes = Vec::with_capacity(count);
+    for i in 0..count {
+        let u = i % distinct;
+        chunk_offsets.push(unique_offsets[u]);
+        sample_sizes.push(unique_packets[u].len() as u32);
+    }
+
+    let mut colr_payload = Vec::new();
+    colr_payload.extend_from_slice(b"nclx");
+    colr_payload.extend_from_slice(&1u16.to_be_bytes());
+    colr_payload.extend_from_slice(&1u16.to_be_bytes());
+    colr_payload.extend_from_slice(&1u16.to_be_bytes());
+    colr_payload.push(0x00);
+    let colr = make_box(b"colr", &colr_payload);
+
+    let mut entry_payload = vec![0u8; 78];
+    entry_payload[7] = 1;
+    entry_payload[24..26].copy_from_slice(&width.to_be_bytes());
+    entry_payload[26..28].copy_from_slice(&height.to_be_bytes());
+    entry_payload[67] = 0x18;
+    entry_payload.extend_from_slice(&colr);
+    let mut stsd_body = Vec::new();
+    stsd_body.extend_from_slice(&1u32.to_be_bytes());
+    stsd_body.extend_from_slice(&make_box(b"apch", &entry_payload));
+    let stsd = make_fullbox(b"stsd", 0, 0, &stsd_body);
+
+    // 30 fps: timescale 30000, delta 1000
+    let mut stts_body = Vec::new();
+    stts_body.extend_from_slice(&1u32.to_be_bytes());
+    stts_body.extend_from_slice(&(count as u32).to_be_bytes());
+    stts_body.extend_from_slice(&1000u32.to_be_bytes());
+    let stts = make_fullbox(b"stts", 0, 0, &stts_body);
+
+    let mut stsc_body = Vec::new();
+    stsc_body.extend_from_slice(&1u32.to_be_bytes());
+    stsc_body.extend_from_slice(&1u32.to_be_bytes());
+    stsc_body.extend_from_slice(&1u32.to_be_bytes());
+    stsc_body.extend_from_slice(&1u32.to_be_bytes());
+    let stsc = make_fullbox(b"stsc", 0, 0, &stsc_body);
+
+    let mut stsz_body = Vec::new();
+    stsz_body.extend_from_slice(&0u32.to_be_bytes());
+    stsz_body.extend_from_slice(&(sample_sizes.len() as u32).to_be_bytes());
+    for sz in &sample_sizes {
+        stsz_body.extend_from_slice(&sz.to_be_bytes());
+    }
+    let stsz = make_fullbox(b"stsz", 0, 0, &stsz_body);
+
+    let mut stco_body = Vec::new();
+    stco_body.extend_from_slice(&(chunk_offsets.len() as u32).to_be_bytes());
+    for off in &chunk_offsets {
+        stco_body.extend_from_slice(&off.to_be_bytes());
+    }
+    let stco = make_fullbox(b"stco", 0, 0, &stco_body);
+
+    let mut stbl_payload = Vec::new();
+    stbl_payload.extend_from_slice(&stsd);
+    stbl_payload.extend_from_slice(&stts);
+    stbl_payload.extend_from_slice(&stsc);
+    stbl_payload.extend_from_slice(&stsz);
+    stbl_payload.extend_from_slice(&stco);
+    let minf = make_box(b"minf", &make_box(b"stbl", &stbl_payload));
+
+    let duration = (count as u32) * 1000;
+    let mut mdhd_body = Vec::new();
+    mdhd_body.extend_from_slice(&0u32.to_be_bytes());
+    mdhd_body.extend_from_slice(&0u32.to_be_bytes());
+    mdhd_body.extend_from_slice(&30000u32.to_be_bytes());
+    mdhd_body.extend_from_slice(&duration.to_be_bytes());
+    mdhd_body.extend_from_slice(&0u32.to_be_bytes());
+    let mdhd = make_fullbox(b"mdhd", 0, 0, &mdhd_body);
+
+    let mut hdlr_body = Vec::new();
+    hdlr_body.extend_from_slice(&0u32.to_be_bytes());
+    hdlr_body.extend_from_slice(b"vide");
+    hdlr_body.resize(20, 0);
+    let hdlr = make_fullbox(b"hdlr", 0, 0, &hdlr_body);
+
+    let mut mdia_payload = Vec::new();
+    mdia_payload.extend_from_slice(&mdhd);
+    mdia_payload.extend_from_slice(&hdlr);
+    mdia_payload.extend_from_slice(&minf);
+    let mdia = make_box(b"mdia", &mdia_payload);
+
+    let mut tkhd_body = vec![0u8; 80];
+    tkhd_body[8..12].copy_from_slice(&1u32.to_be_bytes());
+    tkhd_body[72..76].copy_from_slice(&((width as u32) << 16).to_be_bytes());
+    tkhd_body[76..80].copy_from_slice(&((height as u32) << 16).to_be_bytes());
+    let tkhd = make_fullbox(b"tkhd", 0, 7, &tkhd_body);
+
+    let mut trak_payload = Vec::new();
+    trak_payload.extend_from_slice(&tkhd);
+    trak_payload.extend_from_slice(&mdia);
+    let trak = make_box(b"trak", &trak_payload);
+
+    let mut mvhd_body = vec![0u8; 96];
+    mvhd_body[8..12].copy_from_slice(&30000u32.to_be_bytes());
+    mvhd_body[12..16].copy_from_slice(&duration.to_be_bytes());
+    let mvhd = make_fullbox(b"mvhd", 0, 0, &mvhd_body);
+
+    let mut moov_payload = Vec::new();
+    moov_payload.extend_from_slice(&mvhd);
+    moov_payload.extend_from_slice(&trak);
+    let moov = make_box(b"moov", &moov_payload);
+
+    let mut file = Vec::with_capacity(ftyp.len() + mdat.len() + moov.len());
+    file.extend_from_slice(&ftyp);
+    file.extend_from_slice(&mdat);
+    file.extend_from_slice(&moov);
+
+    let path = env::temp_dir().join(format!("eh-native-prores-bench-{}.mov", std::process::id()));
+    std::fs::write(&path, &file).expect("write synthetic prores mov");
+    println!(
+        "generated_synthetic_prores={} size_bytes={} frames={count}",
+        path.display(),
+        file.len()
+    );
+    path
 }

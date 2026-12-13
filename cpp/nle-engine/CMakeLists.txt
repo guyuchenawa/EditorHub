@@ -117,6 +117,8 @@ endif()
 add_library(nle_engine STATIC
     src/eval/timeline_eval.cpp
     src/media/media_engine.cpp
+    src/media/native_mov_demuxer.cpp
+    src/media/prores_entropy_decoder.cpp
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
     src/audio/audio_pro_dsp.cpp
@@ -436,4 +438,30 @@ if(NLE_BUILD_TESTS)
             )
         endforeach()
     endif()
+
+    add_executable(nle_native_mov_demuxer_tests tests/test_native_mov_demuxer.cpp)
+    target_link_libraries(nle_native_mov_demuxer_tests PRIVATE nle_engine)
+    target_include_directories(nle_native_mov_demuxer_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(nle_native_mov_demuxer_tests PRIVATE /std:c++20 /W4 /EHsc)
+    else()
+        target_compile_options(nle_native_mov_demuxer_tests PRIVATE -Wall -Wextra -Wpedantic)
+        if(MINGW)
+            target_link_options(nle_native_mov_demuxer_tests PRIVATE -static-libgcc -static-libstdc++)
+        endif()
+    endif()
+    add_test(NAME nle_native_mov_demuxer_tests COMMAND nle_native_mov_demuxer_tests)
+
+    add_executable(nle_prores_entropy_tests tests/test_prores_entropy_decoder.cpp)
+    target_link_libraries(nle_prores_entropy_tests PRIVATE nle_engine)
+    target_include_directories(nle_prores_entropy_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(nle_prores_entropy_tests PRIVATE /std:c++20 /W4 /EHsc)
+    else()
+        target_compile_options(nle_prores_entropy_tests PRIVATE -Wall -Wextra -Wpedantic)
+        if(MINGW)
+            target_link_options(nle_prores_entropy_tests PRIVATE -static-libgcc -static-libstdc++)
+        endif()
+    endif()
+    add_test(NAME nle_prores_entropy_tests COMMAND nle_prores_entropy_tests)
 endif()

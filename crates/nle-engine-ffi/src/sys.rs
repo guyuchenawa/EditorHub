@@ -1931,3 +1931,202 @@ extern "C" {
     ) -> usize;
     pub fn nle_audio_capture_get_level_db(handle: *const NleAudioEngineHandle) -> f32;
 }
+
+/* ==================== Native Zero-FFmpeg MOV Demuxer & ProRes DCT ABI ==================== */
+
+#[repr(C)]
+pub struct NleNativeMovHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct NleProResDecoderHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct NleProResDctBuffer {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NleCodecKind {
+    #[default]
+    Unknown = 0,
+    ProRes422Hq = 1,
+    ProRes422 = 2,
+    ProRes422Lt = 3,
+    ProRes422Proxy = 4,
+    ProRes4444 = 5,
+    ProRes4444Xq = 6,
+    H264 = 7,
+    Hevc = 8,
+    Aac = 9,
+    Pcm = 10,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NleColorMatrix {
+    Bt601 = 0,
+    #[default]
+    Bt709 = 1,
+    Bt2020 = 2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NleColorRange {
+    Full = 0,
+    #[default]
+    Limited = 1,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NleNativeMovInfo {
+    pub width: u32,
+    pub height: u32,
+    pub duration_ticks: i64,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub video_frame_count: u64,
+    pub video_codec: NleCodecKind,
+    pub video_fourcc: u32,
+    pub color_matrix: NleColorMatrix,
+    pub color_range: NleColorRange,
+    pub audio_sample_rate: u32,
+    pub audio_channels: u32,
+    pub audio_codec: NleCodecKind,
+    pub has_video: u32,
+    pub has_audio: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NleMovSampleInfo {
+    pub file_offset: u64,
+    pub size_bytes: u32,
+    pub is_keyframe: u32,
+    pub pts_ticks: i64,
+    pub dts_ticks: i64,
+    pub duration_ticks: i64,
+    pub sample_index: u64,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NleProResDctInfo {
+    pub width: u32,
+    pub height: u32,
+    pub mb_width: u32,
+    pub mb_height: u32,
+    pub slice_mb_width: u32,
+    pub slice_count: u32,
+    pub color_matrix: NleColorMatrix,
+    pub color_range: NleColorRange,
+    pub pts_ticks: i64,
+    pub y_i16_len: usize,
+    pub u_i16_len: usize,
+    pub v_i16_len: usize,
+    pub mb_count: usize,
+    pub luma_qmat: [u8; 64],
+    pub chroma_qmat: [u8; 64],
+}
+
+impl Default for NleProResDctInfo {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            mb_width: 0,
+            mb_height: 0,
+            slice_mb_width: 0,
+            slice_count: 0,
+            color_matrix: NleColorMatrix::default(),
+            color_range: NleColorRange::default(),
+            pts_ticks: 0,
+            y_i16_len: 0,
+            u_i16_len: 0,
+            v_i16_len: 0,
+            mb_count: 0,
+            luma_qmat: [0; 64],
+            chroma_qmat: [0; 64],
+        }
+    }
+}
+
+extern "C" {
+    pub fn nle_mov_open(
+        path_utf8: *const c_char,
+        out_handle: *mut *mut NleNativeMovHandle,
+    ) -> NleStatus;
+    pub fn nle_mov_close(handle: *mut NleNativeMovHandle);
+    pub fn nle_mov_probe(
+        handle: *const NleNativeMovHandle,
+        out_info: *mut NleNativeMovInfo,
+    ) -> NleStatus;
+    pub fn nle_mov_seek_pts(
+        handle: *const NleNativeMovHandle,
+        pts_ticks: i64,
+        out_sample: *mut NleMovSampleInfo,
+    ) -> NleStatus;
+    pub fn nle_mov_get_sample_info(
+        handle: *const NleNativeMovHandle,
+        sample_index: u64,
+        out_sample: *mut NleMovSampleInfo,
+    ) -> NleStatus;
+    pub fn nle_mov_read_sample(
+        handle: *mut NleNativeMovHandle,
+        sample_index: u64,
+        out_buf: *mut u8,
+        buf_cap: usize,
+        out_bytes: *mut usize,
+    ) -> NleStatus;
+
+    pub fn nle_prores_decoder_create(
+        worker_threads: u32,
+        out_handle: *mut *mut NleProResDecoderHandle,
+    ) -> NleStatus;
+    pub fn nle_prores_decoder_destroy(handle: *mut NleProResDecoderHandle);
+    pub fn nle_prores_decode_packet_dct(
+        decoder: *mut NleProResDecoderHandle,
+        packet_bytes: *const u8,
+        packet_len: usize,
+        pts_ticks: i64,
+        fallback_matrix: NleColorMatrix,
+        fallback_range: NleColorRange,
+        out_dct: *mut *mut NleProResDctBuffer,
+    ) -> NleStatus;
+
+    pub fn nle_mov_extract_prores_dct_at_pts(
+        mov: *mut NleNativeMovHandle,
+        decoder: *mut NleProResDecoderHandle,
+        pts_ticks: i64,
+        out_dct: *mut *mut NleProResDctBuffer,
+    ) -> NleStatus;
+    pub fn nle_mov_extract_prores_dct_frame(
+        mov: *mut NleNativeMovHandle,
+        decoder: *mut NleProResDecoderHandle,
+        frame_index: u64,
+        out_dct: *mut *mut NleProResDctBuffer,
+    ) -> NleStatus;
+
+    pub fn nle_prores_dct_info(
+        buf: *const NleProResDctBuffer,
+        out_info: *mut NleProResDctInfo,
+    ) -> NleStatus;
+    pub fn nle_prores_dct_y_blocks(buf: *const NleProResDctBuffer) -> *const i16;
+    pub fn nle_prores_dct_u_blocks(buf: *const NleProResDctBuffer) -> *const i16;
+    pub fn nle_prores_dct_v_blocks(buf: *const NleProResDctBuffer) -> *const i16;
+    pub fn nle_prores_dct_slice_qscales(
+        buf: *const NleProResDctBuffer,
+        out_count: *mut usize,
+    ) -> *const u16;
+    pub fn nle_prores_dct_mb_qscales(
+        buf: *const NleProResDctBuffer,
+        out_count: *mut usize,
+    ) -> *const u16;
+    pub fn nle_prores_dct_release(buf: *mut NleProResDctBuffer);
+}

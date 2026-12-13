@@ -364,6 +364,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 pub const YUV_TO_RGBA_WGSL: &str = include_str!("shaders/yuv_to_rgba.wgsl");
+pub const PRORES_IDCT_WGSL: &str = include_str!("shaders/prores_idct.wgsl");
 pub const COMPOSITE_UBER_WGSL: &str = include_str!("shaders/composite_uber.wgsl");
 pub const FX_BLUR_WGSL: &str = include_str!("shaders/fx_blur.wgsl");
 pub const FX_CHROMA_KEY_WGSL: &str = include_str!("shaders/fx_chroma_key.wgsl");

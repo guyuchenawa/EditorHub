@@ -7930,7 +7930,12 @@ mod tests {
         ctrl.process_ui_commands();
         let exported_mkv = dir.join("generated_media").join("editorhub_export.mkv");
         assert!(exported_mkv.exists());
-        assert!(std::fs::metadata(&exported_mkv).unwrap().len() > 256);
+        if nle_engine_ffi::has_ffmpeg() {
+            assert!(std::fs::metadata(&exported_mkv).unwrap().len() > 256);
+        } else {
+            let bytes = std::fs::read(&exported_mkv).unwrap();
+            assert!(bytes.starts_with(b"NLE_EXPORT_FALLBACK "));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

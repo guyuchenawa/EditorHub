@@ -7,12 +7,13 @@ use std::sync::Arc;
 use crate::shaders::{
     COMPOSITE_UBER_WGSL, FX_BLUR_WGSL, FX_CHROMA_KEY_WGSL, FX_CHROMATIC_WGSL, FX_GRAIN_WGSL,
     FX_HISTOGRAM_WGSL, FX_PRESENT_WGSL, FX_SCALE_WGSL, FX_TRANSITION_WGSL, FX_VIGNETTE_WGSL,
-    YUV_TO_RGBA_WGSL,
+    PRORES_IDCT_WGSL, YUV_TO_RGBA_WGSL,
 };
 
 pub(crate) const UBER_SIZE: u64 = 112;
 pub(crate) const FX_SIZE: u64 = 32;
 pub(crate) const YUV_SIZE: u64 = 16;
+pub(crate) const PRORES_PARAMS_SIZE: u64 = 32;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -43,6 +44,19 @@ pub(crate) struct YuvUniform {
     pub flags: [u32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ProResParamsUniform {
+    pub width: u32,
+    pub height: u32,
+    pub mb_width: u32,
+    pub mb_height: u32,
+    pub matrix: u32,
+    pub range: u32,
+    pub _pad0: u32,
+    pub _pad1: u32,
+}
+
 pub(crate) fn uniform_bytes<T>(value: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), std::mem::size_of::<T>()) }
 }
@@ -57,6 +71,8 @@ pub(crate) struct PipelineCache {
     transition_layout: wgpu::BindGroupLayout,
     yuv_layout: wgpu::BindGroupLayout,
     hist_layout: wgpu::BindGroupLayout,
+    prores_idct_layout: wgpu::BindGroupLayout,
+    prores_yuv422_layout: wgpu::BindGroupLayout,
     uber: Option<wgpu::RenderPipeline>,
     blur: Option<wgpu::RenderPipeline>,
     chroma: Option<wgpu::RenderPipeline>,
@@ -71,6 +87,8 @@ pub(crate) struct PipelineCache {
     scale_h: Option<wgpu::RenderPipeline>,
     scale_v: Option<wgpu::RenderPipeline>,
     histogram: Option<wgpu::ComputePipeline>,
+    prores_idct: Option<wgpu::ComputePipeline>,
+    prores_yuv422: Option<wgpu::ComputePipeline>,
     working_format: wgpu::TextureFormat,
     ring: wgpu::Buffer,
     stride: u32,
@@ -85,6 +103,7 @@ impl PipelineCache {
         debug_assert_eq!(std::mem::size_of::<UberUniform>() as u64, UBER_SIZE);
         debug_assert_eq!(std::mem::size_of::<FxUniform>() as u64, FX_SIZE);
         debug_assert_eq!(std::mem::size_of::<YuvUniform>() as u64, YUV_SIZE);
+        debug_assert_eq!(std::mem::size_of::<ProResParamsUniform>() as u64, PRORES_PARAMS_SIZE);
 
         let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
         let stride = align_up(UBER_SIZE as u32, align);
@@ -127,6 +146,10 @@ impl PipelineCache {
         layout_creates += 1;
         let hist_layout = hist_layout(&device);
         layout_creates += 1;
+        let prores_idct_layout = prores_idct_layout(&device);
+        layout_creates += 1;
+        let prores_yuv422_layout = prores_yuv422_layout(&device);
+        layout_creates += 1;
 
         Ok(Self {
             device,
@@ -137,6 +160,8 @@ impl PipelineCache {
             transition_layout,
             yuv_layout,
             hist_layout,
+            prores_idct_layout,
+            prores_yuv422_layout,
             uber: None,
             blur: None,
             chroma: None,
@@ -151,6 +176,8 @@ impl PipelineCache {
             scale_h: None,
             scale_v: None,
             histogram: None,
+            prores_idct: None,
+            prores_yuv422: None,
             working_format: wgpu::TextureFormat::Rgba8Unorm,
             ring,
             stride,
@@ -173,6 +200,7 @@ impl PipelineCache {
         self.ensure_fx()?;
         self.ensure_yuv()?;
         self.ensure_histogram()?;
+        self.ensure_prores()?;
         self.ensure_present()?;
         self.ensure_scale()?;
         self.ensure_scale_horizontal()?;
@@ -218,6 +246,14 @@ impl PipelineCache {
 
     pub(crate) fn hist_layout(&self) -> &wgpu::BindGroupLayout {
         &self.hist_layout
+    }
+
+    pub(crate) fn prores_idct_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.prores_idct_layout
+    }
+
+    pub(crate) fn prores_yuv422_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.prores_yuv422_layout
     }
 
     pub(crate) fn write(&mut self, queue: &wgpu::Queue, bytes: &[u8]) -> u32 {
@@ -279,6 +315,60 @@ impl PipelineCache {
             self.histogram = Some(pipe);
         }
         Ok(self.histogram.as_ref().unwrap())
+    }
+
+    fn ensure_prores(&mut self) -> Result<(), String> {
+        if self.prores_idct.is_some() && self.prores_yuv422.is_some() {
+            return Ok(());
+        }
+        let module = self.shader("prores-idct", PRORES_IDCT_WGSL)?;
+        if self.prores_idct.is_none() {
+            let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("prores-idct-pl"),
+                bind_group_layouts: &[&self.prores_idct_layout],
+                push_constant_ranges: &[],
+            });
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipe = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("prores-idct"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("cs_idct"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            self.note_pipeline("prores-idct")?;
+            self.prores_idct = Some(pipe);
+        }
+        if self.prores_yuv422.is_none() {
+            let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("prores-yuv422-pl"),
+                bind_group_layouts: &[&self.prores_yuv422_layout],
+                push_constant_ranges: &[],
+            });
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let pipe = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("prores-yuv422"),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some("cs_yuv422_to_rgba"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            self.note_pipeline("prores-yuv422")?;
+            self.prores_yuv422 = Some(pipe);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn ensure_prores_idct(&mut self) -> Result<&wgpu::ComputePipeline, String> {
+        self.ensure_prores()?;
+        Ok(self.prores_idct.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_prores_yuv422(&mut self) -> Result<&wgpu::ComputePipeline, String> {
+        self.ensure_prores()?;
+        Ok(self.prores_yuv422.as_ref().unwrap())
     }
 
     fn ensure_fx(&mut self) -> Result<(), String> {
@@ -584,6 +674,72 @@ fn hist_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                     ty: wgpu::BufferBindingType::Storage { read_only: false },
                     has_dynamic_offset: false,
                     min_binding_size: NonZeroU64::new(1024),
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+fn storage_entry(binding: u32, read_only: bool, min_bytes: u64) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: NonZeroU64::new(min_bytes),
+        },
+        count: None,
+    }
+}
+
+fn prores_idct_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("prores-idct-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(PRORES_PARAMS_SIZE),
+                },
+                count: None,
+            },
+            storage_entry(1, true, 4),
+            storage_entry(2, true, 4),
+            storage_entry(3, true, 4),
+            storage_entry(4, true, 4),
+            storage_entry(5, true, 128),
+            storage_entry(6, false, 4),
+        ],
+    })
+}
+
+fn prores_yuv422_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("prores-yuv422-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(PRORES_PARAMS_SIZE),
+                },
+                count: None,
+            },
+            storage_entry(6, false, 4),
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    view_dimension: wgpu::TextureViewDimension::D2,
                 },
                 count: None,
             },

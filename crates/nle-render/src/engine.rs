@@ -9,7 +9,8 @@ use nle_core::BlendMode;
 
 use crate::frame_cache::{frame_state_hash, DirtyRect, FrameCache};
 use crate::pipeline_cache::{
-    uniform_binding, uniform_bytes, FxUniform, PipelineCache, UberUniform, YuvUniform,
+    uniform_binding, uniform_bytes, FxUniform, PipelineCache, ProResParamsUniform, UberUniform,
+    YuvUniform, PRORES_PARAMS_SIZE,
 };
 use crate::readback::ReadbackRing;
 use crate::texture_pool::{
@@ -37,6 +38,7 @@ pub fn vram_budget_for(width: u32, height: u32) -> usize {
 }
 
 const USAGE_PLANE: u32 = 1 | 8;
+const USAGE_PRORES_RGBA: u32 = TEXTURE_USAGE_TARGET | 16;
 
 /// Maps [`BlendMode`] onto the uber-shader index. Discriminants already match.
 pub fn gpu_blend_index(mode: BlendMode) -> u32 {
@@ -217,6 +219,22 @@ pub struct YuvFrame<'a> {
     pub c2: &'a [u8],
 }
 
+#[derive(Clone, Copy)]
+pub struct ProResFrameUpload<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub mb_width: u32,
+    pub mb_height: u32,
+    pub matrix: YuvMatrix,
+    pub range: YuvRange,
+    pub luma_qmat: &'a [u8; 64],
+    pub chroma_qmat: &'a [u8; 64],
+    pub mb_qscales: &'a [u16],
+    pub y_blocks_bytes: &'a [u8],
+    pub u_blocks_bytes: &'a [u8],
+    pub v_blocks_bytes: &'a [u8],
+}
+
 /// Wall time spent inside `wait_idle`, plus an optional hardware timestamp delta.
 #[derive(Debug, Clone, Copy)]
 pub struct GpuTiming {
@@ -270,6 +288,35 @@ struct RgbaSlot {
     rgba: PooledTextureId,
 }
 
+struct StorageBuf {
+    buffer: wgpu::Buffer,
+    capacity: u64,
+}
+
+struct ProResSlot {
+    width: u32,
+    height: u32,
+    params_buf: wgpu::Buffer,
+    qmat_buf: wgpu::Buffer,
+    y_blocks: StorageBuf,
+    u_blocks: StorageBuf,
+    v_blocks: StorageBuf,
+    mb_qscales: StorageBuf,
+    decoded_yuv: StorageBuf,
+    rgba: PooledTextureId,
+    idct_bg: wgpu::BindGroup,
+    yuv422_bg: wgpu::BindGroup,
+}
+
+#[derive(Clone, Copy)]
+struct PendingProResPass {
+    slot: usize,
+    width: u32,
+    height: u32,
+    mb_width: u32,
+    mb_height: u32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct SourceSet {
     ids: [PooledTextureId; MAX_COMPOSITE_LAYERS],
@@ -318,6 +365,12 @@ pub struct GpuRenderEngine {
     p010_supported: bool,
     nv12_slots: [Option<Nv12Slot>; MAX_COMPOSITE_LAYERS],
     pending_nv12: [Option<PendingNv12Pass>; MAX_COMPOSITE_LAYERS],
+    prores_slots: [Option<ProResSlot>; MAX_COMPOSITE_LAYERS],
+    pending_prores: [Option<PendingProResPass>; MAX_COMPOSITE_LAYERS],
+    prores_qscale_scratch: Vec<u8>,
+    prores_qmat_scratch: [u8; 128],
+    p010_fallback_y: Vec<u8>,
+    p010_fallback_uv: Vec<u8>,
     rgba_slots: [Option<RgbaSlot>; MAX_COMPOSITE_LAYERS],
     timestamps: Option<TimestampKit>,
     timestamp_supported: bool,
@@ -557,6 +610,12 @@ impl GpuRenderEngine {
             p010_supported: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
             nv12_slots: std::array::from_fn(|_| None),
             pending_nv12: [None; MAX_COMPOSITE_LAYERS],
+            prores_slots: std::array::from_fn(|_| None),
+            pending_prores: [None; MAX_COMPOSITE_LAYERS],
+            prores_qscale_scratch: Vec::new(),
+            prores_qmat_scratch: [0u8; 128],
+            p010_fallback_y: Vec::new(),
+            p010_fallback_uv: Vec::new(),
             rgba_slots: std::array::from_fn(|_| None),
             timestamps,
             timestamp_supported,
@@ -663,6 +722,7 @@ impl GpuRenderEngine {
     /// Uses `on_submitted_work_done` together with `Maintain::Wait`.
     pub fn wait_idle(&mut self) -> Result<GpuTiming, RenderError> {
         self.flush_pending_nv12()?;
+        self.flush_pending_prores()?;
         let started = Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         self.queue.on_submitted_work_done(move || {
@@ -793,6 +853,7 @@ impl GpuRenderEngine {
     }
 
     /// Uploads P010 (10-bit NV12 in the high bits of uint16) and stages the same YUV pass.
+    /// Falls back automatically to 8-bit NV12 downsampling when `TEXTURE_FORMAT_16BIT_NORM` is unavailable.
     pub fn upload_p010_frame(
         &mut self,
         slot: usize,
@@ -803,22 +864,35 @@ impl GpuRenderEngine {
         y_plane: &[u8],
         uv_plane: &[u8],
     ) -> Result<PooledTextureId, RenderError> {
-        if !self.p010_supported {
-            return Err(RenderError::Gpu(
-                "P010 needs TEXTURE_FORMAT_16BIT_NORM on this adapter".into(),
-            ));
-        }
         if slot >= MAX_COMPOSITE_LAYERS || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(RenderError::InvalidDimensions(width, height));
         }
         let half_w = width / 2;
         let half_h = height / 2;
-        let y_bytes = (width as usize).saturating_mul(height as usize).saturating_mul(2);
-        let uv_bytes = (half_w as usize)
+        let y_samples = (width as usize).saturating_mul(height as usize);
+        let uv_samples = (half_w as usize)
             .saturating_mul(half_h as usize)
-            .saturating_mul(4);
+            .saturating_mul(2);
+        let y_bytes = y_samples.saturating_mul(2);
+        let uv_bytes = uv_samples.saturating_mul(2);
         if y_plane.len() < y_bytes || uv_plane.len() < uv_bytes {
             return Err(RenderError::Gpu("p010 plane is short".into()));
+        }
+        if !self.p010_supported {
+            let mut y_buf = std::mem::take(&mut self.p010_fallback_y);
+            let mut uv_buf = std::mem::take(&mut self.p010_fallback_uv);
+            y_buf.resize(y_samples, 0);
+            uv_buf.resize(uv_samples, 0);
+            for (dst, src) in y_buf.iter_mut().zip(y_plane[..y_bytes].chunks_exact(2)) {
+                *dst = (u16::from_le_bytes([src[0], src[1]]) >> 8) as u8;
+            }
+            for (dst, src) in uv_buf.iter_mut().zip(uv_plane[..uv_bytes].chunks_exact(2)) {
+                *dst = (u16::from_le_bytes([src[0], src[1]]) >> 8) as u8;
+            }
+            let res = self.upload_nv12_frame(slot, width, height, matrix, range, &y_buf, &uv_buf);
+            self.p010_fallback_y = y_buf;
+            self.p010_fallback_uv = uv_buf;
+            return res;
         }
         self.ensure_nv12_slot(slot, width, height, true)?;
         let (y_id, uv_id, rgba_id) = {
@@ -858,6 +932,157 @@ impl GpuRenderEngine {
             matrix,
             range,
             ten_bit: true,
+        });
+        Ok(rgba_id)
+    }
+
+    /// Uploads ProRes 422 DCT blocks, quantization matrices, and per-MB qscales and stages
+    /// the GPU compute IDCT + 4:2:2 YUV->RGBA passes into `pending_prores`.
+    pub fn upload_prores_frame(
+        &mut self,
+        slot: usize,
+        frame: &ProResFrameUpload<'_>,
+    ) -> Result<PooledTextureId, RenderError> {
+        if slot >= MAX_COMPOSITE_LAYERS {
+            return Err(RenderError::Gpu(format!(
+                "prores slot {slot} >= {MAX_COMPOSITE_LAYERS}"
+            )));
+        }
+        if frame.width == 0
+            || frame.height == 0
+            || frame.width > self.max_texture_2d
+            || frame.height > self.max_texture_2d
+        {
+            return Err(RenderError::InvalidDimensions(frame.width, frame.height));
+        }
+        let expected_mb_w = frame.width.div_ceil(16);
+        let expected_mb_h = frame.height.div_ceil(16);
+        if frame.mb_width != expected_mb_w || frame.mb_height != expected_mb_h {
+            return Err(RenderError::InvalidDimensions(frame.width, frame.height));
+        }
+        if frame.mb_width > 65535 / 8 || frame.mb_height > 65535 {
+            return Err(RenderError::InvalidDimensions(frame.width, frame.height));
+        }
+        let total_mbs = (frame.mb_width as usize)
+            .checked_mul(frame.mb_height as usize)
+            .ok_or_else(|| RenderError::InvalidDimensions(frame.width, frame.height))?;
+        if total_mbs == 0 {
+            return Err(RenderError::InvalidDimensions(frame.width, frame.height));
+        }
+        if frame.luma_qmat.contains(&0) || frame.chroma_qmat.contains(&0) {
+            return Err(RenderError::Gpu("prores qmat contains zero entry".into()));
+        }
+        let y_bytes_needed = total_mbs
+            .checked_mul(512)
+            .ok_or_else(|| RenderError::Gpu("prores y size overflow".into()))?;
+        let u_bytes_needed = total_mbs
+            .checked_mul(256)
+            .ok_or_else(|| RenderError::Gpu("prores u size overflow".into()))?;
+        let v_bytes_needed = total_mbs
+            .checked_mul(256)
+            .ok_or_else(|| RenderError::Gpu("prores v size overflow".into()))?;
+        let decoded_yuv_bytes_needed = total_mbs
+            .checked_mul(2048)
+            .ok_or_else(|| RenderError::Gpu("prores decoded_yuv size overflow".into()))?;
+        let qscales_raw_bytes = total_mbs
+            .checked_mul(2)
+            .ok_or_else(|| RenderError::Gpu("prores qscale size overflow".into()))?;
+        let qscales_bytes_needed = qscales_raw_bytes.div_ceil(4).max(1) * 4;
+
+        if frame.mb_qscales.len() != total_mbs {
+            return Err(RenderError::Gpu(format!(
+                "prores mb_qscales len {} != {total_mbs}",
+                frame.mb_qscales.len()
+            )));
+        }
+        if frame.y_blocks_bytes.len() != y_bytes_needed {
+            return Err(RenderError::Gpu(format!(
+                "prores y_blocks_bytes len {} != {y_bytes_needed}",
+                frame.y_blocks_bytes.len()
+            )));
+        }
+        if frame.u_blocks_bytes.len() != u_bytes_needed {
+            return Err(RenderError::Gpu(format!(
+                "prores u_blocks_bytes len {} != {u_bytes_needed}",
+                frame.u_blocks_bytes.len()
+            )));
+        }
+        if frame.v_blocks_bytes.len() != v_bytes_needed {
+            return Err(RenderError::Gpu(format!(
+                "prores v_blocks_bytes len {} != {v_bytes_needed}",
+                frame.v_blocks_bytes.len()
+            )));
+        }
+
+        if self.pending_prores[slot].is_some() {
+            self.flush_pending_prores()?;
+        }
+
+        self.ensure_prores_slot(
+            slot,
+            frame.width,
+            frame.height,
+            y_bytes_needed as u64,
+            u_bytes_needed as u64,
+            v_bytes_needed as u64,
+            qscales_bytes_needed as u64,
+            decoded_yuv_bytes_needed as u64,
+        )?;
+
+        self.prores_qmat_scratch[..64].copy_from_slice(frame.luma_qmat);
+        self.prores_qmat_scratch[64..128].copy_from_slice(frame.chroma_qmat);
+
+        self.prores_qscale_scratch.resize(qscales_bytes_needed, 0);
+        for (dst, &q) in self
+            .prores_qscale_scratch
+            .chunks_exact_mut(2)
+            .zip(frame.mb_qscales.iter())
+        {
+            dst.copy_from_slice(&q.to_le_bytes());
+        }
+        if total_mbs % 2 == 1 {
+            let tail = total_mbs * 2;
+            self.prores_qscale_scratch[tail] = 0;
+            self.prores_qscale_scratch[tail + 1] = 0;
+        }
+
+        let params_uniform = ProResParamsUniform {
+            width: frame.width,
+            height: frame.height,
+            mb_width: frame.mb_width,
+            mb_height: frame.mb_height,
+            matrix: frame.matrix as u32,
+            range: frame.range as u32,
+            _pad0: 0,
+            _pad1: 0,
+        };
+
+        let rgba_id = {
+            let stored = self.prores_slots[slot].as_ref().unwrap();
+            self.queue
+                .write_buffer(&stored.params_buf, 0, uniform_bytes(&params_uniform));
+            self.queue
+                .write_buffer(&stored.qmat_buf, 0, &self.prores_qmat_scratch);
+            self.queue.write_buffer(
+                &stored.mb_qscales.buffer,
+                0,
+                &self.prores_qscale_scratch[..qscales_bytes_needed],
+            );
+            self.queue
+                .write_buffer(&stored.y_blocks.buffer, 0, frame.y_blocks_bytes);
+            self.queue
+                .write_buffer(&stored.u_blocks.buffer, 0, frame.u_blocks_bytes);
+            self.queue
+                .write_buffer(&stored.v_blocks.buffer, 0, frame.v_blocks_bytes);
+            stored.rgba
+        };
+
+        self.pending_prores[slot] = Some(PendingProResPass {
+            slot,
+            width: frame.width,
+            height: frame.height,
+            mb_width: frame.mb_width,
+            mb_height: frame.mb_height,
         });
         Ok(rgba_id)
     }
@@ -1045,6 +1270,7 @@ impl GpuRenderEngine {
         dst: &mut Vec<u8>,
     ) -> Result<(), RenderError> {
         self.flush_pending_nv12()?;
+        self.flush_pending_prores()?;
         self.readback
             .read_texture_into(&self.device, &self.queue, self.pool.texture(id), width, height, dst)
             .map_err(RenderError::Gpu)
@@ -1058,6 +1284,7 @@ impl GpuRenderEngine {
         height: u32,
     ) -> Result<(), RenderError> {
         self.flush_pending_nv12()?;
+        self.flush_pending_prores()?;
         self.readback
             .stage_readback(&self.device, &self.queue, self.pool.texture(id), width, height)
             .map_err(RenderError::Gpu)
@@ -1251,6 +1478,7 @@ impl GpuRenderEngine {
     ) -> Result<[u32; 256], RenderError> {
         self.warmup()?;
         self.flush_pending_nv12()?;
+        self.flush_pending_prores()?;
         if self.hist_storage.is_none() {
             self.hist_storage = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("nle-hist"),
@@ -1642,6 +1870,238 @@ impl GpuRenderEngine {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn ensure_prores_slot(
+        &mut self,
+        slot: usize,
+        width: u32,
+        height: u32,
+        y_bytes: u64,
+        u_bytes: u64,
+        v_bytes: u64,
+        qscale_bytes: u64,
+        decoded_yuv_bytes: u64,
+    ) -> Result<(), RenderError> {
+        if let Some(existing) = &self.prores_slots[slot] {
+            if existing.width == width
+                && existing.height == height
+                && existing.y_blocks.capacity >= y_bytes
+                && existing.u_blocks.capacity >= u_bytes
+                && existing.v_blocks.capacity >= v_bytes
+                && existing.mb_qscales.capacity >= qscale_bytes
+                && existing.decoded_yuv.capacity >= decoded_yuv_bytes
+            {
+                return Ok(());
+            }
+        }
+
+        // Flush any pending ProRes compute work before reallocating buffers or replacing rgba.
+        self.flush_pending_prores()?;
+        self.warmup()?;
+
+        let make_storage = |label: &str, size: u64| -> StorageBuf {
+            let cap = size.max(4);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: cap,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            StorageBuf {
+                buffer,
+                capacity: cap,
+            }
+        };
+
+        if let Some(mut old) = self.prores_slots[slot].take() {
+            let rgba_changed = old.width != width || old.height != height;
+            let mut idct_changed = false;
+            let mut decoded_changed = false;
+
+            if old.y_blocks.capacity < y_bytes {
+                old.y_blocks = make_storage("prores-y-blocks", y_bytes);
+                idct_changed = true;
+            }
+            if old.u_blocks.capacity < u_bytes {
+                old.u_blocks = make_storage("prores-u-blocks", u_bytes);
+                idct_changed = true;
+            }
+            if old.v_blocks.capacity < v_bytes {
+                old.v_blocks = make_storage("prores-v-blocks", v_bytes);
+                idct_changed = true;
+            }
+            if old.mb_qscales.capacity < qscale_bytes {
+                old.mb_qscales = make_storage("prores-mb-qscales", qscale_bytes);
+                idct_changed = true;
+            }
+            if old.decoded_yuv.capacity < decoded_yuv_bytes {
+                old.decoded_yuv = make_storage("prores-decoded-yuv", decoded_yuv_bytes);
+                idct_changed = true;
+                decoded_changed = true;
+            }
+
+            if rgba_changed {
+                self.pool.release(old.rgba);
+                self.sizes.remove(&old.rgba);
+                let new_rgba = self
+                    .pool
+                    .acquire(rgba_desc(width, height), USAGE_PRORES_RGBA);
+                self.sizes.insert(new_rgba, (width, height));
+                old.rgba = new_rgba;
+                old.width = width;
+                old.height = height;
+            }
+
+            if idct_changed {
+                old.idct_bg = self.make_prores_idct_bg(
+                    &old.params_buf,
+                    &old.y_blocks.buffer,
+                    &old.u_blocks.buffer,
+                    &old.v_blocks.buffer,
+                    &old.mb_qscales.buffer,
+                    &old.qmat_buf,
+                    &old.decoded_yuv.buffer,
+                );
+                self.binding_rebuilds += 1;
+            }
+            if decoded_changed || rgba_changed {
+                old.yuv422_bg = self.make_prores_yuv422_bg(
+                    &old.params_buf,
+                    &old.decoded_yuv.buffer,
+                    self.pool.view(old.rgba),
+                );
+                self.binding_rebuilds += 1;
+            }
+
+            self.prores_slots[slot] = Some(old);
+            return Ok(());
+        }
+
+        let params_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("prores-params"),
+            size: PRORES_PARAMS_SIZE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let qmat_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("prores-qmat"),
+            size: 128,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let y_blocks = make_storage("prores-y-blocks", y_bytes);
+        let u_blocks = make_storage("prores-u-blocks", u_bytes);
+        let v_blocks = make_storage("prores-v-blocks", v_bytes);
+        let mb_qscales = make_storage("prores-mb-qscales", qscale_bytes);
+        let decoded_yuv = make_storage("prores-decoded-yuv", decoded_yuv_bytes);
+        let rgba = self
+            .pool
+            .acquire(rgba_desc(width, height), USAGE_PRORES_RGBA);
+        self.sizes.insert(rgba, (width, height));
+
+        let idct_bg = self.make_prores_idct_bg(
+            &params_buf,
+            &y_blocks.buffer,
+            &u_blocks.buffer,
+            &v_blocks.buffer,
+            &mb_qscales.buffer,
+            &qmat_buf,
+            &decoded_yuv.buffer,
+        );
+        let yuv422_bg =
+            self.make_prores_yuv422_bg(&params_buf, &decoded_yuv.buffer, self.pool.view(rgba));
+        self.binding_rebuilds += 2;
+
+        self.prores_slots[slot] = Some(ProResSlot {
+            width,
+            height,
+            params_buf,
+            qmat_buf,
+            y_blocks,
+            u_blocks,
+            v_blocks,
+            mb_qscales,
+            decoded_yuv,
+            rgba,
+            idct_bg,
+            yuv422_bg,
+        });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_prores_idct_bg(
+        &self,
+        params_buf: &wgpu::Buffer,
+        y_blocks: &wgpu::Buffer,
+        u_blocks: &wgpu::Buffer,
+        v_blocks: &wgpu::Buffer,
+        mb_qscales: &wgpu::Buffer,
+        qmat_buf: &wgpu::Buffer,
+        decoded_yuv: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("prores-idct-bg"),
+            layout: self.pipelines.prores_idct_layout(),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: y_blocks.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: u_blocks.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: v_blocks.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: mb_qscales.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: qmat_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: decoded_yuv.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn make_prores_yuv422_bg(
+        &self,
+        params_buf: &wgpu::Buffer,
+        decoded_yuv: &wgpu::Buffer,
+        out_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("prores-yuv422-bg"),
+            layout: self.pipelines.prores_yuv422_layout(),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: decoded_yuv.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(out_view),
+                },
+            ],
+        })
+    }
+
     fn take_timestamp_ms(&mut self) -> Option<f32> {
         let ts = self.timestamps.as_ref()?;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1824,6 +2284,62 @@ impl GpuRenderEngine {
         Ok(())
     }
 
+    fn encode_pending_prores(&mut self, encoder: &mut wgpu::CommandEncoder) -> Result<bool, RenderError> {
+        if !self.pending_prores.iter().any(Option::is_some) {
+            return Ok(false);
+        }
+        let _ = self.pipelines.ensure_prores_idct().map_err(RenderError::Gpu)?;
+        let _ = self.pipelines.ensure_prores_yuv422().map_err(RenderError::Gpu)?;
+        let idct_pipe = self.pipelines.ensure_prores_idct().map_err(RenderError::Gpu)?.clone();
+        let yuv422_pipe = self.pipelines.ensure_prores_yuv422().map_err(RenderError::Gpu)?.clone();
+
+        let mut encoded_any = false;
+        for slot_idx in 0..self.pending_prores.len() {
+            let Some(job) = self.pending_prores[slot_idx].take() else {
+                continue;
+            };
+            let Some(stored) = self.prores_slots[job.slot].as_ref() else {
+                continue;
+            };
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("prores-idct"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&idct_pipe);
+                pass.set_bind_group(0, &stored.idct_bg, &[]);
+                pass.dispatch_workgroups(job.mb_width * 8, job.mb_height, 1);
+            }
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("prores-yuv422"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&yuv422_pipe);
+                pass.set_bind_group(0, &stored.yuv422_bg, &[]);
+                pass.dispatch_workgroups(job.width.div_ceil(16), job.height.div_ceil(16), 1);
+            }
+            encoded_any = true;
+        }
+        Ok(encoded_any)
+    }
+
+    fn flush_pending_prores(&mut self) -> Result<(), RenderError> {
+        if !self.pending_prores.iter().any(Option::is_some) {
+            return Ok(());
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("nle-prores-flush"),
+            });
+        if self.encode_pending_prores(&mut encoder)? {
+            self.queue.submit(Some(encoder.finish()));
+            self.device.poll(wgpu::Maintain::Poll);
+        }
+        Ok(())
+    }
+
     fn encode_frame(
         &mut self,
         width: u32,
@@ -1844,6 +2360,7 @@ impl GpuRenderEngine {
             encoder.write_timestamp(&ts.query, 0);
         }
         let _ = self.encode_pending_nv12(&mut encoder)?;
+        let _ = self.encode_pending_prores(&mut encoder)?;
         let mut scale_temp = None;
         let start = first_visible_layer(layers);
         let count = layers.len();
