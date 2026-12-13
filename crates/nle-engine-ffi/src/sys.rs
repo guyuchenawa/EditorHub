@@ -2130,3 +2130,69 @@ extern "C" {
     ) -> *const u16;
     pub fn nle_prores_dct_release(buf: *mut NleProResDctBuffer);
 }
+
+// ==================== Native Zero-FFmpeg OS Hardware Video/Audio Decoder ABI ====================
+
+#[repr(C)]
+pub struct NleNativeDecoderHandle {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleNativeMediaInfo {
+    pub width: u32,
+    pub height: u32,
+    pub duration_ticks: i64,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub video_codec: NleCodecKind,
+    pub audio_codec: NleCodecKind,
+    pub audio_sample_rate: u32,
+    pub audio_channels: u32,
+    pub has_video: u32,
+    pub has_audio: u32,
+    pub is_hardware: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NleNativeNv12Frame {
+    pub width: u32,
+    pub height: u32,
+    pub pts_ticks: i64,
+    pub is_hardware: u32,
+    pub y_bytes: usize,
+    pub uv_bytes: usize,
+}
+
+extern "C" {
+    pub fn nle_native_decoder_is_available() -> u32;
+    pub fn nle_native_decoder_open(
+        path_utf8: *const std::os::raw::c_char,
+        out_handle: *mut *mut NleNativeDecoderHandle,
+    ) -> NleStatus;
+    pub fn nle_native_decoder_close(handle: *mut NleNativeDecoderHandle);
+    pub fn nle_native_decoder_probe(
+        handle: *const NleNativeDecoderHandle,
+        out_info: *mut NleNativeMediaInfo,
+    ) -> NleStatus;
+    pub fn nle_native_decoder_decode_nv12(
+        handle: *mut NleNativeDecoderHandle,
+        pts_ticks: i64,
+        out_y: *mut u8,
+        y_cap: usize,
+        out_uv: *mut u8,
+        uv_cap: usize,
+        out_frame: *mut NleNativeNv12Frame,
+    ) -> NleStatus;
+    pub fn nle_native_decoder_decode_audio_f32(
+        handle: *mut NleNativeDecoderHandle,
+        start_pts_ticks: i64,
+        out_pcm: *mut f32,
+        max_frames: usize,
+        out_frames: *mut usize,
+        out_sample_rate: *mut u32,
+        out_channels: *mut u32,
+    ) -> NleStatus;
+}

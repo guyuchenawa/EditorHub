@@ -68,6 +68,8 @@ fn main() {
         "src/media/media_engine.cpp",
         "src/media/native_mov_demuxer.hpp",
         "src/media/native_mov_demuxer.cpp",
+        "src/media/native_mf_decoder.hpp",
+        "src/media/native_mf_decoder.cpp",
         "src/media/prores_entropy_decoder.hpp",
         "src/media/prores_entropy_decoder.cpp",
         "src/audio/audio_engine.hpp",
@@ -211,9 +213,13 @@ fn main() {
         println!("cargo:rustc-link-lib=dylib=stdc++");
     }
 
-    // Link system audio & hardware MIDI libraries
+    // Link system audio, hardware MIDI & OS-native Media Foundation / D3D11 libraries
     if target.contains("windows") {
         println!("cargo:rustc-link-lib=winmm");
+        println!("cargo:rustc-link-lib=mfplat");
+        println!("cargo:rustc-link-lib=mfreadwrite");
+        println!("cargo:rustc-link-lib=mfuuid");
+        println!("cargo:rustc-link-lib=d3d11");
     }
     if miniaudio_enabled {
         if target.contains("windows") {

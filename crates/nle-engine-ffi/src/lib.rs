@@ -1,7 +1,9 @@
 ﻿//! Memory-safe RAII Rust wrapper over the C++20 `nle-engine` C ABI (`nle_engine_c_api.h`).
 
 pub mod interop;
+pub mod native_media;
 pub mod native_prores;
+pub use native_media::{NativeMediaDecoder, NativeMediaInfo, NativeNv12Frame};
 pub mod pro_enrich;
 pub mod raster_ext;
 pub mod sys;

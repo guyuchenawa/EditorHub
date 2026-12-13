@@ -118,6 +118,7 @@ add_library(nle_engine STATIC
     src/eval/timeline_eval.cpp
     src/media/media_engine.cpp
     src/media/native_mov_demuxer.cpp
+    src/media/native_mf_decoder.cpp
     src/media/prores_entropy_decoder.cpp
     src/audio/audio_engine.cpp
     src/audio/audio_device_miniaudio.cpp
@@ -182,8 +183,8 @@ if(NLE_MINIAUDIO_FOUND)
 endif()
 
 if(WIN32)
-    # Hardware MIDI I/O (midiInGetNumDevs / midiInOpen) uses system winmm
-    target_link_libraries(nle_engine PUBLIC winmm)
+    # Hardware MIDI I/O (winmm) + OS-native Media Foundation / D3D11 decoder (zero FFmpeg)
+    target_link_libraries(nle_engine PUBLIC winmm mfplat mfreadwrite mfuuid d3d11 ole32 uuid)
 endif()
 
 if(NLE_TSF_FOUND)
@@ -464,4 +465,17 @@ if(NLE_BUILD_TESTS)
         endif()
     endif()
     add_test(NAME nle_prores_entropy_tests COMMAND nle_prores_entropy_tests)
+
+    add_executable(nle_native_mf_decoder_tests tests/test_native_mf_decoder.cpp)
+    target_link_libraries(nle_native_mf_decoder_tests PRIVATE nle_engine)
+    target_include_directories(nle_native_mf_decoder_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(MSVC)
+        target_compile_options(nle_native_mf_decoder_tests PRIVATE /std:c++20 /W4 /EHsc)
+    else()
+        target_compile_options(nle_native_mf_decoder_tests PRIVATE -Wall -Wextra -Wpedantic)
+        if(MINGW)
+            target_link_options(nle_native_mf_decoder_tests PRIVATE -static-libgcc -static-libstdc++)
+        endif()
+    endif()
+    add_test(NAME nle_native_mf_decoder_tests COMMAND nle_native_mf_decoder_tests)
 endif()

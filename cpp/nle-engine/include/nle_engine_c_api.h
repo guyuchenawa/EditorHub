@@ -2042,6 +2042,57 @@ const uint16_t* nle_prores_dct_slice_qscales(const NleProResDctBuffer* buf, size
 const uint16_t* nle_prores_dct_mb_qscales(const NleProResDctBuffer* buf, size_t* out_count);
 void nle_prores_dct_release(NleProResDctBuffer* buf);
 
+/* ==================== Native Zero-FFmpeg OS Hardware Video/Audio Decoder ABI ==================== */
+
+typedef struct NleNativeDecoderHandle NleNativeDecoderHandle;
+
+typedef struct NleNativeMediaInfo {
+    uint32_t width;
+    uint32_t height;
+    int64_t duration_ticks;
+    uint32_t fps_num;
+    uint32_t fps_den;
+    NleCodecKind video_codec;
+    NleCodecKind audio_codec;
+    uint32_t audio_sample_rate;
+    uint32_t audio_channels;
+    uint32_t has_video;
+    uint32_t has_audio;
+    uint32_t is_hardware;
+} NleNativeMediaInfo;
+
+typedef struct NleNativeNv12Frame {
+    uint32_t width;
+    uint32_t height;
+    int64_t pts_ticks;
+    uint32_t is_hardware;
+    size_t y_bytes;
+    size_t uv_bytes;
+} NleNativeNv12Frame;
+
+uint32_t nle_native_decoder_is_available(void);
+NleStatus nle_native_decoder_open(const char* path_utf8, NleNativeDecoderHandle** out_handle);
+void nle_native_decoder_close(NleNativeDecoderHandle* handle);
+NleStatus nle_native_decoder_probe(const NleNativeDecoderHandle* handle, NleNativeMediaInfo* out_info);
+NleStatus nle_native_decoder_decode_nv12(
+    NleNativeDecoderHandle* handle,
+    int64_t pts_ticks,
+    uint8_t* out_y,
+    size_t y_cap,
+    uint8_t* out_uv,
+    size_t uv_cap,
+    NleNativeNv12Frame* out_frame
+);
+NleStatus nle_native_decoder_decode_audio_f32(
+    NleNativeDecoderHandle* handle,
+    int64_t start_pts_ticks,
+    float* out_pcm,
+    size_t max_frames,
+    size_t* out_frames,
+    uint32_t* out_sample_rate,
+    uint32_t* out_channels
+);
+
 
 #ifdef __cplusplus
 }

@@ -16,6 +16,8 @@ extern "C" {
 #include <libavutil/imgutils.h>
 #include <libswscale/swscale.h>
 }
+#else
+#include "media/native_mf_decoder.hpp"
 #endif
 
 namespace nle::media {
@@ -879,7 +881,23 @@ NleStatus MediaEngine::probe(const std::string& path, NleMediaInfo& out_info) {
 
     return NLE_OK;
 #else
-    return NLE_ERR_UNSUPPORTED;
+    std::unique_ptr<NativeMfDecoder> dec;
+    const NleStatus st = NativeMfDecoder::open(path, dec);
+    if (st != NLE_OK || !dec) {
+        return st;
+    }
+    const auto& info = dec->info();
+    out_info = {};
+    out_info.width = info.width;
+    out_info.height = info.height;
+    out_info.duration_ticks = info.duration_ticks;
+    out_info.fps_num = info.fps_num;
+    out_info.fps_den = info.fps_den;
+    out_info.has_video = info.has_video;
+    out_info.has_audio = info.has_audio;
+    out_info.audio_sample_rate = info.audio_sample_rate;
+    out_info.audio_channels = info.audio_channels;
+    return NLE_OK;
 #endif
 }
 
@@ -970,10 +988,19 @@ NleStatus MediaEngine::decode_via_ffmpeg_rgba8(
     last_backend_info_ = session->backend_info;
     return convert_avframe_to_rgba8(*session, sw_frame, pts_ticks, out_frame);
 #else
-    (void)path;
-    (void)pts_ticks;
-    (void)out_frame;
-    return NLE_ERR_UNSUPPORTED;
+    std::unique_ptr<NativeMfDecoder> dec;
+    NleStatus st = NativeMfDecoder::open(path, dec);
+    if (st != NLE_OK || !dec) {
+        return st;
+    }
+    auto frame = std::make_shared<FrameData>();
+    st = dec->decode_rgba8(pts_ticks, frame->rgba, frame->width, frame->height);
+    if (st != NLE_OK) {
+        return st;
+    }
+    frame->pts_ticks = pts_ticks;
+    out_frame = std::move(frame);
+    return NLE_OK;
 #endif
 }
 
@@ -1064,10 +1091,35 @@ NleStatus MediaEngine::decode_via_ffmpeg_nv12(
     last_backend_info_ = session->backend_info;
     return convert_avframe_to_nv12(*session, sw_frame, pts_ticks, out_frame);
 #else
-    (void)path;
-    (void)pts_ticks;
-    (void)out_frame;
-    return NLE_ERR_UNSUPPORTED;
+    std::unique_ptr<NativeMfDecoder> dec;
+    NleStatus st = NativeMfDecoder::open(path, dec);
+    if (st != NLE_OK || !dec) {
+        return st;
+    }
+    const auto& info = dec->info();
+    if (info.width == 0 || info.height == 0) {
+        return NLE_ERR_UNSUPPORTED;
+    }
+    auto frame = std::make_shared<Nv12FrameData>();
+    frame->width = info.width;
+    frame->height = info.height;
+    frame->pts_ticks = pts_ticks;
+    frame->y_plane.resize(static_cast<size_t>(info.width) * info.height);
+    frame->uv_plane.resize(static_cast<size_t>(info.width) * (info.height / 2));
+    NleNativeNv12Frame nf{};
+    st = dec->decode_nv12(
+        pts_ticks,
+        frame->y_plane.data(),
+        frame->y_plane.size(),
+        frame->uv_plane.data(),
+        frame->uv_plane.size(),
+        nf);
+    if (st != NLE_OK) {
+        return st;
+    }
+    frame->pts_ticks = nf.pts_ticks;
+    out_frame = std::move(frame);
+    return NLE_OK;
 #endif
 }
 

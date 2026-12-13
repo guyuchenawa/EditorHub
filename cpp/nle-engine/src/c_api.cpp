@@ -10,6 +10,7 @@
 #include "audio/vst3_host.hpp"
 #include "eval/timeline_eval.hpp"
 #include "media/media_engine.hpp"
+#include "media/native_mf_decoder.hpp"
 #include "media/native_mov_demuxer.hpp"
 #include "media/prores_entropy_decoder.hpp"
 #include "midi/midi_engine.hpp"
@@ -3358,6 +3359,94 @@ const uint16_t* nle_prores_dct_mb_qscales(const NleProResDctBuffer* buf, size_t*
 
 void nle_prores_dct_release(NleProResDctBuffer* buf) {
     delete buf;
+}
+
+struct NleNativeDecoderHandle {
+    std::unique_ptr<nle::media::NativeMfDecoder> decoder;
+};
+
+uint32_t nle_native_decoder_is_available(void) {
+    return nle::media::NativeMfDecoder::is_available() ? 1u : 0u;
+}
+
+NleStatus nle_native_decoder_open(const char* path_utf8, NleNativeDecoderHandle** out_handle) {
+    return ffi_guard([&]() -> NleStatus {
+        if (!path_utf8 || !out_handle) {
+            return NLE_ERR_INVALID_ARG;
+        }
+        *out_handle = nullptr;
+        std::unique_ptr<nle::media::NativeMfDecoder> dec;
+        const NleStatus st = nle::media::NativeMfDecoder::open(path_utf8, dec);
+        if (st != NLE_OK || !dec) {
+            return st;
+        }
+        auto* h = new NleNativeDecoderHandle();
+        h->decoder = std::move(dec);
+        *out_handle = h;
+        return NLE_OK;
+    });
+}
+
+void nle_native_decoder_close(NleNativeDecoderHandle* handle) {
+    delete handle;
+}
+
+NleStatus nle_native_decoder_probe(const NleNativeDecoderHandle* handle, NleNativeMediaInfo* out_info) {
+    return ffi_guard([&]() -> NleStatus {
+        if (!handle || !handle->decoder || !out_info) {
+            return NLE_ERR_INVALID_ARG;
+        }
+        const auto& src = handle->decoder->info();
+        *out_info = {};
+        out_info->width = src.width;
+        out_info->height = src.height;
+        out_info->duration_ticks = src.duration_ticks;
+        out_info->fps_num = src.fps_num;
+        out_info->fps_den = src.fps_den;
+        out_info->video_codec = src.video_codec;
+        out_info->audio_codec = src.audio_codec;
+        out_info->audio_sample_rate = src.audio_sample_rate;
+        out_info->audio_channels = src.audio_channels;
+        out_info->has_video = src.has_video;
+        out_info->has_audio = src.has_audio;
+        out_info->is_hardware = src.is_hardware;
+        return NLE_OK;
+    });
+}
+
+NleStatus nle_native_decoder_decode_nv12(
+    NleNativeDecoderHandle* handle,
+    int64_t pts_ticks,
+    uint8_t* out_y,
+    size_t y_cap,
+    uint8_t* out_uv,
+    size_t uv_cap,
+    NleNativeNv12Frame* out_frame
+) {
+    return ffi_guard([&]() -> NleStatus {
+        if (!handle || !handle->decoder || !out_y || !out_uv || !out_frame) {
+            return NLE_ERR_INVALID_ARG;
+        }
+        return handle->decoder->decode_nv12(pts_ticks, out_y, y_cap, out_uv, uv_cap, *out_frame);
+    });
+}
+
+NleStatus nle_native_decoder_decode_audio_f32(
+    NleNativeDecoderHandle* handle,
+    int64_t start_pts_ticks,
+    float* out_pcm,
+    size_t max_frames,
+    size_t* out_frames,
+    uint32_t* out_sample_rate,
+    uint32_t* out_channels
+) {
+    return ffi_guard([&]() -> NleStatus {
+        if (!handle || !handle->decoder || !out_pcm || !out_frames || !out_sample_rate || !out_channels) {
+            return NLE_ERR_INVALID_ARG;
+        }
+        return handle->decoder->decode_audio_f32(
+            start_pts_ticks, out_pcm, max_frames, *out_frames, *out_sample_rate, *out_channels);
+    });
 }
 
 } // extern "C"
