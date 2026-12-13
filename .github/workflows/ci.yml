@@ -79,16 +79,16 @@ jobs:
       - name: Dependency guardrails
         shell: pwsh
         run: |
-          $tree = cargo tree -p nle-core --depth 1
+          $tree = (cargo tree -p nle-core --depth 1 --color never) | Out-String
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host $tree
-          foreach ($dep in @("serde ", "serde_json ", "thiserror ", "uuid ")) {
-            if ($tree -notmatch [regex]::Escape($dep.Trim())) { throw "nle-core is missing $dep" }
+          foreach ($dep in @("serde", "serde_json", "thiserror", "uuid")) {
+            if ($tree -notmatch "(?m)^[├└]── $([regex]::Escape($dep))\b") { throw "nle-core is missing $dep" }
           }
           foreach ($forbidden in @("egui", "wgpu", "tokio", "reqwest")) {
             if ($tree -match "(?m)^\s*[├└].*\b$forbidden\b") { throw "nle-core must not depend on $forbidden" }
           }
-          cargo tree -i openssl-sys --prefix none
+          cargo tree -i openssl-sys --prefix none --color never
           if ($LASTEXITCODE -eq 0) { throw "openssl-sys must be absent" }
           Write-Host "openssl-sys absent; nle-core dependency guardrail passed"
 
