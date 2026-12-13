@@ -3,7 +3,7 @@
 // Pass 1 (`cs_idct`, @workgroup_size(8, 8, 1)):
 //   Dispatched with (mb_width * 8, mb_height, 1) workgroups.
 //   Each workgroup decodes one 8x8 block (blk_in_mb: 0..3 = Y TL/TR/BL/BR, 4..5 = U T/B, 6..7 = V T/B),
-//   performs dequantization + separable 2D orthonormal IDCT in shared memory, and writes
+//   performs dequantization + a separable 1D even/odd butterfly IDCT in shared memory, and writes
 //   clamped 10-bit spatial samples (0..1023) into race-free `decoded_yuv` (1 u32 per sample).
 //
 // Pass 2 (`cs_yuv422_to_rgba`, @workgroup_size(16, 16, 1)):
@@ -97,22 +97,36 @@ fn cs_idct(
     shared_block[k] = f32(coeff_i32) * qmat_val * qscale * 0.25;
     workgroupBarrier();
 
-    // Row pass: 1D IDCT across u = 0..7 for row v = ly -> spatial x = lx
-    var row_sum: f32 = 0.0;
+    // Separable 1D even/odd butterfly. Row v = ly, spatial x = lx.
     let row_base = ly * 8u;
-    for (var u: u32 = 0u; u < 8u; u = u + 1u) {
-        row_sum = row_sum + shared_block[row_base + u] * COS_TABLE[u * 8u + lx];
-    }
+    let row_sum = idct8_at(
+        shared_block[row_base],
+        shared_block[row_base + 1u],
+        shared_block[row_base + 2u],
+        shared_block[row_base + 3u],
+        shared_block[row_base + 4u],
+        shared_block[row_base + 5u],
+        shared_block[row_base + 6u],
+        shared_block[row_base + 7u],
+        lx,
+    );
     workgroupBarrier();
 
     shared_block[k] = row_sum;
     workgroupBarrier();
 
-    // Column pass: 1D IDCT across v = 0..7 for col x = lx -> spatial y = ly
-    var col_sum: f32 = 0.0;
-    for (var v: u32 = 0u; v < 8u; v = v + 1u) {
-        col_sum = col_sum + shared_block[v * 8u + lx] * COS_TABLE[v * 8u + ly];
-    }
+    // Column butterfly. Frequency row v, spatial y = ly.
+    let col_sum = idct8_at(
+        shared_block[lx],
+        shared_block[8u + lx],
+        shared_block[16u + lx],
+        shared_block[24u + lx],
+        shared_block[32u + lx],
+        shared_block[40u + lx],
+        shared_block[48u + lx],
+        shared_block[56u + lx],
+        ly,
+    );
     let sample10 = u32(round(clamp(col_sum + 512.0, 0.0, 1023.0)));
 
     let y_stride = params.mb_width * 16u;
@@ -211,3 +225,43 @@ fn cs_yuv422_to_rgba(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rgb = convert10_prores(y10, cb10, cr10);
     textureStore(out_tex, vec2<i32>(i32(px), i32(py)), vec4<f32>(rgb, 1.0));
 }
+
+// Separable 1D even/odd butterfly. Matches the cosine matrix to well under 1 LSB.
+fn idct8_at(a0: f32, a1: f32, a2: f32, a3: f32, a4: f32, a5: f32, a6: f32, a7: f32, n: u32) -> f32 {
+    let half = 0.5;
+    let c1 = 0.9807852804032304;
+    let c2 = 0.9238795325112867;
+    let c3 = 0.8314696123025452;
+    let c4 = 0.7071067811865476;
+    let c5 = 0.5555702330196022;
+    let c6 = 0.3826834323650898;
+    let c7 = 0.19509032201612825;
+    let b0 = a0 * c4 * half;
+    let b1 = a1 * half;
+    let b2 = a2 * half;
+    let b3 = a3 * half;
+    let b4 = a4 * half;
+    let b5 = a5 * half;
+    let b6 = a6 * half;
+    let b7 = a7 * half;
+    var ev: f32;
+    var od: f32;
+    if (n == 0u || n == 7u) {
+        ev = b0 + b2 * c2 + b4 * c4 + b6 * c6;
+        od = b1 * c1 + b3 * c3 + b5 * c5 + b7 * c7;
+    } else if (n == 1u || n == 6u) {
+        ev = b0 + b2 * c6 - b4 * c4 - b6 * c2;
+        od = b1 * c3 - b3 * c7 - b5 * c1 - b7 * c5;
+    } else if (n == 2u || n == 5u) {
+        ev = b0 - b2 * c6 - b4 * c4 + b6 * c2;
+        od = b1 * c5 - b3 * c1 + b5 * c7 + b7 * c3;
+    } else {
+        ev = b0 - b2 * c2 + b4 * c4 - b6 * c6;
+        od = b1 * c7 - b3 * c5 + b5 * c3 - b7 * c1;
+    }
+    if (n < 4u) {
+        return ev + od;
+    }
+    return ev - od;
+}
+
