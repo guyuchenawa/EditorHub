@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "IDLE",
-    "current_spec":  "EH-RENDER-MODERN-001 / EH-RENDER-UI-001 / EH-RENDER-BENCH-P25",
-    "current_step":  "EH-RENDER-MODERN-001 + EH-RENDER-UI-001 + EH-RENDER-BENCH-P25 全部合入 main 并验证通过（nle-render 26/26 零警告、cargo check --release -p nle-app 零警告、C11 ABI/零 OpenSSL/零 Liquid Glass/\u003c400MB 红线全绿）",
+    "status":  "RUNNING",
+    "current_spec":  "Phase 2 + CURSOR_10",
+    "current_step":  "NativeMfDecoder (71e7e66) committed; CURSOR_10 dispatched via Agent Hub",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "04eb7a274d629acaf54f38a544e7a55bc5d18e8a",
-    "last_heartbeat_utc":  "2026-12-13T05:00:25Z",
+    "last_checkpoint_commit":  "71e7e668612e0cad1035461774ec56f5094759ae",
+    "last_heartbeat_utc":  "2026-12-13T10:11:13Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "用户可直接运行 cargo run --release -p nle-app 实机体验 4K 零读回 GPU 预览（支持 Full / 1/2 / 1/4 分辨率切换）"
+    "next_exact_action":  "Merge cursor-partner HANDOFF for CURSOR_10 (prores_idct.wgsl optimization + --native-mf bench)"
 }

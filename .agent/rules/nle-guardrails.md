@@ -105,7 +105,7 @@ This repository permanently enforces a dual-IDE collaborative engineering model 
 - Root **`PROGRESS.md`** and **`HANDOFF_STATE.json`** are owned exclusively by the current **`active_lead`**. When `cursor-partner` finishes a spec, it commits on `feat/cursor-collab` and reports via structured Agent Hub message; `active_lead` merges, verifies all dual-language gates, and checks off `PROGRESS.md`.
 
 ### 6.3 Cross-Agent Communication Protocol & 4-Round Circuit Breaker
-- All coordination MUST go through **`gilbarbara/agent-hub-mcp`** (no small talk, no fabricated peer replies).
+- All coordination and **all task dispatches (`ASSIGN` / `HANDOFF` / `DEFECT` / `APPROVED` / `ESCALATE`) to `cursor-partner` MUST go through `gilbarbara/agent-hub-mcp` (`http://127.0.0.1:3737/mcp`)** (never `cursor-bridge` alone; no small talk, no fabricated peer replies).
 - Every structured message MUST include:
   - `task_id`
   - `type`: `ASSIGN | HANDOFF | DEFECT | APPROVED | FAILOVER_HANDOFF | ESCALATE`
