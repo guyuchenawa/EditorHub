@@ -728,9 +728,25 @@ impl GpuRenderEngine {
         self.queue.on_submitted_work_done(move || {
             let _ = tx.send(());
         });
-        self.device.poll(wgpu::Maintain::Wait);
-        rx.recv()
-            .map_err(|_| RenderError::Gpu("submitted-work callback was not invoked".into()))?;
+        loop {
+            let status = self.device.poll(wgpu::Maintain::Wait);
+            match rx.try_recv() {
+                Ok(()) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    return Err(RenderError::Gpu(
+                        "submitted-work callback was not invoked".into(),
+                    ));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if matches!(status, wgpu::MaintainResult::SubmissionQueueEmpty) {
+                        rx.recv().map_err(|_| {
+                            RenderError::Gpu("submitted-work callback was not invoked".into())
+                        })?;
+                        break;
+                    }
+                }
+            }
+        }
         let wait_ms = started.elapsed().as_secs_f32() * 1000.0;
         let timestamp_ms = self.take_timestamp_ms();
         Ok(GpuTiming {
@@ -2479,7 +2495,14 @@ impl GpuRenderEngine {
             encoder.copy_buffer_to_buffer(&ts.resolve, 0, &ts.read, 0, 16);
         }
         self.queue.submit(Some(encoder.finish()));
-        self.device.poll(wgpu::Maintain::Poll);
+        if self.software {
+            // Keep software rasterizers (Windows WARP / Mesa Lavapipe) from queuing
+            // multi-frame 4K backlogs that trip wgpu's 6.3s Queue::drop timeout or
+            // 8s readback polling deadline. Hardware GPUs stay non-blocking.
+            self.device.poll(wgpu::Maintain::Wait);
+        } else {
+            self.device.poll(wgpu::Maintain::Poll);
+        }
         if let Some(id) = scale_temp {
             self.pool.release(id);
         }
@@ -2591,6 +2614,21 @@ impl GpuRenderEngine {
             draw_pass(encoder, pipeline, bg, view, offset, false);
         }
         Ok(dest)
+    }
+}
+
+impl Drop for GpuRenderEngine {
+    fn drop(&mut self) {
+        // Drain queued GPU work before wgpu::Queue::drop runs its fixed 6.3s
+        // backoff, which otherwise panics on slow software adapters.
+        for _ in 0..5 {
+            if matches!(
+                self.device.poll(wgpu::Maintain::Wait),
+                wgpu::MaintainResult::SubmissionQueueEmpty
+            ) {
+                break;
+            }
+        }
     }
 }
 
