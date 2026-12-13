@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "RUNNING",
-    "current_spec":  "EH-RENDER-MODERN-001 / EH-RENDER-UI-001",
-    "current_step":  "Merged feat/cursor-collab (P1+P2+P2.5) and wired zero-readback GpuRenderEngine into nle-app \u0026 nle-ui preview/export (all tests + CTest + C11 ABI + headless-smoke PASS)",
+    "status":  "IDLE",
+    "current_spec":  "EH-RENDER-MODERN-001 / EH-RENDER-UI-001 / EH-RENDER-BENCH-P25",
+    "current_step":  "EH-RENDER-MODERN-001 + EH-RENDER-UI-001 + EH-RENDER-BENCH-P25 全部合入 main 并验证通过（nle-render 26/26 零警告、cargo check --release -p nle-app 零警告、C11 ABI/零 OpenSSL/零 Liquid Glass/\u003c400MB 红线全绿）",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "2165701681f868a2c86a1b893bbb62cd303c5229",
-    "last_heartbeat_utc":  "2026-12-13T04:48:24Z",
+    "last_checkpoint_commit":  "04eb7a274d629acaf54f38a544e7a55bc5d18e8a",
+    "last_heartbeat_utc":  "2026-12-13T05:00:25Z",
     "lease_timeout_minutes":  10,
     "handoff_reason":  null,
-    "next_exact_action":  "Await cursor-partner HANDOFF for EH-RENDER-BENCH-P25 (4K matrix bench + P2.5 regression tests + CI check) and integrate"
+    "next_exact_action":  "用户可直接运行 cargo run --release -p nle-app 实机体验 4K 零读回 GPU 预览（支持 Full / 1/2 / 1/4 分辨率切换）"
 }
