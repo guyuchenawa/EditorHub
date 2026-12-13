@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "HANDOFF_REQUESTED",
+    "status":  "IDLE",
     "current_spec":  "EH-RENDER-MODERN-001 (P0)",
-    "current_step":  "P0 persistent NV12 decode \u0026 single-submit GPU pass committed (eac6e1f); manual handoff to desktop Antigravity App for full Release build \u0026 4K re-bench",
+    "current_step":  "P0 Release build, CTest (9/9), vram_4k_steady (1/1) & 4K real_media_bench (83.50x speedup) verified",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "eac6e1f5cda07ff316265fd07d9393dc4ebd2045",
-    "last_heartbeat_utc":  "2026-12-13T01:39:12Z",
+    "last_checkpoint_commit":  "2e1167a",
+    "last_heartbeat_utc":  "2026-12-13T02:12:00Z",
     "lease_timeout_minutes":  10,
-    "handoff_reason":  "MANUAL_HANDOFF",
-    "next_exact_action":  "In desktop Antigravity App (D:\\editor, branch main): $env:PATH = \"D:\\editor\\.ffmpeg\\bin;$env:PATH\"; cmake --build D:\\editor\\cpp\\nle-engine\\build --config Release; ctest --test-dir D:\\editor\\cpp\\nle-engine\\build --output-on-failure; cargo build --release -p nle-app; cargo run --release --example real_media_bench -p nle-render -- --input D:\\ysjfvpa\\4k59.94fps.mov --frames 120 --warmup 10 --layers 4 --blur"
+    "handoff_reason":  "NONE",
+    "next_exact_action":  "All P0 Release & 4K benchmark gates passed; ready for next feature or optimization."
 }
