@@ -69,6 +69,14 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          foreach ($path in @(
+            "crates/nle-render/tests/bench_p25.rs",
+            "crates/nle-render/tests/vram_4k_steady.rs",
+            "crates/nle-render/tests/p1_p2_preview.rs"
+          )) {
+            if (-not (Test-Path $path)) { throw "render regression missing: $path" }
+          }
+          cargo test -p nle-render --target x86_64-pc-windows-gnu
           cargo test --workspace --target x86_64-pc-windows-gnu
 
       - name: Headless smoke
