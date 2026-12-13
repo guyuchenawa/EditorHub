@@ -225,3 +225,29 @@ Reviewed handoff `4bad458`. This pass stays inside `crates/nle-render` and `docs
 - `flush_delayed_readback` drains the last in-flight copies. `real_media_bench` accepts `--scale`, `--scale-filter`, and `--async-readback`.
 
 `cargo test -p nle-render` passed again, including the four-layer gray check, the Lanczos reuse check, and the P010 check. `cargo check -p nle-render --example real_media_bench` finished with no warnings.
+
+## EH-RENDER-BENCH-P25 — Release preview matrix
+
+Auditor: `cursor-partner`. Write scope for this pass is `docs/AUDIT_REPORT.md`, `crates/nle-render/tests/`, and `.github/workflows/ci.yml`. `crates/nle-render/src/` was not edited.
+
+Release `real_media_bench`, 2 warmup + 8 measured frames, 4 layers, blur. Clip `D:\ysjfvpa\4k59.94fps.mov` is 3840×2160, 60000/1001, ProRes, `decode_backend=software`, `decode_threads=0`. This is a short matrix, not a replacement of the 120-frame row above. CPU composite stays on the full raster, so the CPU column does not change with `--scale`.
+
+| Clip | Scale | Filter | Readback | GPU decode | Upload | GPU wait | Timestamp | Readback ms | GPU total | Sustained fps | Active VRAM |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 59.94 | Full | Bilinear | sync | 14.722 | 1.357 | 39.116 | 30.515 | 38.538 | 93.733 | 21.12 | 233.35 |
+| 59.94 | Half | Bilinear | sync | 22.745 | 1.471 | 24.871 | 16.340 | 11.861 | 60.948 | 42.85 | 90.97 |
+| 59.94 | Quarter | Bilinear | sync | 25.356 | 1.542 | 23.554 | 14.930 | 3.750 | 54.202 | 60.35 | 55.37 |
+| 59.94 | Full | Bicubic | sync | 60.737 | 1.906 | 56.593 | 36.406 | 73.465 | 192.701 | 15.57 | 233.35 |
+| 59.94 | Half | Bicubic | sync | 21.359 | 1.530 | 25.863 | 17.261 | 11.257 | 60.009 | 41.81 | 90.97 |
+| 59.94 | Quarter | Bicubic | sync | 25.669 | 1.561 | 18.606 | 10.110 | 3.713 | 49.549 | 58.13 | 55.37 |
+| 59.94 | Full | Lanczos | sync | 17.741 | 1.313 | 47.893 | 39.315 | 40.964 | 107.911 | 17.53 | 233.35 |
+| 59.94 | Half | Lanczos | sync | 26.103 | 1.966 | 24.325 | 15.739 | 14.318 | 66.712 | 38.26 | 90.97 |
+| 59.94 | Quarter | Lanczos | sync | 20.691 | 1.450 | 22.885 | 14.270 | 3.319 | 48.345 | 49.18 | 55.37 |
+| 59.94 | Full | Bilinear | async | 19.010 | 1.563 | 40.050 | 30.556 | 11.760 | 72.382 | 20.78 | 233.35 |
+| 59.94 | Half | Bilinear | async | 21.132 | 1.468 | 21.363 | 12.856 | 3.599 | 47.563 | 49.68 | 90.97 |
+
+`4k119.88fps .mov` is a separate clip (3840×2160, 120000/1001, ProRes, software decode). It is not folded into the 59.94 rows. Half, bilinear, sync readback: GPU decode 17.177, upload 1.392, wait 25.096, timestamp 16.514, readback 10.930, total 54.595, sustained 42.74 fps, active VRAM 90.97 MB. Evictions were 0 on every row. Async runs flushed 2 delayed frames.
+
+Half-resolution bilinear shading (16.340 ms) is inside a 16.68 ms shade budget. The synced frame still includes wait and readback, so the full sync total is 60.948 ms. Quarter bilinear sustained pipeline reached 60.35 fps. Full-frame bicubic and Lanczos shading (36.406 ms and 39.315 ms) are slower than bilinear at 4K. Upload stays near 1.5 ms after the P0 NV12 path.
+
+Regressions in `crates/nle-render/tests/bench_p25.rs`: delayed readback returns every staged frame, SDR `ToneMapMode` stays neutral and monotonic, and separable Bicubic/Lanczos at 3840×2160 keep evictions at 0 with no texture growth after warmup. `.github/workflows/ci.yml` requires those test files, runs `cargo test -p nle-render`, and keeps the C11 `-Werror`, `openssl-sys`, and `nle-core` dependency gates.
