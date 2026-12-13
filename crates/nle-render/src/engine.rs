@@ -109,6 +109,13 @@ pub struct YuvFrame<'a> {
     pub c2: &'a [u8],
 }
 
+/// Wall time spent inside `wait_idle`, plus an optional hardware timestamp delta.
+#[derive(Debug, Clone, Copy)]
+pub struct GpuTiming {
+    pub wait_ms: f32,
+    pub timestamp_ms: Option<f32>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct FrameStats {
     pub skipped: bool,
@@ -122,6 +129,28 @@ pub struct FrameStats {
     pub active_vram_mb: f32,
     pub evictions: u64,
     pub binding_rebuilds: u64,
+}
+
+struct TimestampKit {
+    query: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+    period: f32,
+}
+
+struct Nv12Slot {
+    width: u32,
+    height: u32,
+    y: PooledTextureId,
+    uv: PooledTextureId,
+    rgba: PooledTextureId,
+    bg: wgpu::BindGroup,
+}
+
+struct RgbaSlot {
+    width: u32,
+    height: u32,
+    rgba: PooledTextureId,
 }
 
 struct SceneBindings {
@@ -152,7 +181,13 @@ pub struct GpuRenderEngine {
     pool: WgpuTexturePool,
     sizes: HashMap<PooledTextureId, (u32, u32)>,
     sources: Option<[PooledTextureId; 4]>,
+    sources_external: bool,
     scene_size: Option<(u32, u32)>,
+    held_transients: Option<[PooledTextureId; 4]>,
+    nv12_slots: [Option<Nv12Slot>; 4],
+    rgba_slots: [Option<RgbaSlot>; 4],
+    timestamps: Option<TimestampKit>,
+    timestamp_supported: bool,
     binding_rebuilds: u64,
     adapter_name: String,
     software: bool,
@@ -170,8 +205,13 @@ impl GpuRenderEngine {
         let adapter = request_adapter(&instance)?;
         let info = adapter.get_info();
         let software = is_software(&info);
-        let (device, queue) = open_device(&adapter)?;
+        let (device, queue, timestamp_supported) = open_device(&adapter)?;
         let device = Arc::new(device);
+        let timestamps = if timestamp_supported {
+            Some(TimestampKit::new(&device, &queue))
+        } else {
+            None
+        };
         let max_texture_2d = device.limits().max_texture_dimension_2d;
         let pipelines = PipelineCache::new(Arc::clone(&device)).map_err(RenderError::Gpu)?;
         let pool = WgpuTexturePool::new(Arc::clone(&device), budget_bytes);
@@ -297,7 +337,13 @@ impl GpuRenderEngine {
             pool,
             sizes: HashMap::new(),
             sources: None,
+            sources_external: false,
             scene_size: None,
+            held_transients: None,
+            nv12_slots: [None, None, None, None],
+            rgba_slots: [None, None, None, None],
+            timestamps,
+            timestamp_supported,
             binding_rebuilds: 0,
             adapter_name: format!("{} / {:?}", info.name, info.backend),
             software,
@@ -343,6 +389,210 @@ impl GpuRenderEngine {
         self.pipelines.warmup().map_err(RenderError::Gpu)
     }
 
+    pub fn timestamp_supported(&self) -> bool {
+        self.timestamp_supported
+    }
+
+    /// Blocks until the GPU finishes every submission already queued.
+    /// Uses `on_submitted_work_done` together with `Maintain::Wait`.
+    pub fn wait_idle(&mut self) -> Result<GpuTiming, RenderError> {
+        let started = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.queue.on_submitted_work_done(move || {
+            let _ = tx.send(());
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv()
+            .map_err(|_| RenderError::Gpu("submitted-work callback was not invoked".into()))?;
+        let wait_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let timestamp_ms = self.take_timestamp_ms();
+        Ok(GpuTiming {
+            wait_ms,
+            timestamp_ms,
+        })
+    }
+
+    /// Uploads one RGBA8 frame into a reusable slot. After the first frame of a given size,
+    /// this only calls `queue.write_texture`.
+    pub fn upload_rgba_frame(
+        &mut self,
+        slot: usize,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<PooledTextureId, RenderError> {
+        if slot >= 4 || width == 0 || height == 0 {
+            return Err(RenderError::InvalidDimensions(width, height));
+        }
+        let need = (width as usize)
+            .saturating_mul(height as usize)
+            .saturating_mul(4);
+        if pixels.len() < need {
+            return Err(RenderError::Gpu("rgba upload is short".into()));
+        }
+        let id = if let Some(existing) = &self.rgba_slots[slot] {
+            if existing.width == width && existing.height == height {
+                existing.rgba
+            } else {
+                let old = self.rgba_slots[slot].take().unwrap();
+                self.pool.release(old.rgba);
+                self.sizes.remove(&old.rgba);
+                self.alloc_rgba_slot(slot, width, height)?
+            }
+        } else {
+            self.alloc_rgba_slot(slot, width, height)?
+        };
+        self.queue.write_texture(
+            copy_tex(self.pool.texture(id), 0, 0),
+            &pixels[..need],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width.saturating_mul(4)),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Uploads NV12 planes and resolves them to a reusable RGBA target through `yuv_to_rgba.wgsl`.
+    pub fn upload_nv12_frame(
+        &mut self,
+        slot: usize,
+        width: u32,
+        height: u32,
+        matrix: YuvMatrix,
+        range: YuvRange,
+        y_plane: &[u8],
+        uv_plane: &[u8],
+    ) -> Result<PooledTextureId, RenderError> {
+        if slot >= 4 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+            return Err(RenderError::InvalidDimensions(width, height));
+        }
+        let half_w = width / 2;
+        let half_h = height / 2;
+        if y_plane.len() < (width as usize) * (height as usize)
+            || uv_plane.len() < (half_w as usize) * (half_h as usize) * 2
+        {
+            return Err(RenderError::Gpu("nv12 plane is short".into()));
+        }
+        self.ensure_nv12_slot(slot, width, height)?;
+        let (y_id, uv_id, rgba_id) = {
+            let stored = self.nv12_slots[slot].as_ref().unwrap();
+            (stored.y, stored.uv, stored.rgba)
+        };
+        self.queue.write_texture(
+            copy_tex(self.pool.texture(y_id), 0, 0),
+            &y_plane[..(width as usize) * (height as usize)],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.write_texture(
+            copy_tex(self.pool.texture(uv_id), 0, 0),
+            &uv_plane[..(half_w as usize) * (half_h as usize) * 2],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(half_w * 2),
+                rows_per_image: Some(half_h),
+            },
+            wgpu::Extent3d {
+                width: half_w,
+                height: half_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let uniform = YuvUniform {
+            flags: [matrix as u32, range as u32, 0, 0],
+        };
+        let queue = self.queue.clone();
+        let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
+        let pipeline = self
+            .pipelines
+            .ensure_yuv_nv12()
+            .map_err(RenderError::Gpu)?;
+        let bg = &self.nv12_slots[slot].as_ref().unwrap().bg;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("nle-nv12-upload"),
+            });
+        draw_pass(
+            &mut encoder,
+            pipeline,
+            bg,
+            self.pool.view(rgba_id),
+            offset,
+            true,
+        );
+        self.queue.submit(Some(encoder.finish()));
+        self.device.poll(wgpu::Maintain::Poll);
+        Ok(rgba_id)
+    }
+
+    /// Composites externally uploaded layer textures. The returned id stays valid until the next
+    /// `render_external_layers` or `render_layers` call.
+    pub fn render_external_layers(
+        &mut self,
+        width: u32,
+        height: u32,
+        sources: &[PooledTextureId],
+        params: &[LayerParams],
+        blur: bool,
+    ) -> Result<PooledTextureId, RenderError> {
+        if sources.is_empty() || sources.len() > 4 || params.is_empty() || width == 0 || height == 0
+        {
+            return Err(RenderError::InvalidDimensions(width, height));
+        }
+        let mut padded_src = [sources[0]; 4];
+        for (index, id) in sources.iter().take(4).enumerate() {
+            padded_src[index] = *id;
+        }
+        let mut padded_params = [LayerParams::default(); 4];
+        for (index, param) in params.iter().take(4).enumerate() {
+            padded_params[index] = *param;
+        }
+        for param in padded_params.iter_mut().skip(sources.len().min(params.len())) {
+            param.opacity = 0.0;
+        }
+        if self.scene_size != Some((width, height)) || !self.sources_external {
+            self.drop_scene();
+            self.sources_external = true;
+            self.scene_size = Some((width, height));
+        }
+        if self.sources != Some(padded_src) {
+            self.sources = Some(padded_src);
+            self.bindings = None;
+        }
+        if let Some(previous) = self.held_transients.take() {
+            self.release_transients(previous);
+        }
+        let ids = self.acquire_transients(width, height);
+        let known = self
+            .bindings
+            .as_ref()
+            .map(|bindings| bindings.transient_ids)
+            == Some(ids);
+        if !known {
+            self.bindings = Some(self.make_bindings(ids));
+            self.binding_rebuilds += 1;
+        }
+        self.encode_frame(width, height, &padded_params, blur, ids, blur)?;
+        self.held_transients = Some(ids);
+        Ok(if blur { ids[0] } else { ids[1] })
+    }
+
     pub fn render_layers(
         &mut self,
         width: u32,
@@ -354,6 +604,9 @@ impl GpuRenderEngine {
         self.warmup()?;
         if width == 0 || height == 0 || width > self.max_texture_2d || height > self.max_texture_2d {
             return Err(RenderError::InvalidDimensions(width, height));
+        }
+        if let Some(previous) = self.held_transients.take() {
+            self.release_transients(previous);
         }
         let hash = hash_layers(width, height, layers, blur);
         if self.frame_cache.observe(hash) {
@@ -370,7 +623,7 @@ impl GpuRenderEngine {
             self.bindings = Some(self.make_bindings(ids));
             self.binding_rebuilds += 1;
         }
-        let encoded = self.encode_frame(width, height, layers, blur, ids);
+        let encoded = self.encode_frame(width, height, layers, blur, ids, false);
         self.release_transients(ids);
         encoded?;
         let passes = if blur { 7 } else { 4 };
@@ -720,7 +973,8 @@ impl GpuRenderEngine {
     }
 
     fn ensure_scene(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
-        if self.scene_size == Some((width, height)) && self.sources.is_some() {
+        if self.scene_size == Some((width, height)) && self.sources.is_some() && !self.sources_external
+        {
             return Ok(());
         }
         self.drop_scene();
@@ -737,17 +991,23 @@ impl GpuRenderEngine {
             sources[index] = id;
         }
         self.sources = Some(sources);
+        self.sources_external = false;
         self.scene_size = Some((width, height));
         self.bindings = None;
         Ok(())
     }
 
     fn drop_scene(&mut self) {
-        if let Some(sources) = self.sources.take() {
-            for id in sources {
-                self.pool.release(id);
+        if !self.sources_external {
+            if let Some(sources) = self.sources.take() {
+                for id in sources {
+                    self.pool.release(id);
+                }
             }
+        } else {
+            self.sources = None;
         }
+        self.sources_external = false;
         self.bindings = None;
         self.scene_size = None;
         self.pool.evict_all_free();
@@ -783,6 +1043,117 @@ impl GpuRenderEngine {
             self.pool.acquire(half, TEXTURE_USAGE_TARGET),
             self.pool.acquire(half, TEXTURE_USAGE_TARGET),
         ]
+    }
+
+    fn alloc_rgba_slot(
+        &mut self,
+        slot: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<PooledTextureId, RenderError> {
+        let id = self
+            .pool
+            .acquire(rgba_desc(width, height), TEXTURE_USAGE_TARGET);
+        self.sizes.insert(id, (width, height));
+        self.rgba_slots[slot] = Some(RgbaSlot {
+            width,
+            height,
+            rgba: id,
+        });
+        Ok(id)
+    }
+
+    fn ensure_nv12_slot(&mut self, slot: usize, width: u32, height: u32) -> Result<(), RenderError> {
+        if let Some(existing) = &self.nv12_slots[slot] {
+            if existing.width == width && existing.height == height {
+                return Ok(());
+            }
+        }
+        if let Some(old) = self.nv12_slots[slot].take() {
+            self.pool.release(old.y);
+            self.pool.release(old.uv);
+            self.pool.release(old.rgba);
+            self.sizes.remove(&old.rgba);
+        }
+        let half_w = width / 2;
+        let half_h = height / 2;
+        let y = self.pool.acquire(
+            TextureDescriptor {
+                width,
+                height,
+                format: TextureFormat::R8Unorm,
+            },
+            USAGE_PLANE,
+        );
+        let uv = self.pool.acquire(
+            TextureDescriptor {
+                width: half_w,
+                height: half_h,
+                format: TextureFormat::Rg8Unorm,
+            },
+            USAGE_PLANE,
+        );
+        let rgba = self
+            .pool
+            .acquire(rgba_desc(width, height), TEXTURE_USAGE_TARGET);
+        self.sizes.insert(rgba, (width, height));
+        self.warmup()?;
+        let layout = self.pipelines.yuv_layout().clone();
+        let ring = self.pipelines.ring().clone();
+        let stride = self.pipelines.stride();
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("nv12-slot"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(self.pool.view(y)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(self.pool.view(uv)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.dummy_r8_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform_binding(&ring, stride),
+                },
+            ],
+        });
+        self.nv12_slots[slot] = Some(Nv12Slot {
+            width,
+            height,
+            y,
+            uv,
+            rgba,
+            bg,
+        });
+        Ok(())
+    }
+
+    fn take_timestamp_ms(&mut self) -> Option<f32> {
+        let ts = self.timestamps.as_ref()?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        ts.read.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = tx.send(result);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return None;
+        }
+        let period = ts.period;
+        let mapped = ts.read.slice(..).get_mapped_range();
+        let start = u64::from_le_bytes(mapped[0..8].try_into().ok()?);
+        let end = u64::from_le_bytes(mapped[8..16].try_into().ok()?);
+        drop(mapped);
+        ts.read.unmap();
+        if end < start {
+            return None;
+        }
+        Some((end - start) as f32 * period / 1_000_000.0)
     }
 
     fn release_transients(&mut self, ids: [PooledTextureId; 4]) {
@@ -865,6 +1236,7 @@ impl GpuRenderEngine {
         layers: &[LayerParams; 4],
         blur: bool,
         ids: [PooledTextureId; 4],
+        upsample_blur: bool,
     ) -> Result<(), RenderError> {
         let queue = self.queue.clone();
         let mut encoder = self
@@ -872,6 +1244,9 @@ impl GpuRenderEngine {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("nle-frame"),
             });
+        if let Some(ts) = &self.timestamps {
+            encoder.write_timestamp(&ts.query, 0);
+        }
         let dest = [ids[0], ids[1], ids[0], ids[1]];
         for (index, layer) in layers.iter().enumerate() {
             let uniform = uber_from(layer);
@@ -906,6 +1281,22 @@ impl GpuRenderEngine {
                 };
                 draw_pass(&mut encoder, pipeline, bg, view, offset, false);
             }
+            if upsample_blur {
+                let uniform = FxUniform {
+                    params: [0.0, 0.0, 0.0, 0.0],
+                    extra: [0.0; 4],
+                };
+                let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
+                let pipeline = self.pipelines.ensure_blur().map_err(RenderError::Gpu)?;
+                let view = self.pool.view(ids[0]);
+                let bg = &self.bindings.as_ref().unwrap().blur_h_bg;
+                draw_pass(&mut encoder, pipeline, bg, view, offset, false);
+            }
+        }
+        if let Some(ts) = &self.timestamps {
+            encoder.write_timestamp(&ts.query, 1);
+            encoder.resolve_query_set(&ts.query, 0..2, &ts.resolve, 0);
+            encoder.copy_buffer_to_buffer(&ts.resolve, 0, &ts.read, 0, 16);
         }
         self.queue.submit(Some(encoder.finish()));
         self.device.poll(wgpu::Maintain::Poll);
@@ -1029,6 +1420,34 @@ fn draw_pass(
     pass.draw(0..6, 0..1);
 }
 
+impl TimestampKit {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let query = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("nle-timestamps"),
+            ty: wgpu::QueryType::Timestamp,
+            count: 2,
+        });
+        let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nle-ts-resolve"),
+            size: 16,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nle-ts-read"),
+            size: 16,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Self {
+            query,
+            resolve,
+            read,
+            period: queue.get_timestamp_period(),
+        }
+    }
+}
+
 fn is_software(info: &wgpu::AdapterInfo) -> bool {
     let name = info.name.to_ascii_lowercase();
     info.device_type == wgpu::DeviceType::Cpu
@@ -1055,33 +1474,58 @@ fn request_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, RenderErr
     .ok_or_else(|| RenderError::GpuUnavailable("no wgpu adapter".into()))
 }
 
-fn open_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), RenderError> {
+fn open_device(
+    adapter: &wgpu::Adapter,
+) -> Result<(wgpu::Device, wgpu::Queue, bool), RenderError> {
+    let timestamp_features =
+        wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    let want_timestamps = adapter.features().contains(timestamp_features);
     let limits = adapter.limits();
-    match pollster::block_on(adapter.request_device(
+    let features = if want_timestamps {
+        timestamp_features
+    } else {
+        wgpu::Features::empty()
+    };
+    match request_device(adapter, features, limits.clone(), "nle-render") {
+        Ok(pair) => Ok((pair.0, pair.1, want_timestamps)),
+        Err(first) => {
+            if want_timestamps {
+                if let Ok(pair) =
+                    request_device(adapter, wgpu::Features::empty(), limits, "nle-render")
+                {
+                    return Ok((pair.0, pair.1, false));
+                }
+            }
+            let have = adapter.limits();
+            let mut downlevel = wgpu::Limits::downlevel_defaults();
+            downlevel.max_texture_dimension_2d = have.max_texture_dimension_2d.min(8192);
+            downlevel.max_buffer_size = have.max_buffer_size.min(256 * 1024 * 1024);
+            request_device(
+                adapter,
+                wgpu::Features::empty(),
+                downlevel,
+                "nle-render-downlevel",
+            )
+            .map(|(device, queue)| (device, queue, false))
+            .map_err(|err| RenderError::Gpu(format!("{first}; fallback: {err}")))
+        }
+    }
+}
+
+fn request_device(
+    adapter: &wgpu::Adapter,
+    features: wgpu::Features,
+    limits: wgpu::Limits,
+    label: &str,
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    pollster::block_on(adapter.request_device(
         &wgpu::DeviceDescriptor {
-            label: Some("nle-render"),
-            required_features: wgpu::Features::empty(),
+            label: Some(label),
+            required_features: features,
             required_limits: limits,
             memory_hints: wgpu::MemoryHints::MemoryUsage,
         },
         None,
-    )) {
-        Ok(pair) => Ok(pair),
-        Err(first) => {
-            let have = adapter.limits();
-            let mut limits = wgpu::Limits::downlevel_defaults();
-            limits.max_texture_dimension_2d = have.max_texture_dimension_2d.min(8192);
-            limits.max_buffer_size = have.max_buffer_size.min(256 * 1024 * 1024);
-            pollster::block_on(adapter.request_device(
-                &wgpu::DeviceDescriptor {
-                    label: Some("nle-render-downlevel"),
-                    required_features: wgpu::Features::empty(),
-                    required_limits: limits,
-                    memory_hints: wgpu::MemoryHints::MemoryUsage,
-                },
-                None,
-            ))
-            .map_err(|err| RenderError::Gpu(format!("{first}; fallback: {err}")))
-        }
-    }
+    ))
+    .map_err(|err| err.to_string())
 }

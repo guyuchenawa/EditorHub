@@ -12,5 +12,6 @@ pollster = "0.4"
 wgpu = { version = "24.0.5", default-features = false, features = ["wgsl", "dx12", "vulkan-portability", "metal"] }
 
 [dev-dependencies]
+nle-engine-ffi = { workspace = true }
 serde_json = { workspace = true }
 uuid = { workspace = true }

@@ -1594,6 +1594,7 @@ name = "nle-render"
 version = "1.0.1"
 dependencies = [
  "nle-core",
+ "nle-engine-ffi",
  "pollster",
  "serde_json",
  "thiserror 2.0.21",

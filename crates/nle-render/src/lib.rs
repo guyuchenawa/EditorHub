@@ -11,7 +11,7 @@ pub mod shaders;
 pub mod texture_pool;
 
 pub use engine::{
-    gpu_blend_index, FrameStats, GpuRenderEngine, LayerParams, YuvFrame, YuvLayout, YuvMatrix,
+    gpu_blend_index, FrameStats, GpuRenderEngine, GpuTiming, LayerParams, YuvFrame, YuvLayout, YuvMatrix,
     YuvRange, MASK_CROP, MASK_GRADE, MASK_LUT,
 };
 pub use frame_cache::{frame_state_hash, DirtyRect, FrameCache};
