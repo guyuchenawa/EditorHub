@@ -90,7 +90,9 @@ jobs:
           }
           cargo tree -i openssl-sys --prefix none --color never
           if ($LASTEXITCODE -eq 0) { throw "openssl-sys must be absent" }
+          $global:LASTEXITCODE = 0
           Write-Host "openssl-sys absent; nle-core dependency guardrail passed"
+          exit 0
 
       - name: cargo test --workspace
         shell: pwsh
