@@ -220,16 +220,13 @@ fn main() {
         println!("cargo:rustc-link-lib=mfreadwrite");
         println!("cargo:rustc-link-lib=mfuuid");
         println!("cargo:rustc-link-lib=d3d11");
+        println!("cargo:rustc-link-lib=ole32");
+        println!("cargo:rustc-link-lib=uuid");
     }
-    if miniaudio_enabled {
-        if target.contains("windows") {
-            println!("cargo:rustc-link-lib=ole32");
-            println!("cargo:rustc-link-lib=uuid");
-        } else if target.contains("linux") {
-            println!("cargo:rustc-link-lib=pthread");
-            println!("cargo:rustc-link-lib=dl");
-            println!("cargo:rustc-link-lib=m");
-        }
+    if miniaudio_enabled && target.contains("linux") {
+        println!("cargo:rustc-link-lib=pthread");
+        println!("cargo:rustc-link-lib=dl");
+        println!("cargo:rustc-link-lib=m");
     }
 
     // Link FFmpeg libraries ONLY when enabled and present; copy runtime DLLs for Windows cargo test/run
