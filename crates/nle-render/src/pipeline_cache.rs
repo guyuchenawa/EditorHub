@@ -33,6 +33,10 @@ pub(crate) struct FxUniform {
     pub extra: [f32; 4],
 }
 
+/// `flags`: `[matrix, range, bit_depth, 0]`
+/// - matrix: 0 = BT.601, 1 = BT.709, 2 = BT.2020
+/// - range: 0 = full, 1 = limited
+/// - bit_depth: 0 = 8-bit, 1 = 10-bit P010
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct YuvUniform {
@@ -64,6 +68,8 @@ pub(crate) struct PipelineCache {
     yuv_420: Option<wgpu::RenderPipeline>,
     present: Option<wgpu::RenderPipeline>,
     scale: Option<wgpu::RenderPipeline>,
+    scale_h: Option<wgpu::RenderPipeline>,
+    scale_v: Option<wgpu::RenderPipeline>,
     histogram: Option<wgpu::ComputePipeline>,
     working_format: wgpu::TextureFormat,
     ring: wgpu::Buffer,
@@ -142,6 +148,8 @@ impl PipelineCache {
             yuv_420: None,
             present: None,
             scale: None,
+            scale_h: None,
+            scale_v: None,
             histogram: None,
             working_format: wgpu::TextureFormat::Rgba8Unorm,
             ring,
@@ -167,6 +175,8 @@ impl PipelineCache {
         self.ensure_histogram()?;
         self.ensure_present()?;
         self.ensure_scale()?;
+        self.ensure_scale_horizontal()?;
+        self.ensure_scale_vertical()?;
         Ok(())
     }
 
@@ -369,6 +379,28 @@ impl PipelineCache {
         Ok(self.scale.as_ref().unwrap())
     }
 
+    pub(crate) fn ensure_scale_horizontal(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        if self.scale_h.is_none() {
+            let layout = self.single_layout.clone();
+            let format = self.working_format;
+            let pipeline =
+                self.build_render("scale-h", FX_SCALE_WGSL, "fs_horizontal", &layout, format)?;
+            self.scale_h = Some(pipeline);
+        }
+        Ok(self.scale_h.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_scale_vertical(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        if self.scale_v.is_none() {
+            let layout = self.single_layout.clone();
+            let format = self.working_format;
+            let pipeline =
+                self.build_render("scale-v", FX_SCALE_WGSL, "fs_vertical", &layout, format)?;
+            self.scale_v = Some(pipeline);
+        }
+        Ok(self.scale_v.as_ref().unwrap())
+    }
+
     fn shader(&self, label: &str, source: &str) -> Result<wgpu::ShaderModule, String> {
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -517,40 +549,16 @@ fn transition_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 fn yuv_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    // 0 Y, 1 C1 (NV12 UV or 420 U), 2 C2 (420 V or dummy R8), 3 linear sampler, 4 uniform.
+    // Filterable float covers R8Unorm/Rg8Unorm and R16Unorm/Rg16Unorm so chroma can bilinear-sample.
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("yuv-bgl"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            uniform_entry(3, YUV_SIZE, wgpu::ShaderStages::FRAGMENT),
+            tex_entry(0, wgpu::TextureViewDimension::D2, true),
+            tex_entry(1, wgpu::TextureViewDimension::D2, true),
+            tex_entry(2, wgpu::TextureViewDimension::D2, true),
+            sampler_entry(3, true),
+            uniform_entry(4, YUV_SIZE, wgpu::ShaderStages::FRAGMENT),
         ],
     })
 }

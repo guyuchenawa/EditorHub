@@ -15,6 +15,10 @@ pub enum TextureFormat {
     Rgba16Float,
     R8Unorm,
     Rg8Unorm,
+    /// P010 luma. 10 bits live in the high bits of the uint16; unorm16 ≈ code/1023.
+    R16Unorm,
+    /// P010 interleaved chroma (NV12). Same high-bit packing as [`Self::R16Unorm`].
+    Rg16Unorm,
 }
 
 impl TextureFormat {
@@ -24,6 +28,8 @@ impl TextureFormat {
             Self::Rgba16Float => 8,
             Self::R8Unorm => 1,
             Self::Rg8Unorm => 2,
+            Self::R16Unorm => 2,
+            Self::Rg16Unorm => 4,
         }
     }
 }
@@ -299,6 +305,8 @@ fn wgpu_format(format: TextureFormat) -> wgpu::TextureFormat {
         TextureFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
         TextureFormat::R8Unorm => wgpu::TextureFormat::R8Unorm,
         TextureFormat::Rg8Unorm => wgpu::TextureFormat::Rg8Unorm,
+        TextureFormat::R16Unorm => wgpu::TextureFormat::R16Unorm,
+        TextureFormat::Rg16Unorm => wgpu::TextureFormat::Rg16Unorm,
     }
 }
 

@@ -100,6 +100,15 @@ pub enum ScaleFilter {
     Lanczos,
 }
 
+/// Display transform in the present pass. SDR stays on [`ToneMapMode::None`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToneMapMode {
+    #[default]
+    None = 0,
+    Aces = 1,
+    Reinhard = 2,
+}
+
 /// Optional passes wired to the precompiled FX shaders. Empty by default.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PostFx {
@@ -240,6 +249,7 @@ struct TimestampKit {
 struct Nv12Slot {
     width: u32,
     height: u32,
+    ten_bit: bool,
     y: PooledTextureId,
     uv: PooledTextureId,
     rgba: PooledTextureId,
@@ -251,6 +261,7 @@ struct PendingNv12Pass {
     slot: usize,
     matrix: YuvMatrix,
     range: YuvRange,
+    ten_bit: bool,
 }
 
 struct RgbaSlot {
@@ -302,7 +313,9 @@ pub struct GpuRenderEngine {
     linear_working: bool,
     render_scale: RenderScale,
     scale_filter: ScaleFilter,
+    tone_map: ToneMapMode,
     post_fx: PostFx,
+    p010_supported: bool,
     nv12_slots: [Option<Nv12Slot>; 4],
     pending_nv12: [Option<PendingNv12Pass>; 4],
     rgba_slots: [Option<RgbaSlot>; 4],
@@ -470,7 +483,9 @@ impl GpuRenderEngine {
             linear_working,
             render_scale: RenderScale::Full,
             scale_filter: ScaleFilter::Bilinear,
+            tone_map: ToneMapMode::None,
             post_fx: PostFx::default(),
+            p010_supported: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
             nv12_slots: [None, None, None, None],
             pending_nv12: [None, None, None, None],
             rgba_slots: [None, None, None, None],
@@ -511,6 +526,14 @@ impl GpuRenderEngine {
 
     pub fn set_scale_filter(&mut self, filter: ScaleFilter) {
         self.scale_filter = filter;
+    }
+
+    pub fn set_tone_map(&mut self, mode: ToneMapMode) {
+        self.tone_map = mode;
+    }
+
+    pub fn p010_supported(&self) -> bool {
+        self.p010_supported
     }
 
     pub fn set_post_fx(&mut self, fx: PostFx) {
@@ -640,7 +663,7 @@ impl GpuRenderEngine {
         {
             return Err(RenderError::Gpu("nv12 plane is short".into()));
         }
-        self.ensure_nv12_slot(slot, width, height)?;
+        self.ensure_nv12_slot(slot, width, height, false)?;
         let (y_id, uv_id, rgba_id) = {
             let stored = self.nv12_slots[slot].as_ref().unwrap();
             (stored.y, stored.uv, stored.rgba)
@@ -677,6 +700,77 @@ impl GpuRenderEngine {
             slot,
             matrix,
             range,
+            ten_bit: false,
+        });
+        Ok(rgba_id)
+    }
+
+    /// Uploads P010 (10-bit NV12 in the high bits of uint16) and stages the same YUV pass.
+    pub fn upload_p010_frame(
+        &mut self,
+        slot: usize,
+        width: u32,
+        height: u32,
+        matrix: YuvMatrix,
+        range: YuvRange,
+        y_plane: &[u8],
+        uv_plane: &[u8],
+    ) -> Result<PooledTextureId, RenderError> {
+        if !self.p010_supported {
+            return Err(RenderError::Gpu(
+                "P010 needs TEXTURE_FORMAT_16BIT_NORM on this adapter".into(),
+            ));
+        }
+        if slot >= 4 || width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+            return Err(RenderError::InvalidDimensions(width, height));
+        }
+        let half_w = width / 2;
+        let half_h = height / 2;
+        let y_bytes = (width as usize).saturating_mul(height as usize).saturating_mul(2);
+        let uv_bytes = (half_w as usize)
+            .saturating_mul(half_h as usize)
+            .saturating_mul(4);
+        if y_plane.len() < y_bytes || uv_plane.len() < uv_bytes {
+            return Err(RenderError::Gpu("p010 plane is short".into()));
+        }
+        self.ensure_nv12_slot(slot, width, height, true)?;
+        let (y_id, uv_id, rgba_id) = {
+            let stored = self.nv12_slots[slot].as_ref().unwrap();
+            (stored.y, stored.uv, stored.rgba)
+        };
+        self.queue.write_texture(
+            copy_tex(self.pool.texture(y_id), 0, 0),
+            &y_plane[..y_bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width.saturating_mul(2)),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.write_texture(
+            copy_tex(self.pool.texture(uv_id), 0, 0),
+            &uv_plane[..uv_bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(half_w.saturating_mul(4)),
+                rows_per_image: Some(half_h),
+            },
+            wgpu::Extent3d {
+                width: half_w,
+                height: half_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.pending_nv12[slot] = Some(PendingNv12Pass {
+            slot,
+            matrix,
+            range,
+            ten_bit: true,
         });
         Ok(rgba_id)
     }
@@ -888,6 +982,13 @@ impl GpuRenderEngine {
             .map_err(RenderError::Gpu)
     }
 
+    /// Drains one in-flight readback, including the tail of a short export.
+    pub fn flush_delayed_readback(&mut self, dst: &mut Vec<u8>) -> Result<Option<()>, RenderError> {
+        self.readback
+            .flush_delayed_into(&self.device, dst)
+            .map_err(RenderError::Gpu)
+    }
+
     pub fn convert_yuv(&mut self, frame: YuvFrame<'_>) -> Result<Vec<u8>, RenderError> {
         self.warmup()?;
         if frame.width == 0 || frame.height == 0 || frame.width % 2 != 0 || frame.height % 2 != 0 {
@@ -992,6 +1093,7 @@ impl GpuRenderEngine {
         let yuv_layout = self.pipelines.yuv_layout().clone();
         let uniform_ring = self.pipelines.ring().clone();
         let uniform_stride = self.pipelines.stride();
+        let yuv_sampler = self.pipelines.linear().clone();
         let pipeline = match frame.layout {
             YuvLayout::Nv12 => self.pipelines.ensure_yuv_nv12().map_err(RenderError::Gpu)?,
             YuvLayout::Yuv420p => self.pipelines.ensure_yuv_420().map_err(RenderError::Gpu)?,
@@ -1021,6 +1123,10 @@ impl GpuRenderEngine {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&yuv_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
                     resource: uniform_binding(&uniform_ring, uniform_stride),
                 },
             ],
@@ -1302,7 +1408,12 @@ impl GpuRenderEngine {
         if self.post_fx.transition.is_some() {
             fx |= 16;
         }
-        scale | (filter << 2) | (fx << 4) | (u32::from(self.linear_working) << 12)
+        let tone = match self.tone_map {
+            ToneMapMode::None => 0,
+            ToneMapMode::Aces => 1,
+            ToneMapMode::Reinhard => 2,
+        };
+        scale | (filter << 2) | (fx << 4) | (u32::from(self.linear_working) << 12) | (tone << 18)
     }
 
     fn render_composite(
@@ -1356,9 +1467,15 @@ impl GpuRenderEngine {
         Ok(id)
     }
 
-    fn ensure_nv12_slot(&mut self, slot: usize, width: u32, height: u32) -> Result<(), RenderError> {
+    fn ensure_nv12_slot(
+        &mut self,
+        slot: usize,
+        width: u32,
+        height: u32,
+        ten_bit: bool,
+    ) -> Result<(), RenderError> {
         if let Some(existing) = &self.nv12_slots[slot] {
-            if existing.width == width && existing.height == height {
+            if existing.width == width && existing.height == height && existing.ten_bit == ten_bit {
                 return Ok(());
             }
         }
@@ -1371,11 +1488,16 @@ impl GpuRenderEngine {
         }
         let half_w = width / 2;
         let half_h = height / 2;
+        let (y_format, uv_format) = if ten_bit {
+            (TextureFormat::R16Unorm, TextureFormat::Rg16Unorm)
+        } else {
+            (TextureFormat::R8Unorm, TextureFormat::Rg8Unorm)
+        };
         let y = self.pool.acquire(
             TextureDescriptor {
                 width,
                 height,
-                format: TextureFormat::R8Unorm,
+                format: y_format,
             },
             USAGE_PLANE,
         );
@@ -1383,7 +1505,7 @@ impl GpuRenderEngine {
             TextureDescriptor {
                 width: half_w,
                 height: half_h,
-                format: TextureFormat::Rg8Unorm,
+                format: uv_format,
             },
             USAGE_PLANE,
         );
@@ -1413,6 +1535,10 @@ impl GpuRenderEngine {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
+                    resource: wgpu::BindingResource::Sampler(self.pipelines.linear()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
                     resource: uniform_binding(&ring, stride),
                 },
             ],
@@ -1420,6 +1546,7 @@ impl GpuRenderEngine {
         self.nv12_slots[slot] = Some(Nv12Slot {
             width,
             height,
+            ten_bit,
             y,
             uv,
             rgba,
@@ -1576,7 +1703,7 @@ impl GpuRenderEngine {
                 continue;
             };
             let uniform = YuvUniform {
-                flags: [job.matrix as u32, job.range as u32, 0, 0],
+                flags: [job.matrix as u32, job.range as u32, u32::from(job.ten_bit), 0],
             };
             let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
             let pipeline = self.pipelines.ensure_yuv_nv12().map_err(RenderError::Gpu)?;
@@ -1630,10 +1757,15 @@ impl GpuRenderEngine {
             encoder.write_timestamp(&ts.query, 0);
         }
         let _ = self.encode_pending_nv12(&mut encoder)?;
+        let mut scale_temp = None;
         let start = first_visible_layer(layers);
         let count = layers.len();
         for index in start..count {
-            let uniform = uber_from(&layers[index], self.linear_working);
+            let uniform = uber_from(
+                &layers[index],
+                self.linear_working,
+                self.linear_working && index != start,
+            );
             let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
             let owned_bg = if index == start && start > 0 {
                 let source_id = self.sources.expect("scene sources").ids[index];
@@ -1682,26 +1814,55 @@ impl GpuRenderEngine {
                     ScaleFilter::Bicubic => (1.0, true),
                     ScaleFilter::Lanczos => (2.0, true),
                 };
-                let uniform = FxUniform {
-                    params: [mode, 1.0 / half_w, 1.0 / half_h, 0.0],
-                    extra: [0.0; 4],
-                };
-                let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
-                let pipeline = if use_scale {
-                    self.pipelines.ensure_scale().map_err(RenderError::Gpu)?
-                } else {
-                    self.pipelines.ensure_blur().map_err(RenderError::Gpu)?
-                };
                 let dest = 1 - cursor;
-                let view = self.pool.view(ids[dest]);
-                let bg = &self.bindings.as_ref().unwrap().blur_h_bg;
-                draw_pass(&mut encoder, pipeline, bg, view, offset, false);
+                if use_scale {
+                    let temp_h = (height / 2).max(1);
+                    let temp = self.pool.acquire(
+                        self.target_desc(width, temp_h),
+                        TEXTURE_USAGE_TARGET,
+                    );
+                    let uniform_h = FxUniform {
+                        params: [mode, 1.0 / half_w, 1.0 / half_h, 0.0],
+                        extra: [0.0; 4],
+                    };
+                    let offset_h = self.pipelines.write(&queue, uniform_bytes(&uniform_h));
+                    let pipeline_h = self
+                        .pipelines
+                        .ensure_scale_horizontal()
+                        .map_err(RenderError::Gpu)?;
+                    let view_h = self.pool.view(temp);
+                    let bg_h = &self.bindings.as_ref().unwrap().blur_h_bg;
+                    draw_pass(&mut encoder, pipeline_h, bg_h, view_h, offset_h, true);
+                    let vertical_bg = self.fx_bg(self.pool.view(temp));
+                    let uniform_v = FxUniform {
+                        params: [mode, 1.0 / half_w, 1.0 / half_h, 0.0],
+                        extra: [0.0; 4],
+                    };
+                    let offset_v = self.pipelines.write(&queue, uniform_bytes(&uniform_v));
+                    let pipeline_v = self
+                        .pipelines
+                        .ensure_scale_vertical()
+                        .map_err(RenderError::Gpu)?;
+                    let view_v = self.pool.view(ids[dest]);
+                    draw_pass(&mut encoder, pipeline_v, &vertical_bg, view_v, offset_v, true);
+                    scale_temp = Some(temp);
+                } else {
+                    let uniform = FxUniform {
+                        params: [0.0, 0.0, 0.0, 0.0],
+                        extra: [0.0; 4],
+                    };
+                    let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
+                    let pipeline = self.pipelines.ensure_blur().map_err(RenderError::Gpu)?;
+                    let view = self.pool.view(ids[dest]);
+                    let bg = &self.bindings.as_ref().unwrap().blur_h_bg;
+                    draw_pass(&mut encoder, pipeline, bg, view, offset, false);
+                }
                 cursor = dest;
             }
         }
         if let Some(present_id) = present {
             let uniform = FxUniform {
-                params: [0.0, 0.0, 0.0, 0.0],
+                params: [self.tone_map as u32 as f32, 0.0, 0.0, 0.0],
                 extra: [0.0; 4],
             };
             let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
@@ -1717,6 +1878,9 @@ impl GpuRenderEngine {
         }
         self.queue.submit(Some(encoder.finish()));
         self.device.poll(wgpu::Maintain::Poll);
+        if let Some(id) = scale_temp {
+            self.pool.release(id);
+        }
         Ok(cursor)
     }
 
@@ -1865,7 +2029,7 @@ pub fn layer_params_from_node(node: &crate::RenderNode) -> LayerParams {
     }
 }
 
-fn uber_from(layer: &LayerParams, linear: bool) -> UberUniform {
+fn uber_from(layer: &LayerParams, linear: bool, base_already_linear: bool) -> UberUniform {
     UberUniform {
         m0: [layer.pos_x, layer.pos_y, layer.scale_x, layer.scale_y],
         m1: [layer.rotation_rad, 0.0, 0.0, 0.0],
@@ -1882,7 +2046,12 @@ fn uber_from(layer: &LayerParams, linear: bool) -> UberUniform {
             layer.opacity,
             layer.lut_intensity,
         ],
-        flags: [layer.blend, layer.mask, u32::from(linear), 0],
+        flags: [
+            layer.blend,
+            layer.mask,
+            u32::from(linear),
+            u32::from(base_already_linear),
+        ],
         anchor: [layer.anchor_x, layer.anchor_y, 0.0, 0.0],
     }
 }
@@ -2064,15 +2233,26 @@ fn open_device(
     let timestamp_features =
         wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
     let want_timestamps = adapter.features().contains(timestamp_features);
+    let norm16 = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
     let limits = adapter.limits();
-    let features = if want_timestamps {
+    let mut features = if want_timestamps {
         timestamp_features
     } else {
         wgpu::Features::empty()
     };
+    if adapter.features().contains(norm16) {
+        features |= norm16;
+    }
     match request_device(adapter, features, limits.clone(), "nle-render") {
         Ok(pair) => Ok((pair.0, pair.1, want_timestamps)),
         Err(first) => {
+            let without_norm16 = features - norm16;
+            if without_norm16 != features {
+                if let Ok(pair) = request_device(adapter, without_norm16, limits.clone(), "nle-render")
+                {
+                    return Ok((pair.0, pair.1, want_timestamps && without_norm16.contains(timestamp_features)));
+                }
+            }
             if want_timestamps {
                 if let Ok(pair) =
                     request_device(adapter, wgpu::Features::empty(), limits, "nle-render")

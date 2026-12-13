@@ -213,3 +213,15 @@ P2 landed in the same crate:
 - `ScaleFilter::{Bilinear, Bicubic, Lanczos}` selects the blur upsample kernel.
 
 `cargo test -p nle-render` passed, including `vram_4k_steady` (evictions 0, creates stable, binding rebuilds stable) and `p1_p2_preview`. `cargo check -p nle-render --example real_media_bench` finished with no warnings.
+
+## EH-RENDER-MODERN-002 — color fix and 4K follow-up
+
+Reviewed handoff `4bad458`. This pass stays inside `crates/nle-render` and `docs/AUDIT_REPORT.md`.
+
+- Linear composite no longer runs the sRGB EOTF on a ping-pong target that is already linear. `flags.w` marks that base. A four-layer 50% gray stack is checked against a single EOTF.
+- Present tone map defaults to none. ACES and Reinhard are explicit `ToneMapMode` values.
+- Bicubic and Lanczos upsample as a horizontal pass plus a vertical pass. The intermediate target returns to the pool. A second frame does not allocate or evict.
+- Chroma uses a bilinear sampler. P010 is `R16Unorm` / `Rg16Unorm` when `TEXTURE_FORMAT_16BIT_NORM` is enabled, and `upload_p010_frame` returns an error when it is not.
+- `flush_delayed_readback` drains the last in-flight copies. `real_media_bench` accepts `--scale`, `--scale-filter`, and `--async-readback`.
+
+`cargo test -p nle-render` passed again, including the four-layer gray check, the Lanczos reuse check, and the P010 check. `cargo check -p nle-render --example real_media_bench` finished with no warnings.

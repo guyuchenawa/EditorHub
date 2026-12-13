@@ -4,7 +4,8 @@ use nle_core::Transform2D;
 use nle_render::{
     first_visible_layer, layer_params_from_node, vram_budget_for, DirtyRect, EvaluatedTransform,
     GpuRenderEngine, LayerParams, PostFx, RenderGraphPlan, RenderLayerSource, RenderNode,
-    RenderScale, ScaleFilter, DEFAULT_VRAM_BUDGET, FX_PRESENT_WGSL, FX_SCALE_WGSL,
+    RenderScale, ScaleFilter, ToneMapMode, YuvMatrix, YuvRange, DEFAULT_VRAM_BUDGET, FX_PRESENT_WGSL,
+    FX_SCALE_WGSL,
 };
 use uuid::Uuid;
 
@@ -26,7 +27,9 @@ fn preview_budget_occlusion_and_shader_wiring() {
     layers[2].rotation_rad = 0.4;
     assert_eq!(first_visible_layer(&layers), 0);
 
-    assert!(FX_SCALE_WGSL.contains("bicubic"));
+    assert!(FX_SCALE_WGSL.contains("bicubic") || FX_SCALE_WGSL.contains("Catmull"));
+    assert!(FX_SCALE_WGSL.contains("fs_horizontal"));
+    assert!(FX_SCALE_WGSL.contains("fs_vertical"));
     assert!(FX_SCALE_WGSL.contains("lanczos3"));
     assert!(FX_PRESENT_WGSL.contains("linear_to_srgb_channel"));
     assert!(FX_PRESENT_WGSL.contains("aces_tonemap"));
@@ -150,5 +153,148 @@ fn layer_node(transform: &Transform2D, id: usize) -> RenderNode {
         evaluated_transform: EvaluatedTransform::evaluate(transform, 0),
         transform: transform.clone(),
         inputs: Vec::new(),
+    }
+}
+
+#[test]
+fn four_layer_linear_gray_is_not_crushed_by_repeated_eotf() {
+    let mut engine = GpuRenderEngine::open(256 * 1024 * 1024).expect("open");
+    engine.set_tone_map(ToneMapMode::None);
+    engine.set_render_scale(RenderScale::Full);
+    let width = 32u32;
+    let height = 32u32;
+    let gray = 128u8;
+    let mut opaque = vec![gray; (width * height * 4) as usize];
+    for pixel in opaque.chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+    let tex = engine.alloc_rgba(width, height).expect("gray");
+    engine
+        .upload_rgba_subrect(
+            tex,
+            DirtyRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            &opaque,
+        )
+        .expect("upload");
+    let layer = LayerParams {
+        opacity: 0.5,
+        ..LayerParams::default()
+    };
+    let output = engine
+        .render_external_layers(width, height, &[tex, tex, tex, tex], &[layer; 4], false)
+        .expect("composite");
+    let read = engine.read_rgba(output, width, height).expect("read");
+    let center = ((height / 2) * width + width / 2) as usize * 4;
+    let got = read[center];
+    let expected = if engine.uses_linear_target() {
+        let mut rgb = 0.0f32;
+        let sample = srgb_to_linear(gray as f32 / 255.0);
+        for _ in 0..4 {
+            rgb = rgb * 0.5 + sample * 0.5;
+        }
+        (linear_to_srgb(rgb) * 255.0).round() as u8
+    } else {
+        let mut value = 0.0f32;
+        for _ in 0..4 {
+            value = value * 0.5 + (gray as f32) * 0.5;
+        }
+        value.round() as u8
+    };
+    assert!(
+        (got as i16 - expected as i16).abs() <= 4,
+        "center {got} expected {expected} linear={}",
+        engine.uses_linear_target()
+    );
+}
+
+#[test]
+fn lanczos_upsample_reuses_the_separable_target() {
+    let mut engine = GpuRenderEngine::open(256 * 1024 * 1024).expect("open");
+    engine.set_scale_filter(ScaleFilter::Lanczos);
+    let width = 32u32;
+    let height = 32u32;
+    let pixels = vec![200u8; (width * height * 4) as usize];
+    let tex = engine.alloc_rgba(width, height).expect("tex");
+    engine
+        .upload_rgba_subrect(
+            tex,
+            DirtyRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            &pixels,
+        )
+        .expect("upload");
+    let layer = LayerParams {
+        opacity: 0.9,
+        pos_x: 0.02,
+        ..LayerParams::default()
+    };
+    let _ = engine
+        .render_external_layers(width, height, &[tex], &[layer], true)
+        .expect("first lanczos");
+    let creates = engine.gpu_texture_creates();
+    let evictions = engine.pool_stats().evictions;
+    let _ = engine
+        .render_external_layers(width, height, &[tex], &[layer], true)
+        .expect("second lanczos");
+    assert_eq!(engine.pool_stats().evictions, evictions);
+    assert_eq!(engine.gpu_texture_creates(), creates);
+}
+
+#[test]
+fn p010_upload_reads_neutral_gray_or_reports_missing_feature() {
+    let mut engine = GpuRenderEngine::open(128 * 1024 * 1024).expect("open");
+    let width = 8u32;
+    let height = 8u32;
+    let code = 512u16 << 6;
+    let mut y = vec![0u8; (width * height * 2) as usize];
+    for pixel in y.chunks_exact_mut(2) {
+        pixel.copy_from_slice(&code.to_le_bytes());
+    }
+    let mut uv = vec![0u8; ((width / 2) * (height / 2) * 4) as usize];
+    for pixel in uv.chunks_exact_mut(4) {
+        pixel[0..2].copy_from_slice(&code.to_le_bytes());
+        pixel[2..4].copy_from_slice(&code.to_le_bytes());
+    }
+    if !engine.p010_supported() {
+        let err = engine
+            .upload_p010_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Full, &y, &uv)
+            .expect_err("unsupported p010");
+        assert!(err.to_string().contains("P010"));
+        return;
+    }
+    let id = engine
+        .upload_p010_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Full, &y, &uv)
+        .expect("p010");
+    let pixels = engine.read_rgba(id, width, height).expect("read p010");
+    assert_eq!(pixels.len(), (width * height * 4) as usize);
+    let mid = pixels[0];
+    assert!(
+        (mid as i16 - 128).abs() <= 8,
+        "p010 neutral gray byte {mid}"
+    );
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
     }
 }

@@ -87,9 +87,11 @@ fn srgb_to_linear_channel(c: f32) -> f32 {
     return pow((c + 0.055) / 1.055, 2.4);
 }
 
-// flags.z == 1: blend in linear light. The present pass applies the OETF.
-fn working_rgb(rgb: vec3<f32>) -> vec3<f32> {
-    if (u.flags.z == 0u) {
+// flags.z == 1: layer sources are display-referred sRGB; convert to linear.
+// flags.w (already_linear_base) != 0: base_tex is already linear; skip EOTF.
+// The present pass applies the OETF. Pass already_linear only for base_tex.
+fn working_rgb(rgb: vec3<f32>, already_linear: bool) -> vec3<f32> {
+    if (u.flags.z == 0u || already_linear) {
         return rgb;
     }
     return vec3<f32>(
@@ -102,7 +104,7 @@ fn working_rgb(rgb: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let base = textureSample(base_tex, lin_sampler, in.uv);
-    let base_rgb = working_rgb(base.rgb);
+    let base_rgb = working_rgb(base.rgb, u.flags.w != 0u);
     let anchor = u.anchor.xy;
     let pos = u.m0.xy;
     let scale = max(abs(u.m0.zw), vec2<f32>(1e-4));
@@ -123,7 +125,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let sampled = textureSample(layer_tex, lin_sampler, clamp(src_uv, vec2<f32>(0.0), vec2<f32>(1.0)));
     let layer_a = select(0.0, sampled.a, inside) * clamp(u.grade1.z, 0.0, 1.0);
-    let layer_rgb = apply_grade(working_rgb(sampled.rgb));
+    let layer_rgb = apply_grade(working_rgb(sampled.rgb, false));
 
     var blended = layer_rgb;
     switch (u.flags.x) {

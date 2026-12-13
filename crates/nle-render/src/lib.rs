@@ -12,7 +12,8 @@ pub mod texture_pool;
 
 pub use engine::{
     first_visible_layer, gpu_blend_index, layer_params_from_node, vram_budget_for, FrameStats,
-    GpuRenderEngine, GpuTiming, LayerParams, PostFx, RenderScale, ScaleFilter, YuvFrame, YuvLayout,
+    GpuRenderEngine, GpuTiming, LayerParams, PostFx, RenderScale, ScaleFilter, ToneMapMode,
+    YuvFrame, YuvLayout,
     YuvMatrix, YuvRange, DEFAULT_VRAM_BUDGET, MASK_CROP, MASK_GRADE, MASK_LUT,
 };
 pub use frame_cache::{frame_state_hash, DirtyRect, FrameCache};

@@ -129,6 +129,21 @@ impl ReadbackRing {
         Ok(Some(()))
     }
 
+    /// Pops the oldest in-flight copy even when fewer than three frames are queued.
+    /// Export calls this until it returns `Ok(None)` to recover the last two frames.
+    pub fn flush_delayed_into(
+        &mut self,
+        device: &wgpu::Device,
+        dst: &mut Vec<u8>,
+    ) -> Result<Option<()>, String> {
+        let Some(job) = self.async_pending.pop_front() else {
+            return Ok(None);
+        };
+        let buffer = self.async_slots[job.slot].as_ref().unwrap().buffer.clone();
+        self.map_slot_into(device, &buffer, job.width, job.height, job.bpr, job.bytes, dst)?;
+        Ok(Some(()))
+    }
+
     fn copy_texture(
         &self,
         device: &wgpu::Device,

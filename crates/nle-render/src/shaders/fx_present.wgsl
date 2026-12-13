@@ -1,5 +1,6 @@
-// Linear-light composite -> display. Tonemap, sRGB OETF, triangular dither.
-// params.x is a frame seed so the uniform binding stays live.
+// Linear-light composite -> display. Optional tonemap, sRGB OETF, triangular dither.
+// params.x ToneMapMode, round to nearest u32: 0 None, 1 ACES, 2 Reinhard.
+// params.y dither seed. Mode 0 is clamp 0..1 with no tonemap (Rec.709 SDR).
 struct FxUniform {
     params: vec4<f32>,
     extra: vec4<f32>,
@@ -39,6 +40,11 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + vec3<f32>(b))) / (x * (c * x + vec3<f32>(d)) + vec3<f32>(e)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn reinhard_tonemap(rgb: vec3<f32>) -> vec3<f32> {
+    let x = max(rgb, vec3<f32>(0.0));
+    return clamp(x / (vec3<f32>(1.0) + x), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn linear_to_srgb_channel(c: f32) -> f32 {
     if (c <= 0.0031308) {
         return c * 12.92;
@@ -53,13 +59,19 @@ fn ign(p: vec2<f32>) -> f32 {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let src = textureSample(src_tex, lin_sampler, in.uv);
-    let mapped = aces_tonemap(max(src.rgb, vec3<f32>(0.0)));
+    let mode = u32(round(u.params.x));
+    var mapped = clamp(src.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (mode == 1u) {
+        mapped = aces_tonemap(max(src.rgb, vec3<f32>(0.0)));
+    } else if (mode == 2u) {
+        mapped = reinhard_tonemap(src.rgb);
+    }
     var display = vec3<f32>(
         linear_to_srgb_channel(mapped.r),
         linear_to_srgb_channel(mapped.g),
         linear_to_srgb_channel(mapped.b),
     );
-    let px = in.pos.xy + vec2<f32>(u.params.x, u.params.y);
+    let px = in.pos.xy + vec2<f32>(0.0, u.params.y);
     let dither = ign(px) + ign(px + vec2<f32>(17.0, 23.0)) - 1.0;
     display = clamp(display + vec3<f32>(dither / 255.0), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(display, src.a);
