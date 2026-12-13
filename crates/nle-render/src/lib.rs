@@ -11,8 +11,9 @@ pub mod shaders;
 pub mod texture_pool;
 
 pub use engine::{
-    gpu_blend_index, FrameStats, GpuRenderEngine, GpuTiming, LayerParams, YuvFrame, YuvLayout, YuvMatrix,
-    YuvRange, MASK_CROP, MASK_GRADE, MASK_LUT,
+    first_visible_layer, gpu_blend_index, layer_params_from_node, vram_budget_for, FrameStats,
+    GpuRenderEngine, GpuTiming, LayerParams, PostFx, RenderScale, ScaleFilter, YuvFrame, YuvLayout,
+    YuvMatrix, YuvRange, DEFAULT_VRAM_BUDGET, MASK_CROP, MASK_GRADE, MASK_LUT,
 };
 pub use frame_cache::{frame_state_hash, DirtyRect, FrameCache};
 pub use graph::{plan_frame_graph, FrameGraph, FrameGraphDesc, GraphPass, GraphStage};
@@ -20,8 +21,8 @@ pub use readback::{aligned_bytes_per_row, ReadbackRing};
 pub use shaders::{
     BEZIER_MASK_COMPOSITE_WGSL, BLEND_MODES_WGSL, COLOR_WHEELS_WGSL, COMPOSITE_UBER_WGSL,
     COMPOSITE_WGSL, FX_BLUR_WGSL, FX_CHROMA_KEY_WGSL, FX_CHROMATIC_WGSL, FX_GRAIN_WGSL,
-    FX_HISTOGRAM_WGSL, FX_TRANSITION_WGSL, FX_VIGNETTE_WGSL, HSL_SECONDARY_WGSL, TRANSITIONS_WGSL,
-    YUV_TO_RGBA_WGSL,
+    FX_HISTOGRAM_WGSL, FX_PRESENT_WGSL, FX_SCALE_WGSL, FX_TRANSITION_WGSL, FX_VIGNETTE_WGSL,
+    HSL_SECONDARY_WGSL, TRANSITIONS_WGSL, YUV_TO_RGBA_WGSL,
 };
 pub use texture_pool::{
     GpuTexturePool, PoolStats, PooledTextureId, TextureDescriptor, TextureFormat, TexturePoolStats,

@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use crate::shaders::{
     COMPOSITE_UBER_WGSL, FX_BLUR_WGSL, FX_CHROMA_KEY_WGSL, FX_CHROMATIC_WGSL, FX_GRAIN_WGSL,
-    FX_HISTOGRAM_WGSL, FX_TRANSITION_WGSL, FX_VIGNETTE_WGSL, YUV_TO_RGBA_WGSL,
+    FX_HISTOGRAM_WGSL, FX_PRESENT_WGSL, FX_SCALE_WGSL, FX_TRANSITION_WGSL, FX_VIGNETTE_WGSL,
+    YUV_TO_RGBA_WGSL,
 };
 
 pub(crate) const UBER_SIZE: u64 = 112;
@@ -61,7 +62,10 @@ pub(crate) struct PipelineCache {
     transition: Option<wgpu::RenderPipeline>,
     yuv_nv12: Option<wgpu::RenderPipeline>,
     yuv_420: Option<wgpu::RenderPipeline>,
+    present: Option<wgpu::RenderPipeline>,
+    scale: Option<wgpu::RenderPipeline>,
     histogram: Option<wgpu::ComputePipeline>,
+    working_format: wgpu::TextureFormat,
     ring: wgpu::Buffer,
     stride: u32,
     slots: u32,
@@ -136,7 +140,10 @@ impl PipelineCache {
             transition: None,
             yuv_nv12: None,
             yuv_420: None,
+            present: None,
+            scale: None,
             histogram: None,
+            working_format: wgpu::TextureFormat::Rgba8Unorm,
             ring,
             stride,
             slots,
@@ -146,12 +153,20 @@ impl PipelineCache {
         })
     }
 
+    pub(crate) fn set_working_format(&mut self, format: wgpu::TextureFormat) {
+        if self.uber.is_none() {
+            self.working_format = format;
+        }
+    }
+
     pub(crate) fn warmup(&mut self) -> Result<(), String> {
         self.ensure_uber()?;
         self.ensure_blur()?;
         self.ensure_fx()?;
         self.ensure_yuv()?;
         self.ensure_histogram()?;
+        self.ensure_present()?;
+        self.ensure_scale()?;
         Ok(())
     }
 
@@ -187,6 +202,10 @@ impl PipelineCache {
         &self.yuv_layout
     }
 
+    pub(crate) fn transition_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.transition_layout
+    }
+
     pub(crate) fn hist_layout(&self) -> &wgpu::BindGroupLayout {
         &self.hist_layout
     }
@@ -202,7 +221,8 @@ impl PipelineCache {
     pub(crate) fn ensure_uber(&mut self) -> Result<&wgpu::RenderPipeline, String> {
         if self.uber.is_none() {
             let layout = self.uber_layout.clone();
-            let pipeline = self.build_render("uber", COMPOSITE_UBER_WGSL, "fs_main", &layout)?;
+            let format = self.working_format;
+            let pipeline = self.build_render("uber", COMPOSITE_UBER_WGSL, "fs_main", &layout, format)?;
             self.uber = Some(pipeline);
         }
         Ok(self.uber.as_ref().unwrap())
@@ -211,7 +231,8 @@ impl PipelineCache {
     pub(crate) fn ensure_blur(&mut self) -> Result<&wgpu::RenderPipeline, String> {
         if self.blur.is_none() {
             let layout = self.single_layout.clone();
-            let pipeline = self.build_render("blur", FX_BLUR_WGSL, "fs_main", &layout)?;
+            let format = self.working_format;
+            let pipeline = self.build_render("blur", FX_BLUR_WGSL, "fs_main", &layout, format)?;
             self.blur = Some(pipeline);
         }
         Ok(self.blur.as_ref().unwrap())
@@ -254,11 +275,18 @@ impl PipelineCache {
         if self.chroma.is_none() {
             let layout = self.single_layout.clone();
             let transition = self.transition_layout.clone();
-            let chroma = self.build_render("chroma", FX_CHROMA_KEY_WGSL, "fs_main", &layout)?;
-            let vignette = self.build_render("vignette", FX_VIGNETTE_WGSL, "fs_main", &layout)?;
-            let chromatic = self.build_render("chromatic", FX_CHROMATIC_WGSL, "fs_main", &layout)?;
-            let grain = self.build_render("grain", FX_GRAIN_WGSL, "fs_main", &layout)?;
-            let transition = self.build_render("transition", FX_TRANSITION_WGSL, "fs_main", &transition)?;
+            let format = self.working_format;
+            let chroma = self.build_render("chroma", FX_CHROMA_KEY_WGSL, "fs_main", &layout, format)?;
+            let vignette = self.build_render("vignette", FX_VIGNETTE_WGSL, "fs_main", &layout, format)?;
+            let chromatic = self.build_render("chromatic", FX_CHROMATIC_WGSL, "fs_main", &layout, format)?;
+            let grain = self.build_render("grain", FX_GRAIN_WGSL, "fs_main", &layout, format)?;
+            let transition = self.build_render(
+                "transition",
+                FX_TRANSITION_WGSL,
+                "fs_main",
+                &transition,
+                format,
+            )?;
             self.chroma = Some(chroma);
             self.vignette = Some(vignette);
             self.chromatic = Some(chromatic);
@@ -271,12 +299,74 @@ impl PipelineCache {
     fn ensure_yuv(&mut self) -> Result<(), String> {
         if self.yuv_nv12.is_none() {
             let layout = self.yuv_layout.clone();
-            let nv12 = self.build_render("yuv-nv12", YUV_TO_RGBA_WGSL, "fs_nv12", &layout)?;
-            let yuv420 = self.build_render("yuv-420", YUV_TO_RGBA_WGSL, "fs_yuv420", &layout)?;
+            let nv12 = self.build_render(
+                "yuv-nv12",
+                YUV_TO_RGBA_WGSL,
+                "fs_nv12",
+                &layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+            )?;
+            let yuv420 = self.build_render(
+                "yuv-420",
+                YUV_TO_RGBA_WGSL,
+                "fs_yuv420",
+                &layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+            )?;
             self.yuv_nv12 = Some(nv12);
             self.yuv_420 = Some(yuv420);
         }
         Ok(())
+    }
+
+    pub(crate) fn ensure_chroma(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        self.ensure_fx()?;
+        Ok(self.chroma.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_vignette(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        self.ensure_fx()?;
+        Ok(self.vignette.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_chromatic(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        self.ensure_fx()?;
+        Ok(self.chromatic.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_grain(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        self.ensure_fx()?;
+        Ok(self.grain.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_transition(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        self.ensure_fx()?;
+        Ok(self.transition.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_present(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        if self.present.is_none() {
+            let layout = self.single_layout.clone();
+            let pipeline = self.build_render(
+                "present",
+                FX_PRESENT_WGSL,
+                "fs_main",
+                &layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+            )?;
+            self.present = Some(pipeline);
+        }
+        Ok(self.present.as_ref().unwrap())
+    }
+
+    pub(crate) fn ensure_scale(&mut self) -> Result<&wgpu::RenderPipeline, String> {
+        if self.scale.is_none() {
+            let layout = self.single_layout.clone();
+            let format = self.working_format;
+            let pipeline = self.build_render("scale", FX_SCALE_WGSL, "fs_main", &layout, format)?;
+            self.scale = Some(pipeline);
+        }
+        Ok(self.scale.as_ref().unwrap())
     }
 
     fn shader(&self, label: &str, source: &str) -> Result<wgpu::ShaderModule, String> {
@@ -298,6 +388,7 @@ impl PipelineCache {
         source: &str,
         entry: &str,
         group: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
     ) -> Result<wgpu::RenderPipeline, String> {
         let module = self.shader(label, source)?;
         let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -306,7 +397,7 @@ impl PipelineCache {
             push_constant_ranges: &[],
         });
         let targets = [Some(wgpu::ColorTargetState {
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             blend: Some(wgpu::BlendState::REPLACE),
             write_mask: wgpu::ColorWrites::ALL,
         })];

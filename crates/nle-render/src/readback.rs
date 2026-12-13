@@ -1,6 +1,9 @@
-//! Triple-buffered texture readback. Copies land in a mapped staging ring.
-//! Completion is observed with `Maintain::Poll` only — the caller never blocks on `Maintain::Wait`.
+//! Triple-buffered texture readback.
+//! `read_texture` / `read_texture_into` wait for the copy that was just submitted.
+//! `stage_readback` + `take_delayed_into` keep three copies in flight and return frame N-2.
+//! Completion is observed with `Maintain::Poll` only.
 
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -15,9 +18,20 @@ struct Slot {
     capacity: u64,
 }
 
+struct AsyncJob {
+    slot: usize,
+    width: u32,
+    height: u32,
+    bpr: u32,
+    bytes: u64,
+}
+
 pub struct ReadbackRing {
     slots: [Option<Slot>; 3],
     cursor: usize,
+    async_slots: [Option<Slot>; 3],
+    async_cursor: usize,
+    async_pending: VecDeque<AsyncJob>,
 }
 
 impl ReadbackRing {
@@ -25,6 +39,9 @@ impl ReadbackRing {
         Self {
             slots: [None, None, None],
             cursor: 0,
+            async_slots: [None, None, None],
+            async_cursor: 0,
+            async_pending: VecDeque::new(),
         }
     }
 
@@ -37,6 +54,21 @@ impl ReadbackRing {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
+        let mut out = Vec::new();
+        self.read_texture_into(device, queue, texture, width, height, &mut out)?;
+        Ok(out)
+    }
+
+    /// Same as [`Self::read_texture`], writing into `dst` so the caller can reuse the allocation.
+    pub fn read_texture_into(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+        dst: &mut Vec<u8>,
+    ) -> Result<(), String> {
         if width == 0 || height == 0 {
             return Err("readback size is zero".into());
         }
@@ -44,14 +76,74 @@ impl ReadbackRing {
         let bytes = (bpr as u64).saturating_mul(height as u64);
         let index = self.cursor;
         self.cursor = (self.cursor + 1) % 3;
-        self.ensure_slot(device, index, bytes)?;
+        Self::ensure_slot(&mut self.slots, device, index, bytes)?;
+        let buffer = self.slots[index].as_ref().unwrap().buffer.clone();
+        self.copy_texture(device, queue, texture, &buffer, width, height, bpr)?;
+        self.map_slot_into(device, &buffer, width, height, bpr, bytes, dst)
+    }
 
+    /// Submit a copy and keep it in flight. Fails when three copies are already queued.
+    pub fn stage_readback(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        if width == 0 || height == 0 {
+            return Err("readback size is zero".into());
+        }
+        if self.async_pending.len() >= 3 {
+            return Err("readback ring full; take the delayed frame first".into());
+        }
+        let bpr = aligned_bytes_per_row(width);
+        let bytes = (bpr as u64).saturating_mul(height as u64);
+        let index = self.async_cursor;
+        self.async_cursor = (self.async_cursor + 1) % 3;
+        Self::ensure_slot(&mut self.async_slots, device, index, bytes)?;
+        let buffer = self.async_slots[index].as_ref().unwrap().buffer.clone();
+        self.copy_texture(device, queue, texture, &buffer, width, height, bpr)?;
+        self.async_pending.push_back(AsyncJob {
+            slot: index,
+            width,
+            height,
+            bpr,
+            bytes,
+        });
+        Ok(())
+    }
+
+    /// Map the oldest in-flight copy once two newer copies have been staged (frame N-2).
+    pub fn take_delayed_into(
+        &mut self,
+        device: &wgpu::Device,
+        dst: &mut Vec<u8>,
+    ) -> Result<Option<()>, String> {
+        if self.async_pending.len() < 3 {
+            return Ok(None);
+        }
+        let job = self.async_pending.pop_front().expect("pending len checked");
+        let buffer = self.async_slots[job.slot].as_ref().unwrap().buffer.clone();
+        self.map_slot_into(device, &buffer, job.width, job.height, job.bpr, job.bytes, dst)?;
+        Ok(Some(()))
+    }
+
+    fn copy_texture(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &wgpu::Texture,
+        buffer: &wgpu::Buffer,
+        width: u32,
+        height: u32,
+        bpr: u32,
+    ) -> Result<(), String> {
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("nle-readback"),
         });
         {
-            let slot = self.slots[index].as_ref().unwrap();
             encoder.copy_texture_to_buffer(
                 wgpu::TexelCopyTextureInfo {
                     texture,
@@ -60,7 +152,7 @@ impl ReadbackRing {
                     aspect: wgpu::TextureAspect::All,
                 },
                 wgpu::TexelCopyBufferInfo {
-                    buffer: &slot.buffer,
+                    buffer,
                     layout: wgpu::TexelCopyBufferLayout {
                         offset: 0,
                         bytes_per_row: Some(bpr),
@@ -79,31 +171,40 @@ impl ReadbackRing {
         if let Some(err) = pollster::block_on(device.pop_error_scope()) {
             return Err(format!("readback validation: {err}"));
         }
+        Ok(())
+    }
 
-        let slot = self.slots[index].as_ref().unwrap();
+    fn map_slot_into(
+        &self,
+        device: &wgpu::Device,
+        buffer: &wgpu::Buffer,
+        width: u32,
+        height: u32,
+        bpr: u32,
+        bytes: u64,
+        dst: &mut Vec<u8>,
+    ) -> Result<(), String> {
         let (tx, rx) = mpsc::channel();
-        slot.buffer
+        buffer
             .slice(0..bytes)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = tx.send(result);
             });
-        // Maintain::Poll only. map_async completes when the copy is done; queue-empty is not that signal.
         self.wait_mapped(device, &rx)?;
-        let mapped = slot.buffer.slice(0..bytes).get_mapped_range();
-        let tight = (width as usize).saturating_mul(4);
-        let mut out = vec![0u8; tight.saturating_mul(height as usize)];
-        for row in 0..height as usize {
-            let src = row * bpr as usize;
-            let dst = row * tight;
-            out[dst..dst + tight].copy_from_slice(&mapped[src..src + tight]);
-        }
+        let mapped = buffer.slice(0..bytes).get_mapped_range();
+        unpack_rgba(&mapped, width, height, bpr, dst);
         drop(mapped);
-        slot.buffer.unmap();
-        Ok(out)
+        buffer.unmap();
+        Ok(())
     }
 
-    fn ensure_slot(&mut self, device: &wgpu::Device, index: usize, bytes: u64) -> Result<(), String> {
-        let fits = self.slots[index]
+    fn ensure_slot(
+        slots: &mut [Option<Slot>; 3],
+        device: &wgpu::Device,
+        index: usize,
+        bytes: u64,
+    ) -> Result<(), String> {
+        let fits = slots[index]
             .as_ref()
             .map(|slot| slot.capacity >= bytes)
             .unwrap_or(false);
@@ -116,7 +217,7 @@ impl ReadbackRing {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        self.slots[index] = Some(Slot {
+        slots[index] = Some(Slot {
             buffer,
             capacity: bytes,
         });
@@ -147,6 +248,17 @@ impl ReadbackRing {
                 }
             }
         }
+    }
+}
+
+fn unpack_rgba(mapped: &[u8], width: u32, height: u32, bpr: u32, dst: &mut Vec<u8>) {
+    let tight = (width as usize).saturating_mul(4);
+    let rows = height as usize;
+    dst.resize(tight.saturating_mul(rows), 0);
+    for row in 0..rows {
+        let src = row * bpr as usize;
+        let dest = row * tight;
+        dst[dest..dest + tight].copy_from_slice(&mapped[src..src + tight]);
     }
 }
 

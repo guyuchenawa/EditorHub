@@ -21,8 +21,20 @@ pub const MASK_CROP: u32 = 1;
 pub const MASK_GRADE: u32 = 2;
 pub const MASK_LUT: u32 = 4;
 
-/// Default pool budget for integrated GPUs. Raise it for stacked 4K targets.
-pub const DEFAULT_VRAM_BUDGET: usize = 256 * 1024 * 1024;
+/// Floor for preview pools. 4K frames use [`vram_budget_for`], which returns 1024 MiB.
+pub const DEFAULT_VRAM_BUDGET: usize = 512 * 1024 * 1024;
+
+const MAX_COMPOSITE_LAYERS: usize = 8;
+
+/// Resolution-adaptive pool budget. 4K and above get 1024 MiB; smaller frames get 512 MiB.
+pub fn vram_budget_for(width: u32, height: u32) -> usize {
+    let pixels = (width as usize).saturating_mul(height as usize);
+    if width >= 3840 || height >= 2160 || pixels >= 3840 * 2160 {
+        1024 * 1024 * 1024
+    } else {
+        512 * 1024 * 1024
+    }
+}
 
 const USAGE_PLANE: u32 = 1 | 8;
 
@@ -51,6 +63,93 @@ pub struct LayerParams {
     pub shadows: f32,
     pub lut_intensity: f32,
     pub mask: u32,
+}
+
+/// Preview composite size. Sources stay full resolution and are sampled into this target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RenderScale {
+    #[default]
+    Full,
+    /// 1080p when the sequence is 3840×2160.
+    Half,
+    /// 540p when the sequence is 3840×2160.
+    Quarter,
+}
+
+impl RenderScale {
+    pub fn divisor(self) -> u32 {
+        match self {
+            Self::Full => 1,
+            Self::Half => 2,
+            Self::Quarter => 4,
+        }
+    }
+
+    pub fn output_size(self, width: u32, height: u32) -> (u32, u32) {
+        let divisor = self.divisor();
+        ((width / divisor).max(1), (height / divisor).max(1))
+    }
+}
+
+/// Reconstruction kernel for the scale pass. Preview [`RenderScale`] still composites at the reduced size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScaleFilter {
+    #[default]
+    Bilinear,
+    Bicubic,
+    Lanczos,
+}
+
+/// Optional passes wired to the precompiled FX shaders. Empty by default.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PostFx {
+    pub chroma_key: bool,
+    pub vignette: bool,
+    pub chromatic: bool,
+    pub grain: bool,
+    pub transition: Option<u32>,
+    pub transition_progress: f32,
+}
+
+impl PostFx {
+    pub fn is_empty(self) -> bool {
+        !self.chroma_key
+            && !self.vignette
+            && !self.chromatic
+            && !self.grain
+            && self.transition.is_none()
+    }
+
+    pub fn pass_count(self) -> u32 {
+        u32::from(self.chroma_key)
+            + u32::from(self.vignette)
+            + u32::from(self.chromatic)
+            + u32::from(self.grain)
+            + u32::from(self.transition.is_some())
+    }
+}
+
+/// First layer that must be drawn. Earlier layers are fully covered by an opaque, uncropped, axis-aligned layer.
+pub fn first_visible_layer(params: &[LayerParams]) -> usize {
+    let mut start = 0usize;
+    for (index, layer) in params.iter().enumerate() {
+        if layer_covers_frame(layer) {
+            start = index;
+        }
+    }
+    start
+}
+
+fn layer_covers_frame(layer: &LayerParams) -> bool {
+    layer.opacity >= 0.999
+        && layer.blend == 0
+        && layer.rotation_rad.abs() < 1.0e-3
+        && layer.scale_x >= 1.0
+        && layer.scale_y >= 1.0
+        && layer.pos_x.abs() < 1.0e-3
+        && layer.pos_y.abs() < 1.0e-3
+        && layer.crop.iter().all(|value| value.abs() <= 1.0e-4)
+        && layer.mask & MASK_CROP == 0
 }
 
 impl Default for LayerParams {
@@ -160,12 +259,19 @@ struct RgbaSlot {
     rgba: PooledTextureId,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SourceSet {
+    ids: [PooledTextureId; MAX_COMPOSITE_LAYERS],
+    count: u8,
+}
+
 struct SceneBindings {
     transient_ids: [PooledTextureId; 4],
-    layer_bgs: [wgpu::BindGroup; 4],
-    down_bg: wgpu::BindGroup,
+    layer_bgs: Vec<wgpu::BindGroup>,
+    ping_bg: [wgpu::BindGroup; 2],
     blur_h_bg: wgpu::BindGroup,
     blur_v_bg: wgpu::BindGroup,
+    transition_bg: wgpu::BindGroup,
 }
 
 pub struct GpuRenderEngine {
@@ -187,10 +293,16 @@ pub struct GpuRenderEngine {
     hist_read: Option<wgpu::Buffer>,
     pool: WgpuTexturePool,
     sizes: HashMap<PooledTextureId, (u32, u32)>,
-    sources: Option<[PooledTextureId; 4]>,
+    sources: Option<SourceSet>,
     sources_external: bool,
     scene_size: Option<(u32, u32)>,
     held_transients: Option<[PooledTextureId; 4]>,
+    present_held: Option<PooledTextureId>,
+    working_format: TextureFormat,
+    linear_working: bool,
+    render_scale: RenderScale,
+    scale_filter: ScaleFilter,
+    post_fx: PostFx,
     nv12_slots: [Option<Nv12Slot>; 4],
     pending_nv12: [Option<PendingNv12Pass>; 4],
     rgba_slots: [Option<RgbaSlot>; 4],
@@ -221,7 +333,12 @@ impl GpuRenderEngine {
             None
         };
         let max_texture_2d = device.limits().max_texture_dimension_2d;
-        let pipelines = PipelineCache::new(Arc::clone(&device)).map_err(RenderError::Gpu)?;
+        let (working_format, linear_working) = choose_working_format(&adapter);
+        let mut pipelines = PipelineCache::new(Arc::clone(&device)).map_err(RenderError::Gpu)?;
+        pipelines.set_working_format(match working_format {
+            TextureFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
+            _ => wgpu::TextureFormat::Rgba8Unorm,
+        });
         let pool = WgpuTexturePool::new(Arc::clone(&device), budget_bytes);
 
         let black = device.create_texture(&wgpu::TextureDescriptor {
@@ -348,6 +465,12 @@ impl GpuRenderEngine {
             sources_external: false,
             scene_size: None,
             held_transients: None,
+            present_held: None,
+            working_format,
+            linear_working,
+            render_scale: RenderScale::Full,
+            scale_filter: ScaleFilter::Bilinear,
+            post_fx: PostFx::default(),
             nv12_slots: [None, None, None, None],
             pending_nv12: [None, None, None, None],
             rgba_slots: [None, None, None, None],
@@ -372,6 +495,30 @@ impl GpuRenderEngine {
 
     pub fn max_texture_2d(&self) -> u32 {
         self.max_texture_2d
+    }
+
+    pub fn uses_linear_target(&self) -> bool {
+        self.linear_working
+    }
+
+    pub fn output_size(&self, width: u32, height: u32) -> (u32, u32) {
+        self.render_scale.output_size(width, height)
+    }
+
+    pub fn set_render_scale(&mut self, scale: RenderScale) {
+        self.render_scale = scale;
+    }
+
+    pub fn set_scale_filter(&mut self, filter: ScaleFilter) {
+        self.scale_filter = filter;
+    }
+
+    pub fn set_post_fx(&mut self, fx: PostFx) {
+        self.post_fx = fx;
+    }
+
+    pub fn open_for_frame(width: u32, height: u32) -> Result<Self, RenderError> {
+        Self::open(vram_budget_for(width, height))
     }
 
     pub fn pool_stats(&self) -> PoolStats {
@@ -535,7 +682,7 @@ impl GpuRenderEngine {
     }
 
     /// Composites externally uploaded layer textures. The returned id stays valid until the next
-    /// `render_external_layers` or `render_layers` call.
+    /// `render_external_layers` or `render_layers` call. Its size is [`Self::output_size`].
     pub fn render_external_layers(
         &mut self,
         width: u32,
@@ -544,46 +691,62 @@ impl GpuRenderEngine {
         params: &[LayerParams],
         blur: bool,
     ) -> Result<PooledTextureId, RenderError> {
-        if sources.is_empty() || sources.len() > 4 || params.is_empty() || width == 0 || height == 0
-        {
+        if sources.is_empty() || params.is_empty() || width == 0 || height == 0 {
             return Err(RenderError::InvalidDimensions(width, height));
         }
-        let mut padded_src = [sources[0]; 4];
-        for (index, id) in sources.iter().take(4).enumerate() {
-            padded_src[index] = *id;
+        if sources.len() > MAX_COMPOSITE_LAYERS {
+            return Err(RenderError::Gpu(format!(
+                "composite layer count {} exceeds {MAX_COMPOSITE_LAYERS}",
+                sources.len()
+            )));
         }
-        let mut padded_params = [LayerParams::default(); 4];
-        for (index, param) in params.iter().take(4).enumerate() {
-            padded_params[index] = *param;
+        let count = sources.len().min(params.len());
+        let mut ids = [sources[0]; MAX_COMPOSITE_LAYERS];
+        for (index, id) in sources.iter().take(count).enumerate() {
+            ids[index] = *id;
         }
-        for param in padded_params.iter_mut().skip(sources.len().min(params.len())) {
-            param.opacity = 0.0;
-        }
+        let set = SourceSet {
+            ids,
+            count: count as u8,
+        };
         if self.scene_size != Some((width, height)) || !self.sources_external {
             self.drop_scene();
             self.sources_external = true;
             self.scene_size = Some((width, height));
         }
-        if self.sources != Some(padded_src) {
-            self.sources = Some(padded_src);
+        if self.sources != Some(set) {
+            self.sources = Some(set);
             self.bindings = None;
         }
-        if let Some(previous) = self.held_transients.take() {
-            self.release_transients(previous);
+        self.render_composite(width, height, &params[..count], blur)
+    }
+
+    /// Draws `plan` bottom-to-top. Fully covered layers below an opaque top layer are not drawn.
+    pub fn render_plan(
+        &mut self,
+        plan: &crate::RenderGraphPlan,
+        textures: &[PooledTextureId],
+        blur: bool,
+    ) -> Result<PooledTextureId, RenderError> {
+        if plan.layers.is_empty() || textures.len() < plan.layers.len() || plan.width == 0 || plan.height == 0
+        {
+            return Err(RenderError::InvalidDimensions(plan.width, plan.height));
         }
-        let ids = self.acquire_transients(width, height);
-        let known = self
-            .bindings
-            .as_ref()
-            .map(|bindings| bindings.transient_ids)
-            == Some(ids);
-        if !known {
-            self.bindings = Some(self.make_bindings(ids));
-            self.binding_rebuilds += 1;
+        if plan.layers.len() > MAX_COMPOSITE_LAYERS {
+            return Err(RenderError::Gpu(format!(
+                "render plan has {} layers; the compositor draws at most {MAX_COMPOSITE_LAYERS}",
+                plan.layers.len()
+            )));
         }
-        self.encode_frame(width, height, &padded_params, blur, ids, blur)?;
-        self.held_transients = Some(ids);
-        Ok(if blur { ids[0] } else { ids[1] })
+        let params: Vec<LayerParams> = plan.layers.iter().map(layer_params_from_node).collect();
+        let start = first_visible_layer(&params);
+        self.render_external_layers(
+            plan.width,
+            plan.height,
+            &textures[start..plan.layers.len()],
+            &params[start..],
+            blur,
+        )
     }
 
     pub fn render_layers(
@@ -598,28 +761,31 @@ impl GpuRenderEngine {
         if width == 0 || height == 0 || width > self.max_texture_2d || height > self.max_texture_2d {
             return Err(RenderError::InvalidDimensions(width, height));
         }
-        if let Some(previous) = self.held_transients.take() {
-            self.release_transients(previous);
-        }
-        let hash = hash_layers(width, height, layers, blur);
+        self.release_held();
+        let hash = hash_layers(width, height, layers, blur, self.preview_fingerprint());
         if self.frame_cache.observe(hash) {
             return Ok(self.stats(true, started, 0, 0));
         }
         self.ensure_scene(width, height)?;
-        let ids = self.acquire_transients(width, height);
-        let known = self
-            .bindings
-            .as_ref()
-            .map(|bindings| bindings.transient_ids)
-            == Some(ids);
-        if !known {
-            self.bindings = Some(self.make_bindings(ids));
-            self.binding_rebuilds += 1;
-        }
-        let encoded = self.encode_frame(width, height, layers, blur, ids, false);
+        let (out_w, out_h) = self.output_size(width, height);
+        let ids = self.acquire_transients(out_w, out_h);
+        self.rebuild_bindings_if_needed(ids);
+        let present = self.acquire_present(out_w, out_h);
+        let encoded = self.encode_frame(out_w, out_h, layers, blur, ids, false, present);
         self.release_transients(ids);
+        if let Some(id) = present {
+            self.pool.release(id);
+        }
         encoded?;
-        let passes = if blur { 7 } else { 4 };
+        let start = first_visible_layer(layers);
+        let mut passes = layers.len().saturating_sub(start) as u32;
+        passes += self.post_fx.pass_count();
+        if blur {
+            passes += 3;
+        }
+        if self.linear_working {
+            passes += 1;
+        }
         Ok(self.stats(false, started, passes, 1))
     }
 
@@ -684,9 +850,41 @@ impl GpuRenderEngine {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, RenderError> {
+        let mut dst = Vec::new();
+        self.read_rgba_into(id, width, height, &mut dst)?;
+        Ok(dst)
+    }
+
+    /// Copies `id` into `dst`, reusing `dst`'s allocation when it is already large enough.
+    pub fn read_rgba_into(
+        &mut self,
+        id: PooledTextureId,
+        width: u32,
+        height: u32,
+        dst: &mut Vec<u8>,
+    ) -> Result<(), RenderError> {
         self.flush_pending_nv12()?;
         self.readback
-            .read_texture(&self.device, &self.queue, self.pool.texture(id), width, height)
+            .read_texture_into(&self.device, &self.queue, self.pool.texture(id), width, height, dst)
+            .map_err(RenderError::Gpu)
+    }
+
+    /// Queues a copy. After three staged frames, [`Self::take_delayed_readback`] returns frame N-2.
+    pub fn stage_readback(
+        &mut self,
+        id: PooledTextureId,
+        width: u32,
+        height: u32,
+    ) -> Result<(), RenderError> {
+        self.flush_pending_nv12()?;
+        self.readback
+            .stage_readback(&self.device, &self.queue, self.pool.texture(id), width, height)
+            .map_err(RenderError::Gpu)
+    }
+
+    pub fn take_delayed_readback(&mut self, dst: &mut Vec<u8>) -> Result<Option<()>, RenderError> {
+        self.readback
+            .take_delayed_into(&self.device, dst)
             .map_err(RenderError::Gpu)
     }
 
@@ -979,13 +1177,13 @@ impl GpuRenderEngine {
             [40, 80, 220, 255],
             [230, 230, 230, 255],
         ];
-        let mut sources = [PooledTextureId(0); 4];
+        let mut ids = [PooledTextureId(0); MAX_COMPOSITE_LAYERS];
         for (index, color) in COLORS.iter().enumerate() {
             let id = self.pool.acquire(rgba_desc(width, height), TEXTURE_USAGE_TARGET);
             self.upload_solid(id, width, height, *color);
-            sources[index] = id;
+            ids[index] = id;
         }
-        self.sources = Some(sources);
+        self.sources = Some(SourceSet { ids, count: 4 });
         self.sources_external = false;
         self.scene_size = Some((width, height));
         self.bindings = None;
@@ -995,8 +1193,8 @@ impl GpuRenderEngine {
     fn drop_scene(&mut self) {
         if !self.sources_external {
             if let Some(sources) = self.sources.take() {
-                for id in sources {
-                    self.pool.release(id);
+                for id in sources.ids.iter().take(sources.count as usize) {
+                    self.pool.release(*id);
                 }
             }
         } else {
@@ -1030,14 +1228,114 @@ impl GpuRenderEngine {
     }
 
     fn acquire_transients(&mut self, width: u32, height: u32) -> [PooledTextureId; 4] {
-        let ping = rgba_desc(width, height);
-        let half = rgba_desc((width / 2).max(1), (height / 2).max(1));
+        let ping = self.target_desc(width, height);
+        let half = self.target_desc((width / 2).max(1), (height / 2).max(1));
         [
             self.pool.acquire(ping, TEXTURE_USAGE_TARGET),
             self.pool.acquire(ping, TEXTURE_USAGE_TARGET),
             self.pool.acquire(half, TEXTURE_USAGE_TARGET),
             self.pool.acquire(half, TEXTURE_USAGE_TARGET),
         ]
+    }
+
+    fn target_desc(&self, width: u32, height: u32) -> TextureDescriptor {
+        TextureDescriptor {
+            width,
+            height,
+            format: self.working_format,
+        }
+    }
+
+    fn acquire_present(&mut self, width: u32, height: u32) -> Option<PooledTextureId> {
+        if self.linear_working {
+            Some(self.pool.acquire(rgba_desc(width, height), TEXTURE_USAGE_TARGET))
+        } else {
+            None
+        }
+    }
+
+    fn release_held(&mut self) {
+        if let Some(previous) = self.held_transients.take() {
+            self.release_transients(previous);
+        }
+        if let Some(id) = self.present_held.take() {
+            self.pool.release(id);
+        }
+    }
+
+    fn rebuild_bindings_if_needed(&mut self, ids: [PooledTextureId; 4]) {
+        let known = self
+            .bindings
+            .as_ref()
+            .map(|bindings| bindings.transient_ids)
+            == Some(ids);
+        if !known {
+            self.bindings = Some(self.make_bindings(ids));
+            self.binding_rebuilds += 1;
+        }
+    }
+
+    fn preview_fingerprint(&self) -> u32 {
+        let scale = match self.render_scale {
+            RenderScale::Full => 0,
+            RenderScale::Half => 1,
+            RenderScale::Quarter => 2,
+        };
+        let filter = match self.scale_filter {
+            ScaleFilter::Bilinear => 0,
+            ScaleFilter::Bicubic => 1,
+            ScaleFilter::Lanczos => 2,
+        };
+        let mut fx = 0u32;
+        if self.post_fx.chroma_key {
+            fx |= 1;
+        }
+        if self.post_fx.vignette {
+            fx |= 2;
+        }
+        if self.post_fx.chromatic {
+            fx |= 4;
+        }
+        if self.post_fx.grain {
+            fx |= 8;
+        }
+        if self.post_fx.transition.is_some() {
+            fx |= 16;
+        }
+        scale | (filter << 2) | (fx << 4) | (u32::from(self.linear_working) << 12)
+    }
+
+    fn render_composite(
+        &mut self,
+        width: u32,
+        height: u32,
+        params: &[LayerParams],
+        blur: bool,
+    ) -> Result<PooledTextureId, RenderError> {
+        self.warmup()?;
+        self.release_held();
+        let (out_w, out_h) = self.output_size(width, height);
+        let ids = self.acquire_transients(out_w, out_h);
+        self.rebuild_bindings_if_needed(ids);
+        let present = self.acquire_present(out_w, out_h);
+        match self.encode_frame(out_w, out_h, params, blur, ids, blur, present) {
+            Ok(cursor) => {
+                self.held_transients = Some(ids);
+                if let Some(id) = present {
+                    self.present_held = Some(id);
+                    Ok(id)
+                } else {
+                    Ok(ids[cursor])
+                }
+            }
+            Err(err) => {
+                self.release_transients(ids);
+                if let Some(id) = present {
+                    self.pool.release(id);
+                }
+                Err(err)
+            }
+        }
     }
 
     fn alloc_rgba_slot(
@@ -1160,19 +1458,58 @@ impl GpuRenderEngine {
 
     fn make_bindings(&self, ids: [PooledTextureId; 4]) -> SceneBindings {
         let sources = self.sources.expect("scene sources");
-        let layer_bgs = [
-            self.uber_bg(&self.black_view, self.pool.view(sources[0])),
-            self.uber_bg(self.pool.view(ids[0]), self.pool.view(sources[1])),
-            self.uber_bg(self.pool.view(ids[1]), self.pool.view(sources[2])),
-            self.uber_bg(self.pool.view(ids[0]), self.pool.view(sources[3])),
-        ];
+        let count = sources.count as usize;
+        let mut layer_bgs = Vec::with_capacity(count);
+        for index in 0..count {
+            let bg = if index == 0 {
+                self.uber_bg(&self.black_view, self.pool.view(sources.ids[index]))
+            } else if index % 2 == 1 {
+                self.uber_bg(self.pool.view(ids[0]), self.pool.view(sources.ids[index]))
+            } else {
+                self.uber_bg(self.pool.view(ids[1]), self.pool.view(sources.ids[index]))
+            };
+            layer_bgs.push(bg);
+        }
+        let second = if count > 1 { 1 } else { 0 };
         SceneBindings {
             transient_ids: ids,
-            down_bg: self.fx_bg(self.pool.view(ids[1])),
+            ping_bg: [
+                self.fx_bg(self.pool.view(ids[0])),
+                self.fx_bg(self.pool.view(ids[1])),
+            ],
             blur_h_bg: self.fx_bg(self.pool.view(ids[2])),
             blur_v_bg: self.fx_bg(self.pool.view(ids[3])),
+            transition_bg: self.transition_bg(
+                self.pool.view(sources.ids[0]),
+                self.pool.view(sources.ids[second]),
+            ),
             layer_bgs,
         }
+    }
+
+    fn transition_bg(&self, from: &wgpu::TextureView, to: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("transition-bg"),
+            layout: self.pipelines.transition_layout(),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(from),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(to),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(self.pipelines.linear()),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: uniform_binding(self.pipelines.ring(), self.pipelines.stride()),
+                },
+            ],
+        })
     }
 
     fn uber_bg(&self, base: &wgpu::TextureView, layer: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -1277,11 +1614,12 @@ impl GpuRenderEngine {
         &mut self,
         width: u32,
         height: u32,
-        layers: &[LayerParams; 4],
+        layers: &[LayerParams],
         blur: bool,
         ids: [PooledTextureId; 4],
         upsample_blur: bool,
-    ) -> Result<(), RenderError> {
+        present: Option<PooledTextureId>,
+    ) -> Result<usize, RenderError> {
         let queue = self.queue.clone();
         let mut encoder = self
             .device
@@ -1291,19 +1629,29 @@ impl GpuRenderEngine {
         if let Some(ts) = &self.timestamps {
             encoder.write_timestamp(&ts.query, 0);
         }
-        // Merge staged NV12 -> RGBA conversion passes into this frame's CommandEncoder
-        // so upload conversion + layer compositing execute in a single queue.submit.
         let _ = self.encode_pending_nv12(&mut encoder)?;
-        let dest = [ids[0], ids[1], ids[0], ids[1]];
-        for (index, layer) in layers.iter().enumerate() {
-            let uniform = uber_from(layer);
+        let start = first_visible_layer(layers);
+        let count = layers.len();
+        for index in start..count {
+            let uniform = uber_from(&layers[index], self.linear_working);
             let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
-            let clear = index == 0;
+            let owned_bg = if index == start && start > 0 {
+                let source_id = self.sources.expect("scene sources").ids[index];
+                Some(self.uber_bg(&self.black_view, self.pool.view(source_id)))
+            } else {
+                None
+            };
             let pipeline = self.pipelines.ensure_uber().map_err(RenderError::Gpu)?;
-            let view = self.pool.view(dest[index]);
-            let bg = &self.bindings.as_ref().unwrap().layer_bgs[index];
-            draw_pass(&mut encoder, pipeline, bg, view, offset, clear);
+            let view = self.pool.view(ids[index % 2]);
+            if let Some(bg) = owned_bg.as_ref() {
+                draw_pass(&mut encoder, pipeline, bg, view, offset, true);
+            } else {
+                let bg = &self.bindings.as_ref().unwrap().layer_bgs[index];
+                draw_pass(&mut encoder, pipeline, bg, view, offset, index == start);
+            }
         }
+        let mut cursor = count.saturating_sub(1) % 2;
+        cursor = self.apply_post_fx(&mut encoder, &queue, ids, cursor, width, height)?;
         if blur {
             let half_w = (width / 2).max(1) as f32;
             let half_h = (height / 2).max(1) as f32;
@@ -1322,23 +1670,45 @@ impl GpuRenderEngine {
                 let view = self.pool.view(dest_id);
                 let bindings = self.bindings.as_ref().unwrap();
                 let bg = match bg_index {
-                    0 => &bindings.down_bg,
+                    0 => &bindings.ping_bg[cursor],
                     1 => &bindings.blur_h_bg,
                     _ => &bindings.blur_v_bg,
                 };
                 draw_pass(&mut encoder, pipeline, bg, view, offset, false);
             }
             if upsample_blur {
+                let (mode, use_scale) = match self.scale_filter {
+                    ScaleFilter::Bilinear => (0.0, false),
+                    ScaleFilter::Bicubic => (1.0, true),
+                    ScaleFilter::Lanczos => (2.0, true),
+                };
                 let uniform = FxUniform {
-                    params: [0.0, 0.0, 0.0, 0.0],
+                    params: [mode, 1.0 / half_w, 1.0 / half_h, 0.0],
                     extra: [0.0; 4],
                 };
                 let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
-                let pipeline = self.pipelines.ensure_blur().map_err(RenderError::Gpu)?;
-                let view = self.pool.view(ids[0]);
+                let pipeline = if use_scale {
+                    self.pipelines.ensure_scale().map_err(RenderError::Gpu)?
+                } else {
+                    self.pipelines.ensure_blur().map_err(RenderError::Gpu)?
+                };
+                let dest = 1 - cursor;
+                let view = self.pool.view(ids[dest]);
                 let bg = &self.bindings.as_ref().unwrap().blur_h_bg;
                 draw_pass(&mut encoder, pipeline, bg, view, offset, false);
+                cursor = dest;
             }
+        }
+        if let Some(present_id) = present {
+            let uniform = FxUniform {
+                params: [0.0, 0.0, 0.0, 0.0],
+                extra: [0.0; 4],
+            };
+            let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
+            let pipeline = self.pipelines.ensure_present().map_err(RenderError::Gpu)?;
+            let view = self.pool.view(present_id);
+            let bg = &self.bindings.as_ref().unwrap().ping_bg[cursor];
+            draw_pass(&mut encoder, pipeline, bg, view, offset, true);
         }
         if let Some(ts) = &self.timestamps {
             encoder.write_timestamp(&ts.query, 1);
@@ -1347,11 +1717,155 @@ impl GpuRenderEngine {
         }
         self.queue.submit(Some(encoder.finish()));
         self.device.poll(wgpu::Maintain::Poll);
-        Ok(())
+        Ok(cursor)
+    }
+
+    fn apply_post_fx(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        ids: [PooledTextureId; 4],
+        mut cursor: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<usize, RenderError> {
+        let fx = self.post_fx;
+        if fx.chroma_key {
+            cursor = self.blit_fx(
+                encoder,
+                queue,
+                ids,
+                cursor,
+                FxUniform {
+                    params: [0.0, 1.0, 0.0, 0.25],
+                    extra: [0.15, 0.0, 0.0, 0.0],
+                },
+                0,
+            )?;
+        }
+        if fx.vignette {
+            cursor = self.blit_fx(
+                encoder,
+                queue,
+                ids,
+                cursor,
+                FxUniform {
+                    params: [0.45, 1.15, 0.65, 0.0],
+                    extra: [0.0; 4],
+                },
+                1,
+            )?;
+        }
+        if fx.chromatic {
+            cursor = self.blit_fx(
+                encoder,
+                queue,
+                ids,
+                cursor,
+                FxUniform {
+                    params: [0.008, 0.0, 0.0, 0.0],
+                    extra: [0.0; 4],
+                },
+                2,
+            )?;
+        }
+        if fx.grain {
+            cursor = self.blit_fx(
+                encoder,
+                queue,
+                ids,
+                cursor,
+                FxUniform {
+                    params: [0.035, 1.0, 2.0, 0.0],
+                    extra: [width as f32, height as f32, 0.0, 0.0],
+                },
+                3,
+            )?;
+        }
+        if let Some(kind) = fx.transition {
+            cursor = self.blit_fx(
+                encoder,
+                queue,
+                ids,
+                cursor,
+                FxUniform {
+                    params: [kind as f32, fx.transition_progress, 0.0, 0.0],
+                    extra: [0.0; 4],
+                },
+                4,
+            )?;
+        }
+        Ok(cursor)
+    }
+
+    fn blit_fx(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        ids: [PooledTextureId; 4],
+        cursor: usize,
+        uniform: FxUniform,
+        which: u8,
+    ) -> Result<usize, RenderError> {
+        let offset = self.pipelines.write(queue, uniform_bytes(&uniform));
+        let pipeline = match which {
+            0 => self.pipelines.ensure_chroma().map_err(RenderError::Gpu)?,
+            1 => self.pipelines.ensure_vignette().map_err(RenderError::Gpu)?,
+            2 => self.pipelines.ensure_chromatic().map_err(RenderError::Gpu)?,
+            3 => self.pipelines.ensure_grain().map_err(RenderError::Gpu)?,
+            _ => self.pipelines.ensure_transition().map_err(RenderError::Gpu)?,
+        };
+        let dest = 1 - cursor;
+        let view = self.pool.view(ids[dest]);
+        if which == 4 {
+            let bg = &self.bindings.as_ref().unwrap().transition_bg;
+            draw_pass(encoder, pipeline, bg, view, offset, false);
+        } else {
+            let bg = &self.bindings.as_ref().unwrap().ping_bg[cursor];
+            draw_pass(encoder, pipeline, bg, view, offset, false);
+        }
+        Ok(dest)
     }
 }
 
-fn uber_from(layer: &LayerParams) -> UberUniform {
+pub fn layer_params_from_node(node: &crate::RenderNode) -> LayerParams {
+    let eval = &node.evaluated_transform;
+    let crop = [
+        node.transform.crop_left,
+        node.transform.crop_right,
+        node.transform.crop_top,
+        node.transform.crop_bottom,
+    ];
+    let mut mask = MASK_GRADE;
+    if crop.iter().any(|value| *value > 0.0) {
+        mask |= MASK_CROP;
+    }
+    if eval.color_grade.lut_path.is_some() {
+        mask |= MASK_LUT;
+    }
+    LayerParams {
+        opacity: eval.opacity,
+        blend: gpu_blend_index(eval.blend_mode),
+        rotation_rad: eval.rotation_deg.to_radians(),
+        scale_x: eval.scale_x,
+        scale_y: eval.scale_y,
+        pos_x: eval.pos_x,
+        pos_y: eval.pos_y,
+        anchor_x: node.transform.anchor_x,
+        anchor_y: node.transform.anchor_y,
+        crop,
+        exposure: eval.color_grade.exposure,
+        contrast: eval.color_grade.contrast,
+        saturation: eval.color_grade.saturation,
+        temperature: eval.color_grade.temperature,
+        highlights: eval.color_grade.highlights,
+        shadows: eval.color_grade.shadows,
+        lut_intensity: eval.color_grade.lut_intensity,
+        mask,
+    }
+}
+
+fn uber_from(layer: &LayerParams, linear: bool) -> UberUniform {
     UberUniform {
         m0: [layer.pos_x, layer.pos_y, layer.scale_x, layer.scale_y],
         m1: [layer.rotation_rad, 0.0, 0.0, 0.0],
@@ -1368,17 +1882,24 @@ fn uber_from(layer: &LayerParams) -> UberUniform {
             layer.opacity,
             layer.lut_intensity,
         ],
-        flags: [layer.blend, layer.mask, 0, 0],
+        flags: [layer.blend, layer.mask, u32::from(linear), 0],
         anchor: [layer.anchor_x, layer.anchor_y, 0.0, 0.0],
     }
 }
 
-fn hash_layers(width: u32, height: u32, layers: &[LayerParams; 4], blur: bool) -> u64 {
+fn hash_layers(
+    width: u32,
+    height: u32,
+    layers: &[LayerParams; 4],
+    blur: bool,
+    fingerprint: u32,
+) -> u64 {
     let mut bytes = [0u8; 384];
     let mut cursor = 0usize;
     push_u32(&mut bytes, &mut cursor, width);
     push_u32(&mut bytes, &mut cursor, height);
     push_u32(&mut bytes, &mut cursor, u32::from(blur));
+    push_u32(&mut bytes, &mut cursor, fingerprint);
     for layer in layers {
         push_f32(&mut bytes, &mut cursor, layer.opacity);
         push_u32(&mut bytes, &mut cursor, layer.blend);
@@ -1502,6 +2023,22 @@ fn is_software(info: &wgpu::AdapterInfo) -> bool {
         || name.contains("swiftshader")
         || name.contains("microsoft basic")
         || name.contains("software")
+}
+
+fn choose_working_format(adapter: &wgpu::Adapter) -> (TextureFormat, bool) {
+    let features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
+    let needed = wgpu::TextureUsages::RENDER_ATTACHMENT
+        | wgpu::TextureUsages::TEXTURE_BINDING
+        | wgpu::TextureUsages::COPY_SRC;
+    let supported = features
+        .flags
+        .contains(wgpu::TextureFormatFeatureFlags::FILTERABLE)
+        && features.allowed_usages.contains(needed);
+    if supported {
+        (TextureFormat::Rgba16Float, true)
+    } else {
+        (TextureFormat::Rgba8Unorm, false)
+    }
 }
 
 fn request_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, RenderError> {

@@ -372,3 +372,5 @@ pub const FX_CHROMATIC_WGSL: &str = include_str!("shaders/fx_chromatic.wgsl");
 pub const FX_GRAIN_WGSL: &str = include_str!("shaders/fx_grain.wgsl");
 pub const FX_TRANSITION_WGSL: &str = include_str!("shaders/fx_transition.wgsl");
 pub const FX_HISTOGRAM_WGSL: &str = include_str!("shaders/fx_histogram.wgsl");
+pub const FX_PRESENT_WGSL: &str = include_str!("shaders/fx_present.wgsl");
+pub const FX_SCALE_WGSL: &str = include_str!("shaders/fx_scale.wgsl");
