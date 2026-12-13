@@ -26,6 +26,11 @@ pub struct NleFrameBuffer {
 }
 
 #[repr(C)]
+pub struct NleNv12FrameBuffer {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
 pub struct NleAudioEngineHandle {
     _private: [u8; 0],
 }
@@ -80,6 +85,40 @@ pub struct NleFrameInfo {
     pub stride_bytes: u32,
     pub pts_ticks: i64,
     pub byte_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NleNv12FrameInfo {
+    pub width: u32,
+    pub height: u32,
+    pub y_stride: u32,
+    pub uv_stride: u32,
+    pub color_matrix: u32,
+    pub color_range: u32,
+    pub pts_ticks: i64,
+    pub y_byte_len: usize,
+    pub uv_byte_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NleDecodeBackendInfo {
+    pub is_hardware: u32,
+    pub decode_threads: u32,
+    pub backend_name: [c_char; 64],
+    pub codec_name: [c_char; 64],
+}
+
+impl Default for NleDecodeBackendInfo {
+    fn default() -> Self {
+        Self {
+            is_hardware: 0,
+            decode_threads: 0,
+            backend_name: [0; 64],
+            codec_name: [0; 64],
+        }
+    }
 }
 
 #[repr(C)]
@@ -408,6 +447,25 @@ extern "C" {
         out_info: *mut NleFrameInfo,
     ) -> NleStatus;
     pub fn nle_frame_buffer_release(frame: *mut NleFrameBuffer);
+
+    pub fn nle_media_decode_frame_nv12(
+        handle: *mut NleEngineHandle,
+        path_utf8: *const c_char,
+        pts_ticks: i64,
+        out_frame: *mut *mut NleNv12FrameBuffer,
+    ) -> NleStatus;
+    pub fn nle_nv12_frame_buffer_y_data(frame: *const NleNv12FrameBuffer) -> *const u8;
+    pub fn nle_nv12_frame_buffer_uv_data(frame: *const NleNv12FrameBuffer) -> *const u8;
+    pub fn nle_nv12_frame_buffer_info(
+        frame: *const NleNv12FrameBuffer,
+        out_info: *mut NleNv12FrameInfo,
+    ) -> NleStatus;
+    pub fn nle_nv12_frame_buffer_release(frame: *mut NleNv12FrameBuffer);
+    pub fn nle_media_decode_backend_info(
+        handle: *const NleEngineHandle,
+        path_utf8: *const c_char,
+        out_info: *mut NleDecodeBackendInfo,
+    ) -> NleStatus;
 
     pub fn nle_media_cache_hits(handle: *const NleEngineHandle) -> u64;
     pub fn nle_media_cache_entries(handle: *const NleEngineHandle) -> usize;

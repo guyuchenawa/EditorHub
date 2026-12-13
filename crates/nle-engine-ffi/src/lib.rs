@@ -367,6 +367,59 @@ impl NleEngine {
         Ok(VideoFrame { raw, info })
     }
 
+    pub fn decode_frame_nv12(
+        &self,
+        path: &str,
+        pts_ticks: TimeTicks,
+    ) -> Result<Nv12VideoFrame, EngineError> {
+        let c_path = CString::new(path).map_err(|_| EngineError::InteriorNul)?;
+        let mut out_frame: *mut sys::NleNv12FrameBuffer = std::ptr::null_mut();
+        let status = unsafe {
+            sys::nle_media_decode_frame_nv12(
+                self.raw.as_ptr(),
+                c_path.as_ptr(),
+                pts_ticks,
+                &mut out_frame,
+            )
+        };
+        check_status(status)?;
+        let raw = NonNull::new(out_frame).ok_or(EngineError::Internal)?;
+        let mut info = sys::NleNv12FrameInfo::default();
+        let info_status = unsafe { sys::nle_nv12_frame_buffer_info(raw.as_ptr(), &mut info) };
+        if let Err(err) = check_status(info_status) {
+            unsafe { sys::nle_nv12_frame_buffer_release(raw.as_ptr()) };
+            return Err(err);
+        }
+        Ok(Nv12VideoFrame { raw, info })
+    }
+
+    /// Queries the active/last decode backend selected for `path` (or the most recent session if `None`).
+    pub fn decode_backend_info(&self, path: Option<&str>) -> Result<DecodeBackendInfo, EngineError> {
+        let c_path = match path {
+            Some(p) => Some(CString::new(p).map_err(|_| EngineError::InteriorNul)?),
+            None => None,
+        };
+        let mut raw_info = sys::NleDecodeBackendInfo::default();
+        let status = unsafe {
+            sys::nle_media_decode_backend_info(
+                self.raw.as_ptr(),
+                c_path.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                &mut raw_info,
+            )
+        };
+        check_status(status)?;
+        let to_string = |buf: &[c_char]| -> String {
+            let bytes: Vec<u8> = buf.iter().take_while(|&&b| b != 0).map(|&b| b as u8).collect();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        Ok(DecodeBackendInfo {
+            is_hardware: raw_info.is_hardware != 0,
+            decode_threads: raw_info.decode_threads,
+            backend_name: to_string(&raw_info.backend_name),
+            codec_name: to_string(&raw_info.codec_name),
+        })
+    }
+
     pub fn extract_frame_ppm(&self, media_path: &str, pts_ticks: TimeTicks, output_path: &Path) -> Result<(), EngineError> {
         let c_media = CString::new(media_path).map_err(|_| EngineError::InteriorNul)?;
         let out_str = output_path.to_str().ok_or(EngineError::InvalidArg)?;
@@ -478,6 +531,80 @@ impl VideoFrame {
 impl Drop for VideoFrame {
     fn drop(&mut self) {
         unsafe { sys::nle_frame_buffer_release(self.raw.as_ptr()) }
+    }
+}
+
+/// Active media decoder backend telemetry (hardware vs software decode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeBackendInfo {
+    pub is_hardware: bool,
+    pub decode_threads: u32,
+    pub backend_name: String,
+    pub codec_name: String,
+}
+
+/// Zero-copy RAII view into a tightly-packed NV12 (Y + interleaved UV) frame owned by C++20 `nle-engine`.
+pub struct Nv12VideoFrame {
+    raw: NonNull<sys::NleNv12FrameBuffer>,
+    info: sys::NleNv12FrameInfo,
+}
+
+unsafe impl Send for Nv12VideoFrame {}
+unsafe impl Sync for Nv12VideoFrame {}
+
+impl Nv12VideoFrame {
+    pub fn width(&self) -> u32 {
+        self.info.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.info.height
+    }
+
+    pub fn y_stride(&self) -> u32 {
+        self.info.y_stride
+    }
+
+    pub fn uv_stride(&self) -> u32 {
+        self.info.uv_stride
+    }
+
+    /// 0 = BT.601, 1 = BT.709, 2 = BT.2020.
+    pub fn color_matrix(&self) -> u32 {
+        self.info.color_matrix
+    }
+
+    /// 0 = Full range, 1 = Limited (studio/TV) range.
+    pub fn color_range(&self) -> u32 {
+        self.info.color_range
+    }
+
+    pub fn pts_ticks(&self) -> TimeTicks {
+        self.info.pts_ticks
+    }
+
+    /// Zero-copy borrow of the tightly-packed Y luma plane (`width * height` bytes).
+    pub fn y_plane(&self) -> &[u8] {
+        let ptr = unsafe { sys::nle_nv12_frame_buffer_y_data(self.raw.as_ptr()) };
+        if ptr.is_null() || self.info.y_byte_len == 0 {
+            return &[];
+        }
+        unsafe { slice::from_raw_parts(ptr, self.info.y_byte_len) }
+    }
+
+    /// Zero-copy borrow of the tightly-packed interleaved UV chroma plane (`width * (height / 2)` bytes).
+    pub fn uv_plane(&self) -> &[u8] {
+        let ptr = unsafe { sys::nle_nv12_frame_buffer_uv_data(self.raw.as_ptr()) };
+        if ptr.is_null() || self.info.uv_byte_len == 0 {
+            return &[];
+        }
+        unsafe { slice::from_raw_parts(ptr, self.info.uv_byte_len) }
+    }
+}
+
+impl Drop for Nv12VideoFrame {
+    fn drop(&mut self) {
+        unsafe { sys::nle_nv12_frame_buffer_release(self.raw.as_ptr()) }
     }
 }
 
@@ -3038,5 +3165,111 @@ LUT_3D_SIZE 2
         .unwrap();
         assert_eq!(dst[(8 * w as usize + 2) * 4], 0);
         assert_eq!(dst[(8 * w as usize + 12) * 4], 200);
+    }
+
+    #[test]
+    fn decode_frame_nv12_and_backend_info_work_with_auto_threads() {
+        let engine = NleEngine::new(EngineConfig {
+            frame_cache_max_bytes: 64 * 1024 * 1024,
+            decode_threads: 0,
+            prefer_hw_decode: true,
+        })
+        .expect("engine create");
+
+        let uri = "synthetic://bars?w=64&h=36&fps=30&dur=2";
+        let f0 = engine.decode_frame_nv12(uri, 0).expect("synthetic nv12");
+        assert_eq!(f0.width(), 64);
+        assert_eq!(f0.height(), 36);
+        assert_eq!(f0.y_stride(), 64);
+        assert_eq!(f0.uv_stride(), 64);
+        assert_eq!(f0.y_plane().len(), 64 * 36);
+        assert_eq!(f0.uv_plane().len(), 64 * 18);
+        assert_eq!(f0.color_matrix(), 1);
+        assert_eq!(f0.color_range(), 1);
+
+        let hits_before = engine.cache_hits();
+        let _f0_cached = engine.decode_frame_nv12(uri, 0).expect("cached nv12");
+        assert!(engine.cache_hits() > hits_before);
+
+        let syn_backend = engine
+            .decode_backend_info(Some(uri))
+            .expect("synthetic backend info");
+        assert!(!syn_backend.is_hardware);
+        assert_eq!(syn_backend.decode_threads, 0);
+        assert_eq!(syn_backend.backend_name, "synthetic");
+
+        if has_ffmpeg() {
+            let out_mp4 = std::env::temp_dir().join("nle_p0_nv12_session_test.mp4");
+            let _ = std::fs::remove_file(&out_mp4);
+            let queue = EncoderQueue::new(1).expect("enc queue");
+            let cfg = EncoderJobConfig {
+                input_path: None,
+                output_path: out_mp4.to_string_lossy().into_owned(),
+                container_format: "mp4".into(),
+                video_codec: EncoderVideoCodec::H264,
+                audio_codec: EncoderAudioCodec::None,
+                width: 128,
+                height: 72,
+                fps_num: 30,
+                fps_den: 1,
+                scale_mode: EncoderScaleMode::Stretch,
+                rate_control: EncoderRateControl::Vbr,
+                video_bitrate_kbps: 1000,
+                crf: 23,
+                audio_sample_rate: 48_000,
+                audio_channels: 0,
+                audio_bitrate_kbps: 0,
+                lut_cube_path: None,
+                watermark_text: None,
+                burn_timecode: false,
+                synthetic_frame_count: 10,
+            };
+            let job = queue.submit(&cfg).expect("submit mp4");
+            queue.start().expect("start mp4");
+            let mut done = false;
+            for _ in 0..300 {
+                let tel = queue.job_telemetry(job).expect("tel");
+                if tel.state == EncoderJobState::Completed {
+                    done = true;
+                    break;
+                }
+                assert_ne!(tel.state, EncoderJobState::Failed, "failed: {}", tel.error_message);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(done, "mp4 sample encode should complete");
+
+            let path_str = out_mp4.to_string_lossy().into_owned();
+            // Sequential decode across frames 0..4 without seeking, then seek back to 0.
+            for idx in 0..4i64 {
+                let pts = idx * 20_000;
+                let frame = engine
+                    .decode_frame_nv12(&path_str, pts)
+                    .expect("real mp4 nv12 decode");
+                assert_eq!(frame.width(), 128);
+                assert_eq!(frame.height(), 72);
+                assert_eq!(frame.y_plane().len(), 128 * 72);
+                assert_eq!(frame.uv_plane().len(), 128 * 36);
+            }
+            engine.clear_cache();
+            let sought = engine
+                .decode_frame_nv12(&path_str, 0)
+                .expect("seek back to 0");
+            assert_eq!(sought.width(), 128);
+
+            let backend = engine
+                .decode_backend_info(Some(&path_str))
+                .expect("real backend info");
+            assert_eq!(backend.decode_threads, 0);
+            assert!(
+                backend.backend_name == "d3d11va"
+                    || backend.backend_name == "software"
+                    || backend.backend_name == "videotoolbox"
+                    || backend.backend_name == "vaapi",
+                "unexpected backend: {}",
+                backend.backend_name
+            );
+            assert!(!backend.codec_name.is_empty());
+            let _ = std::fs::remove_file(&out_mp4);
+        }
     }
 }

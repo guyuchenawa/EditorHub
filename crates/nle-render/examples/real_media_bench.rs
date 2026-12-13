@@ -50,14 +50,20 @@ fn main() {
         None => generate_sample_mp4(960, 540, warmup + frames + 8),
     };
 
-    let decoder = NleEngine::new(EngineConfig {
+    let cpu_decoder = NleEngine::new(EngineConfig {
         frame_cache_max_bytes: 512 * 1024 * 1024,
-        decode_threads: 2,
+        decode_threads: 0,
         prefer_hw_decode: true,
     })
-    .expect("nle engine");
-    let info = decoder.probe(&input_path).expect("probe");
-    println!("EH-RENDER-BENCH-009");
+    .expect("nle cpu decoder");
+    let gpu_decoder = NleEngine::new(EngineConfig {
+        frame_cache_max_bytes: 512 * 1024 * 1024,
+        decode_threads: 0,
+        prefer_hw_decode: true,
+    })
+    .expect("nle gpu decoder");
+    let info = gpu_decoder.probe(&input_path).expect("probe");
+    println!("EH-RENDER-BENCH-009 (P0 direct NV12 + persistent decoder + single-submit)");
     println!("input={input_path}");
     println!(
         "video={}x{} fps={}/{} duration_ticks={} measured_frames={frames} warmup={warmup} layers={layers} blur={blur}",
@@ -87,12 +93,15 @@ fn main() {
     let mut exported: Vec<Vec<u8>> = Vec::new();
 
     let total_needed = warmup + frames;
+    let params = layer_params(layers);
+
+    // PATH A: CPU RGBA8 decode + CPU composite/grade/blur
     for index in 0..total_needed {
         let pts = frame_pts(index, fps_num, fps_den);
         let t0 = Instant::now();
-        let frame = decoder
+        let frame = cpu_decoder
             .decode_frame_rgba8(&input_path, pts)
-            .unwrap_or_else(|err| panic!("decode frame {index}: {err}"));
+            .unwrap_or_else(|err| panic!("cpu decode frame {index}: {err}"));
         let decode_ms = elapsed_ms(t0);
         let tight = tight_rgba(
             frame.as_rgba_slice(),
@@ -105,9 +114,6 @@ fn main() {
 
         if index < warmup {
             let _ = run_cpu(&tight, width, height, layers, blur);
-            let _ = run_gpu(
-                &mut gpu, &tight, width, height, layers, blur, index,
-            );
             continue;
         }
 
@@ -117,14 +123,37 @@ fn main() {
         cpu_decode.push(decode_ms);
         cpu_render.push(render_ms);
         cpu_total.push(decode_ms + render_ms);
+    }
+
+    // PATH B: Direct NV12 decode -> single-submit GPU YUV->RGBA + uber-shader composite
+    for index in 0..total_needed {
+        let pts = frame_pts(index, fps_num, fps_den);
+        let t0 = Instant::now();
+        let nv12 = gpu_decoder
+            .decode_frame_nv12(&input_path, pts)
+            .unwrap_or_else(|err| panic!("nv12 decode frame {index}: {err}"));
+        let decode_ms = elapsed_ms(t0);
+        let width = nv12.width();
+        let height = nv12.height();
+        let matrix = yuv_matrix_from_ffi(nv12.color_matrix());
+        let range = yuv_range_from_ffi(nv12.color_range());
+
+        if index < warmup {
+            let source = gpu
+                .upload_nv12_frame(0, width, height, matrix, range, nv12.y_plane(), nv12.uv_plane())
+                .expect("warmup nv12 upload");
+            let _ = gpu
+                .render_external_layers(width, height, &vec![source; layers], &params, blur)
+                .expect("warmup composite");
+            let _ = gpu.wait_idle().expect("warmup wait");
+            continue;
+        }
 
         let t_up = Instant::now();
-        let (y, uv) = rgba_to_nv12_limited_709(&tight, width, height);
         let source = gpu
-            .upload_nv12_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Limited, &y, &uv)
+            .upload_nv12_frame(0, width, height, matrix, range, nv12.y_plane(), nv12.uv_plane())
             .expect("nv12 upload");
         let upload_ms = elapsed_ms(t_up);
-        let params = layer_params(layers);
         let sources = vec![source; layers];
         let output = gpu
             .render_external_layers(width, height, &sources, &params, blur)
@@ -146,8 +175,18 @@ fn main() {
         gpu_total.push(decode_ms + upload_ms + timing.wait_ms + readback_ms);
     }
 
+    if let Ok(backend) = gpu_decoder.decode_backend_info(Some(&input_path)) {
+        println!(
+            "decode_backend={} is_hardware={} codec={} decode_threads={}",
+            backend.backend_name,
+            backend.is_hardware,
+            backend.codec_name,
+            backend.decode_threads
+        );
+    }
+
     let sustained_fps = sustained_pipeline(
-        &decoder,
+        &gpu_decoder,
         &mut gpu,
         &input_path,
         fps_num,
@@ -202,13 +241,13 @@ fn sustained_pipeline(
     let params = layer_params(layers);
     let start_index = warmup;
     let pts0 = frame_pts(start_index, fps_num, fps_den);
-    let first = decoder.decode_frame_rgba8(path, pts0).expect("sustained decode");
+    let first = decoder.decode_frame_nv12(path, pts0).expect("sustained nv12 decode");
     let width = first.width();
     let height = first.height();
-    let tight = tight_rgba(first.as_rgba_slice(), width, height, first.stride_bytes());
-    let (y, uv) = rgba_to_nv12_limited_709(&tight, width, height);
+    let matrix = yuv_matrix_from_ffi(first.color_matrix());
+    let range = yuv_range_from_ffi(first.color_range());
     let source = gpu
-        .upload_nv12_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Limited, &y, &uv)
+        .upload_nv12_frame(0, width, height, matrix, range, first.y_plane(), first.uv_plane())
         .expect("sustained upload");
     let _ = gpu
         .render_external_layers(width, height, &vec![source; layers], &params, blur)
@@ -217,15 +256,21 @@ fn sustained_pipeline(
     let started = Instant::now();
     for step in 1..frames {
         let pts = frame_pts(start_index + step, fps_num, fps_den);
-        let frame = decoder.decode_frame_rgba8(path, pts).expect("sustained decode");
-        let tight = tight_rgba(frame.as_rgba_slice(), width, height, frame.stride_bytes());
-        let (y, uv) = rgba_to_nv12_limited_709(&tight, width, height);
-        let source = gpu
-            .upload_nv12_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Limited, &y, &uv)
-            .expect("sustained upload");
+        let frame = decoder.decode_frame_nv12(path, pts).expect("sustained nv12 decode");
         let _ = gpu.wait_idle().expect("sustained wait");
+        let source = gpu
+            .upload_nv12_frame(
+                0,
+                frame.width(),
+                frame.height(),
+                yuv_matrix_from_ffi(frame.color_matrix()),
+                yuv_range_from_ffi(frame.color_range()),
+                frame.y_plane(),
+                frame.uv_plane(),
+            )
+            .expect("sustained upload");
         let _ = gpu
-            .render_external_layers(width, height, &vec![source; layers], &params, blur)
+            .render_external_layers(frame.width(), frame.height(), &vec![source; layers], &params, blur)
             .expect("sustained render");
     }
     let _ = gpu.wait_idle().expect("sustained final");
@@ -254,22 +299,20 @@ fn run_cpu(rgba: &[u8], width: u32, height: u32, layers: usize, blur: bool) -> V
     dst
 }
 
-fn run_gpu(
-    gpu: &mut GpuRenderEngine,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    layers: usize,
-    blur: bool,
-    _index: u32,
-) -> nle_render::PooledTextureId {
-    let (y, uv) = rgba_to_nv12_limited_709(rgba, width, height);
-    let source = gpu
-        .upload_nv12_frame(0, width, height, YuvMatrix::Bt709, YuvRange::Limited, &y, &uv)
-        .expect("warmup upload");
-    let params = layer_params(layers);
-    gpu.render_external_layers(width, height, &vec![source; layers], &params, blur)
-        .expect("warmup composite")
+fn yuv_matrix_from_ffi(code: u32) -> YuvMatrix {
+    match code {
+        0 => YuvMatrix::Bt601,
+        2 => YuvMatrix::Bt2020,
+        _ => YuvMatrix::Bt709,
+    }
+}
+
+fn yuv_range_from_ffi(code: u32) -> YuvRange {
+    if code == 0 {
+        YuvRange::Full
+    } else {
+        YuvRange::Limited
+    }
 }
 
 fn layer_params(layers: usize) -> Vec<LayerParams> {
@@ -329,34 +372,6 @@ fn separable_blur(pixels: &mut [u8], width: u32, height: u32) {
             }
         }
     }
-}
-
-fn rgba_to_nv12_limited_709(rgba: &[u8], width: u32, height: u32) -> (Vec<u8>, Vec<u8>) {
-    let w = width as usize;
-    let h = height as usize;
-    let mut y = vec![0u8; w * h];
-    let mut uv = vec![0u8; (w / 2) * (h / 2) * 2];
-    let kr = 0.2126f32;
-    let kg = 0.7152f32;
-    let kb = 0.0722f32;
-    for row in 0..h {
-        for col in 0..w {
-            let i = (row * w + col) * 4;
-            let r = rgba[i] as f32 / 255.0;
-            let g = rgba[i + 1] as f32 / 255.0;
-            let b = rgba[i + 2] as f32 / 255.0;
-            let luma = kr * r + kg * g + kb * b;
-            y[row * w + col] = (16.0 + 219.0 * luma).round().clamp(0.0, 255.0) as u8;
-            if row % 2 == 0 && col % 2 == 0 {
-                let cb = (b - luma) / (2.0 * (1.0 - kb));
-                let cr = (r - luma) / (2.0 * (1.0 - kr));
-                let o = (row / 2) * (w / 2) * 2 + (col / 2) * 2;
-                uv[o] = (128.0 + 224.0 * cb).round().clamp(0.0, 255.0) as u8;
-                uv[o + 1] = (128.0 + 224.0 * cr).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    (y, uv)
 }
 
 fn tight_rgba(src: &[u8], width: u32, height: u32, stride: u32) -> Vec<u8> {

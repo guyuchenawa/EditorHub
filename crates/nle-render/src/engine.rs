@@ -147,6 +147,13 @@ struct Nv12Slot {
     bg: wgpu::BindGroup,
 }
 
+#[derive(Clone, Copy)]
+struct PendingNv12Pass {
+    slot: usize,
+    matrix: YuvMatrix,
+    range: YuvRange,
+}
+
 struct RgbaSlot {
     width: u32,
     height: u32,
@@ -185,6 +192,7 @@ pub struct GpuRenderEngine {
     scene_size: Option<(u32, u32)>,
     held_transients: Option<[PooledTextureId; 4]>,
     nv12_slots: [Option<Nv12Slot>; 4],
+    pending_nv12: [Option<PendingNv12Pass>; 4],
     rgba_slots: [Option<RgbaSlot>; 4],
     timestamps: Option<TimestampKit>,
     timestamp_supported: bool,
@@ -341,6 +349,7 @@ impl GpuRenderEngine {
             scene_size: None,
             held_transients: None,
             nv12_slots: [None, None, None, None],
+            pending_nv12: [None, None, None, None],
             rgba_slots: [None, None, None, None],
             timestamps,
             timestamp_supported,
@@ -396,6 +405,7 @@ impl GpuRenderEngine {
     /// Blocks until the GPU finishes every submission already queued.
     /// Uses `on_submitted_work_done` together with `Maintain::Wait`.
     pub fn wait_idle(&mut self) -> Result<GpuTiming, RenderError> {
+        self.flush_pending_nv12()?;
         let started = Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         self.queue.on_submitted_work_done(move || {
@@ -459,7 +469,10 @@ impl GpuRenderEngine {
         Ok(id)
     }
 
-    /// Uploads NV12 planes and resolves them to a reusable RGBA target through `yuv_to_rgba.wgsl`.
+    /// Uploads NV12 planes and stages their `yuv_to_rgba.wgsl` conversion pass so it merges
+    /// into the next frame's `CommandEncoder` (single `queue.submit` per frame).
+    /// Direct consumers such as `read_rgba`, `histogram`, or `wait_idle` flush any staged pass
+    /// automatically, keeping the public API backward-compatible.
     pub fn upload_nv12_frame(
         &mut self,
         slot: usize,
@@ -513,31 +526,11 @@ impl GpuRenderEngine {
                 depth_or_array_layers: 1,
             },
         );
-        let uniform = YuvUniform {
-            flags: [matrix as u32, range as u32, 0, 0],
-        };
-        let queue = self.queue.clone();
-        let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
-        let pipeline = self
-            .pipelines
-            .ensure_yuv_nv12()
-            .map_err(RenderError::Gpu)?;
-        let bg = &self.nv12_slots[slot].as_ref().unwrap().bg;
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("nle-nv12-upload"),
-            });
-        draw_pass(
-            &mut encoder,
-            pipeline,
-            bg,
-            self.pool.view(rgba_id),
-            offset,
-            true,
-        );
-        self.queue.submit(Some(encoder.finish()));
-        self.device.poll(wgpu::Maintain::Poll);
+        self.pending_nv12[slot] = Some(PendingNv12Pass {
+            slot,
+            matrix,
+            range,
+        });
         Ok(rgba_id)
     }
 
@@ -691,6 +684,7 @@ impl GpuRenderEngine {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, RenderError> {
+        self.flush_pending_nv12()?;
         self.readback
             .read_texture(&self.device, &self.queue, self.pool.texture(id), width, height)
             .map_err(RenderError::Gpu)
@@ -865,6 +859,7 @@ impl GpuRenderEngine {
         height: u32,
     ) -> Result<[u32; 256], RenderError> {
         self.warmup()?;
+        self.flush_pending_nv12()?;
         if self.hist_storage.is_none() {
             self.hist_storage = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("nle-hist"),
@@ -1070,6 +1065,7 @@ impl GpuRenderEngine {
             }
         }
         if let Some(old) = self.nv12_slots[slot].take() {
+            self.pending_nv12[slot] = None;
             self.pool.release(old.y);
             self.pool.release(old.uv);
             self.pool.release(old.rgba);
@@ -1229,6 +1225,54 @@ impl GpuRenderEngine {
         })
     }
 
+    fn encode_pending_nv12(&mut self, encoder: &mut wgpu::CommandEncoder) -> Result<bool, RenderError> {
+        if !self.pending_nv12.iter().any(Option::is_some) {
+            return Ok(false);
+        }
+        let queue = self.queue.clone();
+        let mut encoded_any = false;
+        for slot_idx in 0..self.pending_nv12.len() {
+            let Some(job) = self.pending_nv12[slot_idx].take() else {
+                continue;
+            };
+            let Some(rgba_id) = self.nv12_slots[job.slot].as_ref().map(|s| s.rgba) else {
+                continue;
+            };
+            let uniform = YuvUniform {
+                flags: [job.matrix as u32, job.range as u32, 0, 0],
+            };
+            let offset = self.pipelines.write(&queue, uniform_bytes(&uniform));
+            let pipeline = self.pipelines.ensure_yuv_nv12().map_err(RenderError::Gpu)?;
+            let bg = &self.nv12_slots[job.slot].as_ref().unwrap().bg;
+            draw_pass(
+                encoder,
+                pipeline,
+                bg,
+                self.pool.view(rgba_id),
+                offset,
+                true,
+            );
+            encoded_any = true;
+        }
+        Ok(encoded_any)
+    }
+
+    fn flush_pending_nv12(&mut self) -> Result<(), RenderError> {
+        if !self.pending_nv12.iter().any(Option::is_some) {
+            return Ok(());
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("nle-nv12-flush"),
+            });
+        if self.encode_pending_nv12(&mut encoder)? {
+            self.queue.submit(Some(encoder.finish()));
+            self.device.poll(wgpu::Maintain::Poll);
+        }
+        Ok(())
+    }
+
     fn encode_frame(
         &mut self,
         width: u32,
@@ -1247,6 +1291,9 @@ impl GpuRenderEngine {
         if let Some(ts) = &self.timestamps {
             encoder.write_timestamp(&ts.query, 0);
         }
+        // Merge staged NV12 -> RGBA conversion passes into this frame's CommandEncoder
+        // so upload conversion + layer compositing execute in a single queue.submit.
+        let _ = self.encode_pending_nv12(&mut encoder)?;
         let dest = [ids[0], ids[1], ids[0], ids[1]];
         for (index, layer) in layers.iter().enumerate() {
             let uniform = uber_from(layer);

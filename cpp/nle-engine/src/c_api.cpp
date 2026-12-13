@@ -45,6 +45,10 @@ struct NleFrameBuffer {
     std::shared_ptr<const nle::media::FrameData> frame;
 };
 
+struct NleNv12FrameBuffer {
+    std::shared_ptr<const nle::media::Nv12FrameData> frame;
+};
+
 struct NleMidiEngineHandle {
     std::unique_ptr<nle::midi::MidiEngine> owned;
     nle::midi::MidiEngine* ptr = nullptr;
@@ -182,6 +186,79 @@ NleStatus nle_frame_buffer_info(const NleFrameBuffer* frame, NleFrameInfo* out_i
 
 void nle_frame_buffer_release(NleFrameBuffer* frame) {
     delete frame;
+}
+
+NleStatus nle_media_decode_frame_nv12(
+    NleEngineHandle* handle,
+    const char* path_utf8,
+    int64_t pts_ticks,
+    NleNv12FrameBuffer** out_frame
+) {
+    if (!handle || !handle->media || !path_utf8 || !out_frame) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    *out_frame = nullptr;
+    return ffi_guard([&]() -> NleStatus {
+        std::shared_ptr<const nle::media::Nv12FrameData> decoded;
+        const NleStatus st = handle->media->decode_frame_nv12(
+            std::string(path_utf8), pts_ticks, decoded
+        );
+        if (st != NLE_OK) {
+            return st;
+        }
+        auto buf = std::make_unique<NleNv12FrameBuffer>();
+        buf->frame = std::move(decoded);
+        *out_frame = buf.release();
+        return NLE_OK;
+    });
+}
+
+const uint8_t* nle_nv12_frame_buffer_y_data(const NleNv12FrameBuffer* frame) {
+    if (!frame || !frame->frame || frame->frame->y_plane.empty()) {
+        return nullptr;
+    }
+    return frame->frame->y_plane.data();
+}
+
+const uint8_t* nle_nv12_frame_buffer_uv_data(const NleNv12FrameBuffer* frame) {
+    if (!frame || !frame->frame || frame->frame->uv_plane.empty()) {
+        return nullptr;
+    }
+    return frame->frame->uv_plane.data();
+}
+
+NleStatus nle_nv12_frame_buffer_info(const NleNv12FrameBuffer* frame, NleNv12FrameInfo* out_info) {
+    if (!frame || !frame->frame || !out_info) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    out_info->width = frame->frame->width;
+    out_info->height = frame->frame->height;
+    out_info->y_stride = frame->frame->y_stride;
+    out_info->uv_stride = frame->frame->uv_stride;
+    out_info->color_matrix = frame->frame->color_matrix;
+    out_info->color_range = frame->frame->color_range;
+    out_info->pts_ticks = frame->frame->pts_ticks;
+    out_info->y_byte_len = frame->frame->y_plane.size();
+    out_info->uv_byte_len = frame->frame->uv_plane.size();
+    return NLE_OK;
+}
+
+void nle_nv12_frame_buffer_release(NleNv12FrameBuffer* frame) {
+    delete frame;
+}
+
+NleStatus nle_media_decode_backend_info(
+    const NleEngineHandle* handle,
+    const char* path_utf8,
+    NleDecodeBackendInfo* out_info
+) {
+    if (!handle || !handle->media || !out_info) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    return ffi_guard([&]() -> NleStatus {
+        const std::string path = path_utf8 ? std::string(path_utf8) : std::string();
+        return handle->media->decode_backend_info(path, *out_info);
+    });
 }
 
 uint64_t nle_media_cache_hits(const NleEngineHandle* handle) {

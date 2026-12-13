@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -20,7 +22,13 @@ namespace nle::media {
 
 namespace {
 
+template <size_t N>
+void copy_cstr(char (&dst)[N], const char* src) noexcept {
+    std::snprintf(dst, N, "%s", src ? src : "");
+}
+
 #ifdef NLE_HAS_FFMPEG
+constexpr size_t kMaxDecoderSessions = 8;
 struct AVFormatDeleter {
     void operator()(AVFormatContext* ctx) const noexcept {
         if (ctx) {
@@ -79,150 +87,429 @@ AVHWDeviceType preferred_hw_device_type() noexcept {
 #endif
 }
 
-NleStatus decode_via_ffmpeg_attempt(
+const char* hw_device_backend_name(AVHWDeviceType type) noexcept {
+    switch (type) {
+        case AV_HWDEVICE_TYPE_D3D11VA: return "d3d11va";
+        case AV_HWDEVICE_TYPE_VIDEOTOOLBOX: return "videotoolbox";
+        case AV_HWDEVICE_TYPE_VAAPI: return "vaapi";
+        default: return "hardware";
+    }
+}
+
+bool decoder_supports_hw_type(const AVCodec* decoder, AVHWDeviceType hw_type) noexcept {
+    if (!decoder || hw_type == AV_HWDEVICE_TYPE_NONE) {
+        return false;
+    }
+    for (int i = 0;; ++i) {
+        const AVCodecHWConfig* cfg = avcodec_get_hw_config(decoder, i);
+        if (!cfg) {
+            break;
+        }
+        if ((cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX) != 0 &&
+            cfg->device_type == hw_type) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint32_t detect_color_matrix(const AVFrame* src, uint32_t width, uint32_t height) noexcept {
+    if (!src) {
+        return 1;
+    }
+    switch (src->colorspace) {
+        case AVCOL_SPC_BT470BG:
+        case AVCOL_SPC_SMPTE170M:
+        case AVCOL_SPC_SMPTE240M:
+            return 0; // BT.601
+        case AVCOL_SPC_BT2020_NCL:
+        case AVCOL_SPC_BT2020_CL:
+            return 2; // BT.2020
+        case AVCOL_SPC_BT709:
+            return 1; // BT.709
+        default:
+            return (width >= 1280 || height >= 720) ? 1u : 0u;
+    }
+}
+
+uint32_t detect_color_range(const AVFrame* src) noexcept {
+    if (!src) {
+        return 1;
+    }
+    if (src->color_range == AVCOL_RANGE_JPEG ||
+        src->format == AV_PIX_FMT_YUVJ420P ||
+        src->format == AV_PIX_FMT_YUVJ422P ||
+        src->format == AV_PIX_FMT_YUVJ444P) {
+        return 0; // Full range
+    }
+    return 1; // Limited (TV/studio) range
+}
+#endif
+
+} // namespace
+
+struct DecoderSession {
+    std::string path;
+    NleDecodeBackendInfo backend_info{};
+    bool active_hw = false;
+    bool has_decoded_any = false;
+    bool has_last_sw_frame = false;
+    bool eof_reached = false;
+    int64_t last_decoded_pts_ticks = -1;
+    int64_t approx_frame_duration_ticks = kTicksPerSecond / 30;
+    int64_t stream_start_ts = 0;
+    bool has_stream_start_ts = false;
+    int video_idx = -1;
+#ifdef NLE_HAS_FFMPEG
+    std::unique_ptr<AVFormatContext, AVFormatDeleter> fmt;
+    std::unique_ptr<AVCodecContext, AVCodecCtxDeleter> codec_ctx;
+    std::unique_ptr<AVPacket, AVPacketDeleter> pkt;
+    std::unique_ptr<AVFrame, AVFrameDeleter> frame;
+    std::unique_ptr<AVFrame, AVFrameDeleter> best_frame;
+    std::unique_ptr<AVFrame, AVFrameDeleter> sw_frame;
+    std::unique_ptr<AVFrame, AVFrameDeleter> last_frame;
+    std::unique_ptr<SwsContext, SwsCtxDeleter> sws_rgba;
+    int sws_rgba_w = 0;
+    int sws_rgba_h = 0;
+    int sws_rgba_fmt = AV_PIX_FMT_NONE;
+    std::unique_ptr<SwsContext, SwsCtxDeleter> sws_nv12;
+    int sws_nv12_w = 0;
+    int sws_nv12_h = 0;
+    int sws_nv12_fmt = AV_PIX_FMT_NONE;
+#endif
+};
+
+namespace {
+
+#ifdef NLE_HAS_FFMPEG
+NleStatus open_decoder_session(
     const std::string& path,
-    int64_t pts_ticks,
     uint32_t decode_threads,
     bool use_hw,
-    std::shared_ptr<const FrameData>& out_frame
+    std::unique_ptr<DecoderSession>& out_session
 ) {
     AVFormatContext* raw_fmt = nullptr;
     if (avformat_open_input(&raw_fmt, path.c_str(), nullptr, nullptr) < 0 || !raw_fmt) {
         return NLE_ERR_IO;
     }
-    std::unique_ptr<AVFormatContext, AVFormatDeleter> fmt(raw_fmt);
-    if (avformat_find_stream_info(fmt.get(), nullptr) < 0) {
+    auto session = std::make_unique<DecoderSession>();
+    session->path = path;
+    session->fmt.reset(raw_fmt);
+
+    if (avformat_find_stream_info(session->fmt.get(), nullptr) < 0) {
         return NLE_ERR_DECODE;
     }
 
     const AVCodec* decoder = nullptr;
-    const int video_idx = av_find_best_stream(fmt.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+    const int video_idx = av_find_best_stream(
+        session->fmt.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0
+    );
     if (video_idx < 0 || !decoder) {
         return NLE_ERR_DECODE;
     }
+    session->video_idx = video_idx;
 
-    AVStream* st = fmt->streams[video_idx];
-    std::unique_ptr<AVCodecContext, AVCodecCtxDeleter> codec_ctx(avcodec_alloc_context3(decoder));
-    if (!codec_ctx) {
+    AVStream* st = session->fmt->streams[video_idx];
+    const AVHWDeviceType hw_type = preferred_hw_device_type();
+    if (use_hw && !decoder_supports_hw_type(decoder, hw_type)) {
+        return NLE_ERR_UNSUPPORTED;
+    }
+
+    session->codec_ctx.reset(avcodec_alloc_context3(decoder));
+    if (!session->codec_ctx) {
         return NLE_ERR_OUT_OF_MEMORY;
     }
-    if (avcodec_parameters_to_context(codec_ctx.get(), st->codecpar) < 0) {
+    if (avcodec_parameters_to_context(session->codec_ctx.get(), st->codecpar) < 0) {
         return NLE_ERR_DECODE;
     }
-    codec_ctx->thread_count = static_cast<int>(decode_threads);
+
+    // decode_threads == 0 lets FFmpeg automatically match optimal thread count.
+    session->codec_ctx->thread_count = static_cast<int>(decode_threads);
+    if (!use_hw) {
+        session->codec_ctx->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+    }
 
     if (use_hw) {
         AVBufferRef* raw_hw_ctx = nullptr;
-        const AVHWDeviceType hw_type = preferred_hw_device_type();
         if (av_hwdevice_ctx_create(&raw_hw_ctx, hw_type, nullptr, nullptr, 0) < 0 || !raw_hw_ctx) {
             return NLE_ERR_DECODE;
         }
         std::unique_ptr<AVBufferRef, AVBufferRefDeleter> hw_ctx(raw_hw_ctx);
-        codec_ctx->hw_device_ctx = av_buffer_ref(hw_ctx.get());
-        if (!codec_ctx->hw_device_ctx) {
+        session->codec_ctx->hw_device_ctx = av_buffer_ref(hw_ctx.get());
+        if (!session->codec_ctx->hw_device_ctx) {
             return NLE_ERR_OUT_OF_MEMORY;
         }
     }
 
-    if (avcodec_open2(codec_ctx.get(), decoder, nullptr) < 0) {
+    if (avcodec_open2(session->codec_ctx.get(), decoder, nullptr) < 0) {
         return NLE_ERR_DECODE;
     }
 
-    if (pts_ticks > 0 && st->time_base.num > 0 && st->time_base.den > 0) {
-        const int64_t target_ts = av_rescale_q(
+    session->pkt.reset(av_packet_alloc());
+    session->frame.reset(av_frame_alloc());
+    session->best_frame.reset(av_frame_alloc());
+    session->sw_frame.reset(av_frame_alloc());
+    session->last_frame.reset(av_frame_alloc());
+    if (!session->pkt || !session->frame || !session->best_frame ||
+        !session->sw_frame || !session->last_frame) {
+        return NLE_ERR_OUT_OF_MEMORY;
+    }
+
+    const AVRational rate = av_guess_frame_rate(session->fmt.get(), st, nullptr);
+    if (rate.num > 0 && rate.den > 0) {
+        session->approx_frame_duration_ticks = std::max<int64_t>(
+            1,
+            (kTicksPerSecond * static_cast<int64_t>(rate.den)) / static_cast<int64_t>(rate.num)
+        );
+    }
+    if (st->start_time != AV_NOPTS_VALUE) {
+        session->stream_start_ts = st->start_time;
+        session->has_stream_start_ts = true;
+    }
+
+    session->active_hw = use_hw;
+    session->backend_info = NleDecodeBackendInfo{};
+    session->backend_info.is_hardware = use_hw ? 1u : 0u;
+    session->backend_info.decode_threads = decode_threads;
+    copy_cstr(
+        session->backend_info.backend_name,
+        use_hw ? hw_device_backend_name(hw_type) : "software"
+    );
+    copy_cstr(session->backend_info.codec_name, decoder->name ? decoder->name : "");
+
+    out_session = std::move(session);
+    return NLE_OK;
+}
+
+int receive_next_raw_frame(DecoderSession& session, bool& out_hw_error) {
+    AVCodecContext* codec_ctx = session.codec_ctx.get();
+    AVFormatContext* fmt = session.fmt.get();
+    AVPacket* pkt = session.pkt.get();
+    AVFrame* frame = session.frame.get();
+
+    // First drain any already-buffered decoded frames from multi-threaded/B-frame queue.
+    int rx = avcodec_receive_frame(codec_ctx, frame);
+    if (rx == 0) {
+        return 1;
+    }
+    if (rx != AVERROR(EAGAIN) && rx != AVERROR_EOF) {
+        if (session.active_hw) {
+            out_hw_error = true;
+        }
+        return -1;
+    }
+
+    while (!session.eof_reached) {
+        const int rr = av_read_frame(fmt, pkt);
+        if (rr < 0) {
+            session.eof_reached = true;
+            avcodec_send_packet(codec_ctx, nullptr);
+            break;
+        }
+        if (pkt->stream_index != session.video_idx) {
+            av_packet_unref(pkt);
+            continue;
+        }
+
+        int sr = avcodec_send_packet(codec_ctx, pkt);
+        if (sr == AVERROR(EAGAIN)) {
+            rx = avcodec_receive_frame(codec_ctx, frame);
+            if (rx == 0) {
+                av_packet_unref(pkt);
+                return 1;
+            }
+            sr = avcodec_send_packet(codec_ctx, pkt);
+        }
+        av_packet_unref(pkt);
+        if (sr < 0) {
+            if (session.active_hw && !session.has_decoded_any) {
+                out_hw_error = true;
+                return -1;
+            }
+            continue;
+        }
+
+        rx = avcodec_receive_frame(codec_ctx, frame);
+        if (rx == 0) {
+            return 1;
+        }
+        if (rx != AVERROR(EAGAIN) && rx != AVERROR_EOF) {
+            if (session.active_hw) {
+                out_hw_error = true;
+            }
+            return -1;
+        }
+    }
+
+    // Drain remaining frames after EOF
+    rx = avcodec_receive_frame(codec_ctx, frame);
+    if (rx == 0) {
+        return 1;
+    }
+    return 0;
+}
+
+NleStatus decode_session_to_avframe(
+    DecoderSession& session,
+    int64_t pts_ticks,
+    const AVFrame*& out_sw_frame,
+    bool& out_hw_failed
+) {
+    out_sw_frame = nullptr;
+    out_hw_failed = false;
+
+    const int64_t half_step = std::max<int64_t>(1, session.approx_frame_duration_ticks / 2);
+    if (session.has_last_sw_frame && session.has_decoded_any &&
+        std::abs(pts_ticks - session.last_decoded_pts_ticks) <= half_step) {
+        out_sw_frame = session.last_frame.get();
+        return NLE_OK;
+    }
+
+    AVStream* st = session.fmt->streams[session.video_idx];
+    const int64_t seq_window = std::max<int64_t>(
+        2 * kTicksPerSecond,
+        session.approx_frame_duration_ticks * 64
+    );
+
+    bool need_seek = false;
+    if (!session.has_decoded_any) {
+        need_seek = (pts_ticks > session.approx_frame_duration_ticks);
+    } else if (pts_ticks < session.last_decoded_pts_ticks - half_step) {
+        need_seek = true;
+    } else if ((pts_ticks - session.last_decoded_pts_ticks) > seq_window) {
+        need_seek = true;
+    }
+
+    if (need_seek && st->time_base.num > 0 && st->time_base.den > 0) {
+        const int64_t rel_ts = av_rescale_q(
             pts_ticks,
             AVRational{1, static_cast<int>(kTicksPerSecond)},
             st->time_base
         );
-        av_seek_frame(fmt.get(), video_idx, target_ts, AVSEEK_FLAG_BACKWARD);
-        avcodec_flush_buffers(codec_ctx.get());
+        const int64_t target_ts = session.has_stream_start_ts
+            ? (rel_ts + session.stream_start_ts)
+            : rel_ts;
+        av_seek_frame(session.fmt.get(), session.video_idx, target_ts, AVSEEK_FLAG_BACKWARD);
+        avcodec_flush_buffers(session.codec_ctx.get());
+        session.has_last_sw_frame = false;
+        session.eof_reached = false;
     }
 
-    std::unique_ptr<AVPacket, AVPacketDeleter> pkt(av_packet_alloc());
-    std::unique_ptr<AVFrame, AVFrameDeleter> frame(av_frame_alloc());
-    std::unique_ptr<AVFrame, AVFrameDeleter> sw_frame(av_frame_alloc());
-    if (!pkt || !frame || !sw_frame) {
-        return NLE_ERR_OUT_OF_MEMORY;
-    }
+    av_frame_unref(session.best_frame.get());
+    bool got_candidate = false;
+    int64_t candidate_pts_ticks = pts_ticks;
+    int64_t running_pts_ticks = session.has_decoded_any ? session.last_decoded_pts_ticks : 0;
 
-    auto receive_one = [&]() -> int {
-        const int r = avcodec_receive_frame(codec_ctx.get(), frame.get());
-        if (r == 0) {
-            return 1;
+    constexpr int kMaxAdvanceFrames = 512;
+    for (int step = 0; step < kMaxAdvanceFrames; ++step) {
+        const int rx = receive_next_raw_frame(session, out_hw_failed);
+        if (rx < 0) {
+            return NLE_ERR_DECODE;
         }
-        if (r == AVERROR(EAGAIN)) {
-            return 0;
+        if (rx == 0) {
+            break; // EOF
         }
-        return -1;
-    };
 
-    bool decoded = false;
-    while (av_read_frame(fmt.get(), pkt.get()) >= 0) {
-        if (pkt->stream_index != video_idx) {
-            av_packet_unref(pkt.get());
-            continue;
+        int64_t frame_pts_ticks = running_pts_ticks + (session.has_decoded_any || got_candidate
+            ? session.approx_frame_duration_ticks
+            : 0);
+        int64_t raw_ts = session.frame->best_effort_timestamp;
+        if (raw_ts == AV_NOPTS_VALUE) {
+            raw_ts = session.frame->pts;
         }
-        int send_res = avcodec_send_packet(codec_ctx.get(), pkt.get());
-        if (send_res == AVERROR(EAGAIN)) {
-            const int rx = receive_one();
-            if (rx == 1) {
-                av_packet_unref(pkt.get());
-                decoded = true;
-                break;
+        if (raw_ts != AV_NOPTS_VALUE && st->time_base.num > 0 && st->time_base.den > 0) {
+            if (!session.has_stream_start_ts && !session.has_decoded_any && !got_candidate &&
+                pts_ticks == 0 && raw_ts > 0) {
+                session.stream_start_ts = raw_ts;
+                session.has_stream_start_ts = true;
             }
-            send_res = avcodec_send_packet(codec_ctx.get(), pkt.get());
+            const int64_t rel = session.has_stream_start_ts
+                ? (raw_ts - session.stream_start_ts)
+                : raw_ts;
+            const int64_t scaled = av_rescale_q(
+                rel,
+                st->time_base,
+                AVRational{1, static_cast<int>(kTicksPerSecond)}
+            );
+            frame_pts_ticks = std::max<int64_t>(0, scaled);
         }
-        av_packet_unref(pkt.get());
-        if (send_res < 0) {
-            continue;
-        }
-        if (receive_one() == 1) {
-            decoded = true;
+
+        av_frame_unref(session.best_frame.get());
+        av_frame_move_ref(session.best_frame.get(), session.frame.get());
+        got_candidate = true;
+        candidate_pts_ticks = frame_pts_ticks;
+        running_pts_ticks = frame_pts_ticks;
+
+        if (frame_pts_ticks >= pts_ticks - half_step) {
             break;
         }
     }
 
-    // Flush decoder with EOF packet to drain remaining buffered frames
-    if (!decoded) {
-        if (avcodec_send_packet(codec_ctx.get(), nullptr) >= 0) {
-            while (true) {
-                const int rx = receive_one();
-                if (rx == 1) {
-                    decoded = true;
-                    break;
-                }
-                if (rx < 0) {
-                    break;
-                }
-            }
+    if (!got_candidate) {
+        if (session.has_last_sw_frame) {
+            out_sw_frame = session.last_frame.get();
+            return NLE_OK;
         }
-    }
-
-    if (!decoded) {
         return NLE_ERR_DECODE;
     }
 
-    AVFrame* src = frame.get();
-    if (codec_ctx->hw_device_ctx && frame->hw_frames_ctx) {
-        if (av_hwframe_transfer_data(sw_frame.get(), frame.get(), 0) < 0) {
+    AVFrame* src = session.best_frame.get();
+    if (session.codec_ctx->hw_device_ctx && src->hw_frames_ctx) {
+        av_frame_unref(session.sw_frame.get());
+        if (av_hwframe_transfer_data(session.sw_frame.get(), src, 0) < 0) {
+            out_hw_failed = true;
             return NLE_ERR_DECODE;
         }
-        src = sw_frame.get();
+        session.sw_frame->colorspace = src->colorspace;
+        session.sw_frame->color_range = src->color_range;
+        src = session.sw_frame.get();
     }
 
+    if (src->width <= 0 || src->height <= 0 || src->format == AV_PIX_FMT_NONE) {
+        if (session.active_hw) {
+            out_hw_failed = true;
+        }
+        return NLE_ERR_DECODE;
+    }
+
+    av_frame_unref(session.last_frame.get());
+    if (av_frame_ref(session.last_frame.get(), src) < 0) {
+        return NLE_ERR_OUT_OF_MEMORY;
+    }
+    session.last_decoded_pts_ticks = candidate_pts_ticks;
+    session.has_decoded_any = true;
+    session.has_last_sw_frame = true;
+    out_sw_frame = session.last_frame.get();
+    return NLE_OK;
+}
+
+NleStatus convert_avframe_to_rgba8(
+    DecoderSession& session,
+    const AVFrame* src,
+    int64_t pts_ticks,
+    std::shared_ptr<const FrameData>& out_frame
+) {
     const uint32_t w = static_cast<uint32_t>(std::max(0, src->width));
     const uint32_t h = static_cast<uint32_t>(std::max(0, src->height));
     if (w == 0 || h == 0 || src->format == AV_PIX_FMT_NONE) {
         return NLE_ERR_DECODE;
     }
 
-    std::unique_ptr<SwsContext, SwsCtxDeleter> sws(sws_getContext(
-        src->width, src->height, static_cast<AVPixelFormat>(src->format),
-        src->width, src->height, AV_PIX_FMT_RGBA,
-        SWS_BILINEAR, nullptr, nullptr, nullptr
-    ));
-    if (!sws) {
-        return NLE_ERR_DECODE;
+    if (!session.sws_rgba ||
+        session.sws_rgba_w != src->width ||
+        session.sws_rgba_h != src->height ||
+        session.sws_rgba_fmt != src->format) {
+        session.sws_rgba.reset(sws_getContext(
+            src->width, src->height, static_cast<AVPixelFormat>(src->format),
+            src->width, src->height, AV_PIX_FMT_RGBA,
+            SWS_BILINEAR, nullptr, nullptr, nullptr
+        ));
+        if (!session.sws_rgba) {
+            return NLE_ERR_DECODE;
+        }
+        session.sws_rgba_w = src->width;
+        session.sws_rgba_h = src->height;
+        session.sws_rgba_fmt = src->format;
     }
 
     auto result = std::make_shared<FrameData>();
@@ -235,7 +522,120 @@ NleStatus decode_via_ffmpeg_attempt(
     uint8_t* dst_data[4] = {result->rgba.data(), nullptr, nullptr, nullptr};
     int dst_linesize[4] = {static_cast<int>(result->stride_bytes), 0, 0, 0};
     const int scaled_h = sws_scale(
-        sws.get(), src->data, src->linesize, 0, src->height, dst_data, dst_linesize
+        session.sws_rgba.get(),
+        src->data,
+        src->linesize,
+        0,
+        src->height,
+        dst_data,
+        dst_linesize
+    );
+    if (scaled_h <= 0) {
+        return NLE_ERR_DECODE;
+    }
+
+    out_frame = std::move(result);
+    return NLE_OK;
+}
+
+NleStatus convert_avframe_to_nv12(
+    DecoderSession& session,
+    const AVFrame* src,
+    int64_t pts_ticks,
+    std::shared_ptr<const Nv12FrameData>& out_frame
+) {
+    const uint32_t w = static_cast<uint32_t>(std::max(0, src->width)) & ~1u;
+    const uint32_t h = static_cast<uint32_t>(std::max(0, src->height)) & ~1u;
+    if (w < 2 || h < 2 || src->format == AV_PIX_FMT_NONE) {
+        return NLE_ERR_DECODE;
+    }
+
+    const uint32_t half_w = w / 2;
+    const uint32_t half_h = h / 2;
+
+    auto result = std::make_shared<Nv12FrameData>();
+    result->width = w;
+    result->height = h;
+    result->y_stride = w;
+    result->uv_stride = w;
+    result->color_matrix = detect_color_matrix(src, w, h);
+    result->color_range = detect_color_range(src);
+    result->pts_ticks = pts_ticks;
+    result->y_plane.resize(static_cast<size_t>(w) * h);
+    result->uv_plane.resize(static_cast<size_t>(w) * half_h);
+
+    if (src->format == AV_PIX_FMT_NV12) {
+        // Direct plane copy: zero sws_scale, zero RGBA detour.
+        for (uint32_t y = 0; y < h; ++y) {
+            std::memcpy(
+                result->y_plane.data() + static_cast<size_t>(y) * w,
+                src->data[0] + static_cast<size_t>(y) * static_cast<size_t>(src->linesize[0]),
+                w
+            );
+        }
+        for (uint32_t y = 0; y < half_h; ++y) {
+            std::memcpy(
+                result->uv_plane.data() + static_cast<size_t>(y) * w,
+                src->data[1] + static_cast<size_t>(y) * static_cast<size_t>(src->linesize[1]),
+                w
+            );
+        }
+        out_frame = std::move(result);
+        return NLE_OK;
+    }
+
+    if (src->format == AV_PIX_FMT_YUV420P || src->format == AV_PIX_FMT_YUVJ420P) {
+        // Fast planar YUV420P -> NV12 interleave: zero sws_scale, zero RGBA detour.
+        for (uint32_t y = 0; y < h; ++y) {
+            std::memcpy(
+                result->y_plane.data() + static_cast<size_t>(y) * w,
+                src->data[0] + static_cast<size_t>(y) * static_cast<size_t>(src->linesize[0]),
+                w
+            );
+        }
+        for (uint32_t y = 0; y < half_h; ++y) {
+            const uint8_t* u_row =
+                src->data[1] + static_cast<size_t>(y) * static_cast<size_t>(src->linesize[1]);
+            const uint8_t* v_row =
+                src->data[2] + static_cast<size_t>(y) * static_cast<size_t>(src->linesize[2]);
+            uint8_t* uv_dst = result->uv_plane.data() + static_cast<size_t>(y) * w;
+            for (uint32_t x = 0; x < half_w; ++x) {
+                uv_dst[x * 2 + 0] = u_row[x];
+                uv_dst[x * 2 + 1] = v_row[x];
+            }
+        }
+        out_frame = std::move(result);
+        return NLE_OK;
+    }
+
+    // Lightweight direct YUV/source -> NV12 conversion (never detours through RGBA).
+    if (!session.sws_nv12 ||
+        session.sws_nv12_w != static_cast<int>(w) ||
+        session.sws_nv12_h != static_cast<int>(h) ||
+        session.sws_nv12_fmt != src->format) {
+        session.sws_nv12.reset(sws_getContext(
+            src->width, src->height, static_cast<AVPixelFormat>(src->format),
+            static_cast<int>(w), static_cast<int>(h), AV_PIX_FMT_NV12,
+            SWS_FAST_BILINEAR, nullptr, nullptr, nullptr
+        ));
+        if (!session.sws_nv12) {
+            return NLE_ERR_DECODE;
+        }
+        session.sws_nv12_w = static_cast<int>(w);
+        session.sws_nv12_h = static_cast<int>(h);
+        session.sws_nv12_fmt = src->format;
+    }
+
+    uint8_t* dst_data[4] = {result->y_plane.data(), result->uv_plane.data(), nullptr, nullptr};
+    int dst_linesize[4] = {static_cast<int>(w), static_cast<int>(w), 0, 0};
+    const int scaled_h = sws_scale(
+        session.sws_nv12.get(),
+        src->data,
+        src->linesize,
+        0,
+        src->height,
+        dst_data,
+        dst_linesize
     );
     if (scaled_h <= 0) {
         return NLE_ERR_DECODE;
@@ -252,14 +652,18 @@ MediaEngine::MediaEngine(const NleEngineConfig& config) {
     if (config.frame_cache_max_bytes > 0) {
         max_cache_bytes_ = config.frame_cache_max_bytes;
     }
-    if (config.decode_threads > 0) {
-        decode_threads_ = config.decode_threads;
-    } else {
-        const unsigned hw = std::thread::hardware_concurrency();
-        decode_threads_ = std::clamp<uint32_t>(hw == 0 ? 2u : hw, 1u, 4u);
-    }
+    // Preserve decode_threads == 0 so FFmpeg automatically matches hardware thread count.
+    decode_threads_ = config.decode_threads;
     prefer_hw_decode_ = (config.prefer_hw_decode != 0);
+
+    last_backend_info_ = NleDecodeBackendInfo{};
+    last_backend_info_.is_hardware = 0;
+    last_backend_info_.decode_threads = decode_threads_;
+    copy_cstr(last_backend_info_.backend_name, "none");
+    copy_cstr(last_backend_info_.codec_name, "");
 }
+
+MediaEngine::~MediaEngine() = default;
 
 bool MediaEngine::is_synthetic_uri(const std::string& path) noexcept {
     constexpr const char* kPrefix = "synthetic://";
@@ -381,6 +785,51 @@ std::shared_ptr<const FrameData> MediaEngine::render_synthetic_frame(
     return frame;
 }
 
+std::shared_ptr<const Nv12FrameData> MediaEngine::render_synthetic_frame_nv12(
+    const NleMediaInfo& info,
+    int64_t pts_ticks
+) {
+    const auto rgba = render_synthetic_frame(info, pts_ticks);
+    const uint32_t w = std::max<uint32_t>(2, rgba->width & ~1u);
+    const uint32_t h = std::max<uint32_t>(2, rgba->height & ~1u);
+    const uint32_t half_w = w / 2;
+    const uint32_t half_h = h / 2;
+
+    auto out = std::make_shared<Nv12FrameData>();
+    out->width = w;
+    out->height = h;
+    out->y_stride = w;
+    out->uv_stride = w;
+    out->color_matrix = 1; // BT.709
+    out->color_range = 1;  // Limited
+    out->pts_ticks = pts_ticks;
+    out->y_plane.resize(static_cast<size_t>(w) * h);
+    out->uv_plane.resize(static_cast<size_t>(half_w) * half_h * 2);
+
+    constexpr float kr = 0.2126f;
+    constexpr float kg = 0.7152f;
+    constexpr float kb = 0.0722f;
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* row = rgba->rgba.data() + static_cast<size_t>(y) * rgba->stride_bytes;
+        uint8_t* y_dst = out->y_plane.data() + static_cast<size_t>(y) * w;
+        for (uint32_t x = 0; x < w; ++x) {
+            const float r = static_cast<float>(row[x * 4 + 0]) / 255.0f;
+            const float g = static_cast<float>(row[x * 4 + 1]) / 255.0f;
+            const float b = static_cast<float>(row[x * 4 + 2]) / 255.0f;
+            const float luma = kr * r + kg * g + kb * b;
+            y_dst[x] = static_cast<uint8_t>(std::clamp(std::lround(16.0f + 219.0f * luma), 0L, 255L));
+            if ((y & 1u) == 0 && (x & 1u) == 0) {
+                const float cb = (b - luma) / (2.0f * (1.0f - kb));
+                const float cr = (r - luma) / (2.0f * (1.0f - kr));
+                uint8_t* uv_dst = out->uv_plane.data() + static_cast<size_t>(y / 2) * w + (x / 2) * 2;
+                uv_dst[0] = static_cast<uint8_t>(std::clamp(std::lround(128.0f + 224.0f * cb), 0L, 255L));
+                uv_dst[1] = static_cast<uint8_t>(std::clamp(std::lround(128.0f + 224.0f * cr), 0L, 255L));
+            }
+        }
+    }
+    return out;
+}
+
 NleStatus MediaEngine::probe(const std::string& path, NleMediaInfo& out_info) {
     if (path.empty()) {
         return NLE_ERR_INVALID_ARG;
@@ -434,27 +883,209 @@ NleStatus MediaEngine::probe(const std::string& path, NleMediaInfo& out_info) {
 #endif
 }
 
-NleStatus MediaEngine::decode_via_ffmpeg(
+NleStatus MediaEngine::decode_via_ffmpeg_rgba8(
     const std::string& path,
     int64_t pts_ticks,
     std::shared_ptr<const FrameData>& out_frame
 ) {
 #ifdef NLE_HAS_FFMPEG
-    if (prefer_hw_decode_) {
-        const NleStatus hw_status = decode_via_ffmpeg_attempt(
-            path, pts_ticks, decode_threads_, true, out_frame
-        );
-        if (hw_status == NLE_OK || hw_status == NLE_ERR_IO || hw_status == NLE_ERR_OUT_OF_MEMORY) {
-            return hw_status;
+    std::lock_guard<std::mutex> lock(session_mutex_);
+    auto get_or_open = [&](bool allow_hw, DecoderSession*& out_ptr) -> NleStatus {
+        auto it = decoder_sessions_.find(path);
+        if (it != decoder_sessions_.end() && it->second) {
+            session_lru_.remove(path);
+            session_lru_.push_front(path);
+            out_ptr = it->second.get();
+            return NLE_OK;
         }
+        std::unique_ptr<DecoderSession> created;
+        NleStatus st = NLE_ERR_DECODE;
+        bool fell_back = false;
+        if (allow_hw && prefer_hw_decode_) {
+            st = open_decoder_session(path, decode_threads_, true, created);
+            if (st == NLE_ERR_IO || st == NLE_ERR_OUT_OF_MEMORY) {
+                return st;
+            }
+            if (st != NLE_OK) {
+                fell_back = true;
+            }
+        }
+        if (!created) {
+            st = open_decoder_session(path, decode_threads_, false, created);
+            if (st != NLE_OK) {
+                return st;
+            }
+        }
+        std::fprintf(
+            stderr,
+            "[nle-media] decoder session opened: backend=%s (%s%s) codec=%s threads=%u path=%s\n",
+            created->backend_info.backend_name,
+            created->backend_info.is_hardware ? "hw" : "sw",
+            fell_back ? ", fallback from hw" : "",
+            created->backend_info.codec_name,
+            created->backend_info.decode_threads,
+            path.c_str()
+        );
+        while (session_lru_.size() >= kMaxDecoderSessions) {
+            const std::string victim = session_lru_.back();
+            session_lru_.pop_back();
+            decoder_sessions_.erase(victim);
+        }
+        last_backend_info_ = created->backend_info;
+        out_ptr = created.get();
+        decoder_sessions_[path] = std::move(created);
+        session_lru_.push_front(path);
+        return NLE_OK;
+    };
+
+    DecoderSession* session = nullptr;
+    NleStatus st = get_or_open(true, session);
+    if (st != NLE_OK || !session) {
+        return st;
     }
-    return decode_via_ffmpeg_attempt(path, pts_ticks, decode_threads_, false, out_frame);
+
+    const AVFrame* sw_frame = nullptr;
+    bool hw_failed = false;
+    st = decode_session_to_avframe(*session, pts_ticks, sw_frame, hw_failed);
+    if ((st != NLE_OK || !sw_frame) && session->active_hw && hw_failed) {
+        std::fprintf(
+            stderr,
+            "[nle-media] hw decode (%s) failed on frame; reopening software decoder for path=%s\n",
+            session->backend_info.backend_name,
+            path.c_str()
+        );
+        decoder_sessions_.erase(path);
+        session_lru_.remove(path);
+        session = nullptr;
+        st = get_or_open(false, session);
+        if (st != NLE_OK || !session) {
+            return st;
+        }
+        hw_failed = false;
+        st = decode_session_to_avframe(*session, pts_ticks, sw_frame, hw_failed);
+    }
+    if (st != NLE_OK || !sw_frame) {
+        return st == NLE_OK ? NLE_ERR_DECODE : st;
+    }
+    last_backend_info_ = session->backend_info;
+    return convert_avframe_to_rgba8(*session, sw_frame, pts_ticks, out_frame);
 #else
     (void)path;
     (void)pts_ticks;
     (void)out_frame;
     return NLE_ERR_UNSUPPORTED;
 #endif
+}
+
+NleStatus MediaEngine::decode_via_ffmpeg_nv12(
+    const std::string& path,
+    int64_t pts_ticks,
+    std::shared_ptr<const Nv12FrameData>& out_frame
+) {
+#ifdef NLE_HAS_FFMPEG
+    std::lock_guard<std::mutex> lock(session_mutex_);
+    auto get_or_open = [&](bool allow_hw, DecoderSession*& out_ptr) -> NleStatus {
+        auto it = decoder_sessions_.find(path);
+        if (it != decoder_sessions_.end() && it->second) {
+            session_lru_.remove(path);
+            session_lru_.push_front(path);
+            out_ptr = it->second.get();
+            return NLE_OK;
+        }
+        std::unique_ptr<DecoderSession> created;
+        NleStatus st = NLE_ERR_DECODE;
+        bool fell_back = false;
+        if (allow_hw && prefer_hw_decode_) {
+            st = open_decoder_session(path, decode_threads_, true, created);
+            if (st == NLE_ERR_IO || st == NLE_ERR_OUT_OF_MEMORY) {
+                return st;
+            }
+            if (st != NLE_OK) {
+                fell_back = true;
+            }
+        }
+        if (!created) {
+            st = open_decoder_session(path, decode_threads_, false, created);
+            if (st != NLE_OK) {
+                return st;
+            }
+        }
+        std::fprintf(
+            stderr,
+            "[nle-media] decoder session opened: backend=%s (%s%s) codec=%s threads=%u path=%s\n",
+            created->backend_info.backend_name,
+            created->backend_info.is_hardware ? "hw" : "sw",
+            fell_back ? ", fallback from hw" : "",
+            created->backend_info.codec_name,
+            created->backend_info.decode_threads,
+            path.c_str()
+        );
+        while (session_lru_.size() >= kMaxDecoderSessions) {
+            const std::string victim = session_lru_.back();
+            session_lru_.pop_back();
+            decoder_sessions_.erase(victim);
+        }
+        last_backend_info_ = created->backend_info;
+        out_ptr = created.get();
+        decoder_sessions_[path] = std::move(created);
+        session_lru_.push_front(path);
+        return NLE_OK;
+    };
+
+    DecoderSession* session = nullptr;
+    NleStatus st = get_or_open(true, session);
+    if (st != NLE_OK || !session) {
+        return st;
+    }
+
+    const AVFrame* sw_frame = nullptr;
+    bool hw_failed = false;
+    st = decode_session_to_avframe(*session, pts_ticks, sw_frame, hw_failed);
+    if ((st != NLE_OK || !sw_frame) && session->active_hw && hw_failed) {
+        std::fprintf(
+            stderr,
+            "[nle-media] hw decode (%s) failed on frame; reopening software decoder for path=%s\n",
+            session->backend_info.backend_name,
+            path.c_str()
+        );
+        decoder_sessions_.erase(path);
+        session_lru_.remove(path);
+        session = nullptr;
+        st = get_or_open(false, session);
+        if (st != NLE_OK || !session) {
+            return st;
+        }
+        hw_failed = false;
+        st = decode_session_to_avframe(*session, pts_ticks, sw_frame, hw_failed);
+    }
+    if (st != NLE_OK || !sw_frame) {
+        return st == NLE_OK ? NLE_ERR_DECODE : st;
+    }
+    last_backend_info_ = session->backend_info;
+    return convert_avframe_to_nv12(*session, sw_frame, pts_ticks, out_frame);
+#else
+    (void)path;
+    (void)pts_ticks;
+    (void)out_frame;
+    return NLE_ERR_UNSUPPORTED;
+#endif
+}
+
+void MediaEngine::evict_caches_locked(size_t incoming_bytes) {
+    while ((current_cache_bytes_ + incoming_bytes) > max_cache_bytes_ &&
+           (!lru_list_.empty() || !nv12_lru_list_.empty())) {
+        if (!lru_list_.empty()) {
+            const auto& victim = lru_list_.back();
+            current_cache_bytes_ -= victim.bytes;
+            lru_map_.erase(victim.key);
+            lru_list_.pop_back();
+        } else if (!nv12_lru_list_.empty()) {
+            const auto& victim = nv12_lru_list_.back();
+            current_cache_bytes_ -= victim.bytes;
+            nv12_lru_map_.erase(victim.key);
+            nv12_lru_list_.pop_back();
+        }
+    }
 }
 
 std::shared_ptr<const FrameData> MediaEngine::lookup_cache(const CacheKey& key) {
@@ -486,15 +1117,48 @@ void MediaEngine::insert_cache(const CacheKey& key, std::shared_ptr<const FrameD
         lru_map_.erase(existing);
     }
 
-    while (!lru_list_.empty() && (current_cache_bytes_ + entry_bytes) > max_cache_bytes_) {
-        const auto& victim = lru_list_.back();
-        current_cache_bytes_ -= victim.bytes;
-        lru_map_.erase(victim.key);
-        lru_list_.pop_back();
-    }
+    evict_caches_locked(entry_bytes);
 
     lru_list_.push_front(CacheEntry{key, std::move(frame), entry_bytes});
     lru_map_[key] = lru_list_.begin();
+    current_cache_bytes_ += entry_bytes;
+}
+
+std::shared_ptr<const Nv12FrameData> MediaEngine::lookup_nv12_cache(const CacheKey& key) {
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    auto it = nv12_lru_map_.find(key);
+    if (it == nv12_lru_map_.end()) {
+        return nullptr;
+    }
+    nv12_lru_list_.splice(nv12_lru_list_.begin(), nv12_lru_list_, it->second);
+    cache_hits_.fetch_add(1, std::memory_order_relaxed);
+    return it->second->frame;
+}
+
+void MediaEngine::insert_nv12_cache(
+    const CacheKey& key,
+    std::shared_ptr<const Nv12FrameData> frame
+) {
+    if (!frame) {
+        return;
+    }
+    const size_t entry_bytes = frame->y_plane.size() + frame->uv_plane.size();
+    if (entry_bytes > max_cache_bytes_) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    auto existing = nv12_lru_map_.find(key);
+    if (existing != nv12_lru_map_.end()) {
+        current_cache_bytes_ -= existing->second->bytes;
+        nv12_lru_list_.erase(existing->second);
+        nv12_lru_map_.erase(existing);
+    }
+
+    evict_caches_locked(entry_bytes);
+
+    nv12_lru_list_.push_front(Nv12CacheEntry{key, std::move(frame), entry_bytes});
+    nv12_lru_map_[key] = nv12_lru_list_.begin();
     current_cache_bytes_ += entry_bytes;
 }
 
@@ -524,8 +1188,14 @@ NleStatus MediaEngine::decode_frame_rgba8(
             return st;
         }
         decoded = render_synthetic_frame(info, pts_ticks);
+        std::lock_guard<std::mutex> lock(session_mutex_);
+        last_backend_info_ = NleDecodeBackendInfo{};
+        last_backend_info_.is_hardware = 0;
+        last_backend_info_.decode_threads = decode_threads_;
+        copy_cstr(last_backend_info_.backend_name, "synthetic");
+        copy_cstr(last_backend_info_.codec_name, "synthetic");
     } else {
-        const NleStatus st = decode_via_ffmpeg(path, pts_ticks, decoded);
+        const NleStatus st = decode_via_ffmpeg_rgba8(path, pts_ticks, decoded);
         if (st != NLE_OK) {
             return st;
         }
@@ -533,6 +1203,73 @@ NleStatus MediaEngine::decode_frame_rgba8(
 
     insert_cache(key, decoded);
     out_frame = std::move(decoded);
+    return NLE_OK;
+}
+
+NleStatus MediaEngine::decode_frame_nv12(
+    const std::string& path,
+    int64_t pts_ticks,
+    std::shared_ptr<const Nv12FrameData>& out_frame
+) {
+    if (path.empty() || pts_ticks < 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+
+    const int64_t quantized = (pts_ticks / 600) * 600;
+    const CacheKey key{path, quantized};
+
+    if (auto cached = lookup_nv12_cache(key)) {
+        out_frame = std::move(cached);
+        return NLE_OK;
+    }
+
+    std::shared_ptr<const Nv12FrameData> decoded;
+    if (is_synthetic_uri(path)) {
+        NleMediaInfo info{};
+        const NleStatus st = parse_synthetic_spec(path, info);
+        if (st != NLE_OK) {
+            return st;
+        }
+        decoded = render_synthetic_frame_nv12(info, pts_ticks);
+        std::lock_guard<std::mutex> lock(session_mutex_);
+        last_backend_info_ = NleDecodeBackendInfo{};
+        last_backend_info_.is_hardware = 0;
+        last_backend_info_.decode_threads = decode_threads_;
+        copy_cstr(last_backend_info_.backend_name, "synthetic");
+        copy_cstr(last_backend_info_.codec_name, "synthetic");
+    } else {
+        const NleStatus st = decode_via_ffmpeg_nv12(path, pts_ticks, decoded);
+        if (st != NLE_OK) {
+            return st;
+        }
+    }
+
+    insert_nv12_cache(key, decoded);
+    out_frame = std::move(decoded);
+    return NLE_OK;
+}
+
+NleStatus MediaEngine::decode_backend_info(
+    const std::string& path,
+    NleDecodeBackendInfo& out_info
+) const {
+    std::lock_guard<std::mutex> lock(session_mutex_);
+    if (!path.empty()) {
+        auto it = decoder_sessions_.find(path);
+        if (it != decoder_sessions_.end() && it->second) {
+            out_info = it->second->backend_info;
+            return NLE_OK;
+        }
+        if (is_synthetic_uri(path)) {
+            out_info = NleDecodeBackendInfo{};
+            out_info.is_hardware = 0;
+            out_info.decode_threads = decode_threads_;
+            copy_cstr(out_info.backend_name, "synthetic");
+            copy_cstr(out_info.codec_name, "synthetic");
+            return NLE_OK;
+        }
+    }
+    out_info = last_backend_info_;
     return NLE_OK;
 }
 
@@ -921,13 +1658,15 @@ uint64_t MediaEngine::cache_hits() const noexcept {
 
 size_t MediaEngine::cache_entries() const {
     std::lock_guard<std::mutex> lock(cache_mutex_);
-    return lru_list_.size();
+    return lru_list_.size() + nv12_lru_list_.size();
 }
 
 void MediaEngine::clear_cache() {
     std::lock_guard<std::mutex> lock(cache_mutex_);
     lru_list_.clear();
     lru_map_.clear();
+    nv12_lru_list_.clear();
+    nv12_lru_map_.clear();
     current_cache_bytes_ = 0;
 }
 

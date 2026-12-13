@@ -26,6 +26,7 @@ typedef enum NleStatus {
 /** Opaque handles owned by C++20 nle-engine and released via matching destroy functions. */
 typedef struct NleEngineHandle NleEngineHandle;
 typedef struct NleFrameBuffer NleFrameBuffer;
+typedef struct NleNv12FrameBuffer NleNv12FrameBuffer;
 typedef struct NleAudioEngineHandle NleAudioEngineHandle;
 typedef struct NleLutHandle NleLutHandle;
 typedef struct NleVst3PluginHandle NleVst3PluginHandle;
@@ -36,7 +37,7 @@ typedef struct NleRasterDocHandle NleRasterDocHandle;
 typedef struct NleEngineConfig {
     /** Maximum LRU decoded video frame cache size in bytes (0 = default 256 MB). */
     size_t frame_cache_max_bytes;
-    /** Number of decode worker threads (0 = hardware_concurrency capped at 4). */
+    /** Number of decode worker threads (0 = FFmpeg auto thread count). */
     uint32_t decode_threads;
     /** Prefer hardware video decode (D3D11VA/NVDEC/VideoToolbox/VAAPI) when available (1 = yes). */
     uint32_t prefer_hw_decode;
@@ -64,6 +65,33 @@ typedef struct NleFrameInfo {
     int64_t pts_ticks;
     size_t byte_len;
 } NleFrameInfo;
+
+/** Metadata describing a tightly-packed NV12 (Y + interleaved UV) video frame buffer. */
+typedef struct NleNv12FrameInfo {
+    uint32_t width;
+    uint32_t height;
+    uint32_t y_stride;
+    uint32_t uv_stride;
+    /** 0 = BT.601, 1 = BT.709, 2 = BT.2020 */
+    uint32_t color_matrix;
+    /** 0 = Full range, 1 = Limited (studio/TV) range */
+    uint32_t color_range;
+    int64_t pts_ticks;
+    size_t y_byte_len;
+    size_t uv_byte_len;
+} NleNv12FrameInfo;
+
+/** Active media decoder backend telemetry (hardware vs software decode). */
+typedef struct NleDecodeBackendInfo {
+    /** 1 if hardware decode (e.g. D3D11VA/VideoToolbox/VAAPI) is active, 0 if software. */
+    uint32_t is_hardware;
+    /** Effective FFmpeg thread_count configured on the decoder (0 = auto). */
+    uint32_t decode_threads;
+    /** Null-terminated backend identifier (e.g. "d3d11va", "software", "synthetic", "none"). */
+    char backend_name[64];
+    /** Null-terminated codec name (e.g. "h264", "hevc", "prores", ""). */
+    char codec_name[64];
+} NleDecodeBackendInfo;
 
 /** Single waveform peak bin (min, max, rms in [-1.0, 1.0]). */
 typedef struct NlePeakBin {
@@ -443,6 +471,33 @@ NleStatus nle_media_decode_frame_rgba8(
 const uint8_t* nle_frame_buffer_data(const NleFrameBuffer* frame);
 NleStatus nle_frame_buffer_info(const NleFrameBuffer* frame, NleFrameInfo* out_info);
 void nle_frame_buffer_release(NleFrameBuffer* frame);
+
+/**
+ * Decodes (or retrieves from LRU cache) a frame at `pts_ticks` directly as tightly-packed
+ * NV12 (Y + interleaved UV planes), bypassing CPU RGBA conversion.
+ * Caller owns `*out_frame` and MUST release it with `nle_nv12_frame_buffer_release`.
+ */
+NleStatus nle_media_decode_frame_nv12(
+    NleEngineHandle* handle,
+    const char* path_utf8,
+    int64_t pts_ticks,
+    NleNv12FrameBuffer** out_frame
+);
+
+const uint8_t* nle_nv12_frame_buffer_y_data(const NleNv12FrameBuffer* frame);
+const uint8_t* nle_nv12_frame_buffer_uv_data(const NleNv12FrameBuffer* frame);
+NleStatus nle_nv12_frame_buffer_info(const NleNv12FrameBuffer* frame, NleNv12FrameInfo* out_info);
+void nle_nv12_frame_buffer_release(NleNv12FrameBuffer* frame);
+
+/**
+ * Queries the active decode backend telemetry for `path_utf8` (or the most recently used
+ * decoder session when `path_utf8` is NULL or empty).
+ */
+NleStatus nle_media_decode_backend_info(
+    const NleEngineHandle* handle,
+    const char* path_utf8,
+    NleDecodeBackendInfo* out_info
+);
 
 /** Returns current LRU frame cache hit count (for diagnostics/tests). */
 uint64_t nle_media_cache_hits(const NleEngineHandle* handle);
