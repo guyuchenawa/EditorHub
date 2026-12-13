@@ -105,9 +105,10 @@ jobs:
           )) {
             if (-not (Test-Path $path)) { throw "render regression missing: $path" }
           }
-          cargo test -p nle-render --target x86_64-pc-windows-gnu
+          $env:RUST_BACKTRACE = "1"
+          cargo test -p nle-render --target x86_64-pc-windows-gnu -- --test-threads=1 --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --workspace --target x86_64-pc-windows-gnu
+          cargo test --workspace --exclude nle-render --target x86_64-pc-windows-gnu
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Headless smoke
