@@ -145,7 +145,6 @@ S05–S08 behavior already in the workspace suite stayed green, including `s05_a
 | `cargo test --workspace` | PASS, 74 tests, 0 failed |
 | `cargo run -p nle-app -- --headless-smoke` | PASS, `plugins=3`, preview 640×360, engine 1.0.1 |
 
-
 ## Wave-5 / Wave-6 / Wave-7 Four-Redline Audit Addendum (2026-12-11)
 - **Scope**: `cpp/nle-engine/src/raster/`, `cpp/nle-engine/src/interop/`, `cpp/nle-engine/src/audio/beat_detector.cpp`, `cpp/nle-engine/src/processing/{fx_kernels,transform_compositor}.cpp`, `crates/nle-plugin/src/model_registry.rs`, `crates/nle-app/src/ai_controller.rs`.
 - **Redline 1 (Dependency & `< 400 MiB` Footprint)**: PASS — `nle-core` remains strictly 4 pure-Rust deps (`serde`, `serde_json`, `thiserror`, `uuid`); `openssl-sys` absent; unpacked portable bundle `~104.5 MiB < 400 MiB`.
@@ -153,3 +152,30 @@ S05–S08 behavior already in the workspace suite stayed green, including `s05_a
 - **Redline 3 (Real-Time Audio Safety)**: PASS — `beat_detector.cpp`, `fx_kernels.cpp`, and `transform_compositor.cpp` never execute inside the `miniaudio` real-time callback.
 - **Redline 4 (API Key Zero-Persistence)**: PASS — `model_registry.rs` redacts raw API keys from HTTP/parse errors (`redact_error`); `ModelProviderConfig` stores `key_alias` only; verified by `model_registry_edge_cases.rs` and `wave7_ai_tool_calling_composite_undo_tracks_and_fx_end_to_end`.
 - **Status**: **0 REDLINE**, **0 HIGH**.
+
+## Wave-5/6/7 addendum — four-redline scan (CURSOR_06)
+
+Auditor: `cursor-partner`. Read-only scan of `cpp/nle-engine/src/raster/`, `cpp/nle-engine/src/interop/`, `cpp/nle-engine/src/audio/beat_detector.cpp`, `cpp/nle-engine/src/processing/fx_kernels.cpp`, `crates/nle-plugin/src/model_registry.rs`, and `crates/nle-app/src/ai_controller.rs`. No production `src/` file was edited in this pass. No DEFECT: the four redlines still hold.
+
+| Check | Severity | Result |
+| --- | --- | --- |
+| Raster and interop entry points return `NleStatus` / parse results. No `throw` in those trees. Raster filters reject null buffers and sizes outside the supported range | REDLINE | Pass |
+| `detect_beats_pcm` is not called from `miniaudio_data_callback`. Its `std::vector` allocations stay on the analysis call. The device callback is unchanged | REDLINE | Pass |
+| `fetch_models` / `chat_with_tools` run API keys through `redact_error` on HTTP and JSON failures, and a non-2xx `/models` response is reported as `HTTP {status}` without the response body | REDLINE | Pass |
+| `ai_controller` plans timeline tools from JSON arguments. It has no credential store, no `Authorization` header, and no API-key field | REDLINE | Pass |
+| Workspace `Cargo.toml` still pins `reqwest` to `rustls-tls`. No `openssl` / `openssl-sys` dependency. `nle-core` runtime dependencies remain `serde`, `serde_json`, `thiserror`, and `uuid` | REDLINE | Pass |
+
+Boundary coverage added with this pass:
+
+- `crates/nle-plugin/tests/model_registry_edge_cases.rs` points `fetch_models` at a local `TcpListener`, rejects malformed `/models` JSON, checks HTTP 500 text does not contain the probe key, and checks OpenAI `Authorization: Bearer`, Gemini `x-goog-api-key`, and Anthropic `x-api-key` plus `anthropic-version`. `chat_with_tools` returns `Cancelled` both when the watch is already set and when it flips during an in-flight request.
+- `crates/nle-core/tests/wave7_fuzz_commands.rs` runs 500 deterministic track insert/reorder/delete, clip FX add/reorder/bypass, and keyframe upsert/remove commands, then requires undo to restore the original project and redo to restore the final project. A follow-up edit clears the redo stack.
+
+MEDIUM: `apply_fx_rgba8` in `cpp/nle-engine/src/processing/fx_kernels.cpp` computes `width * height` in `size_t` before copying pixels, and the function is `noexcept` while several kernels allocate a `std::vector`. A hostile `width`/`height` pair can wrap that product. OOM inside the `noexcept` boundary calls `std::terminate` instead of returning `NLE_ERR_OUT_OF_MEMORY`. Normal editor frame sizes are far below the wrap point. Suggested guard, for `antigravity-lead`:
+
+```cpp
+if (width > (std::numeric_limits<size_t>::max() / 4) / height) {
+    return NLE_ERR_INVALID_ARG;
+}
+```
+
+LOW: `detect_beats_pcm` rejects a null pointer, `channels == 0`, and `frame_count < 1024`, but it does not reject a `frame_count * channels` product that would wrap `size_t`. Callers pass an explicit channel count, and this function is not on the audio callback.

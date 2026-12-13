@@ -362,3 +362,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col.rgb * m, col.a * m);
 }
 "#;
+
+pub const YUV_TO_RGBA_WGSL: &str = include_str!("shaders/yuv_to_rgba.wgsl");
+pub const COMPOSITE_UBER_WGSL: &str = include_str!("shaders/composite_uber.wgsl");
+pub const FX_BLUR_WGSL: &str = include_str!("shaders/fx_blur.wgsl");
+pub const FX_CHROMA_KEY_WGSL: &str = include_str!("shaders/fx_chroma_key.wgsl");
+pub const FX_VIGNETTE_WGSL: &str = include_str!("shaders/fx_vignette.wgsl");
+pub const FX_CHROMATIC_WGSL: &str = include_str!("shaders/fx_chromatic.wgsl");
+pub const FX_GRAIN_WGSL: &str = include_str!("shaders/fx_grain.wgsl");
+pub const FX_TRANSITION_WGSL: &str = include_str!("shaders/fx_transition.wgsl");
+pub const FX_HISTOGRAM_WGSL: &str = include_str!("shaders/fx_histogram.wgsl");
