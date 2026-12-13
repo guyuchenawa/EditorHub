@@ -241,6 +241,7 @@ fn synthetic_prores_blocks(
 fn prores_idct_wgsl_matches_cpu_f64_reference_across_matrices_ranges_and_odd_mbs() {
     assert!(PRORES_IDCT_WGSL.contains("cs_idct"));
     assert!(PRORES_IDCT_WGSL.contains("cs_yuv422_to_rgba"));
+    assert!(PRORES_IDCT_WGSL.contains("idct8_at"));
 
     let mut engine = GpuRenderEngine::open(DEFAULT_VRAM_BUDGET).expect("open gpu");
     engine.warmup().expect("warmup");

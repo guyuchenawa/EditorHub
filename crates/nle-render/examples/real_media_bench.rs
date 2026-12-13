@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use nle_core::{ColorGradeParams, TICKS_PER_SECOND};
-use nle_engine_ffi::{ColorMatrix, ColorRange, NativeMovDemuxer, ProResDecoder};
+use nle_engine_ffi::{
+    ColorMatrix, ColorRange, NativeMediaDecoder, NativeMovDemuxer, ProResDecoder,
+};
 use nle_render::ProResFrameUpload;
 use nle_engine_ffi::{
     apply_color_grade_rgba8, composite_overlay_rgba8, EncoderAudioCodec, EncoderJobConfig,
@@ -30,6 +32,7 @@ fn main() {
     let mut scale_filter = ScaleFilter::Bilinear;
     let mut async_readback = false;
     let mut native_prores = false;
+    let mut native_mf = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -65,9 +68,10 @@ fn main() {
             }
             "--async-readback" => async_readback = true,
             "--native-prores" => native_prores = true,
+            "--native-mf" => native_mf = true,
             "--help" => {
                 println!(
-                    "usage: real_media_bench [--native-prores] [--input file.mp4|.mov] [--frames 120] [--warmup 10] [--layers 4] [--blur] [--scale full|half|quarter] [--scale-filter bilinear|bicubic|lanczos] [--async-readback] [--out-mp4 out.mp4]"
+                    "usage: real_media_bench [--native-prores | --native-mf] [--input file.mp4|.mov] [--frames 120] [--warmup 10] [--layers 4] [--blur] [--scale full|half|quarter] [--scale-filter bilinear|bicubic|lanczos] [--async-readback] [--out-mp4 out.mp4]"
                 );
                 return;
             }
@@ -78,6 +82,27 @@ fn main() {
         }
     }
     layers = layers.clamp(1, 4);
+    if native_prores && native_mf {
+        eprintln!("--native-prores and --native-mf are separate decode paths");
+        std::process::exit(2);
+    }
+    if native_mf {
+        if out_mp4.is_some() {
+            eprintln!("--out-mp4 is not supported with --native-mf (zero-FFmpeg mode)");
+            std::process::exit(2);
+        }
+        run_native_mf(
+            input,
+            frames.max(1),
+            warmup,
+            layers,
+            blur,
+            scale,
+            scale_filter,
+            async_readback,
+        );
+        return;
+    }
     if native_prores {
         if out_mp4.is_some() {
             eprintln!("--out-mp4 is not supported with --native-prores (zero-FFmpeg mode)");
@@ -650,6 +675,137 @@ fn yuv_range_from_native(range: ColorRange) -> YuvRange {
         ColorRange::Full => YuvRange::Full,
         ColorRange::Limited => YuvRange::Limited,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_native_mf(
+    input: Option<String>,
+    frames: u32,
+    warmup: u32,
+    layers: usize,
+    blur: bool,
+    scale: RenderScale,
+    scale_filter: ScaleFilter,
+    async_readback: bool,
+) {
+    if !NativeMediaDecoder::is_available() {
+        panic!("NativeMediaDecoder is not available on this OS");
+    }
+    let input_path = match input {
+        Some(path) => path,
+        None => write_embedded_mf_sample(),
+    };
+    let decoder = NativeMediaDecoder::open(&input_path)
+        .unwrap_or_else(|err| panic!("NativeMediaDecoder::open({input_path}) failed: {err}"));
+    let info = decoder.probe().expect("native mf probe");
+    if info.has_video == 0 || info.width == 0 || info.height == 0 {
+        panic!("native mf input has no video: {input_path}");
+    }
+    let mut gpu = GpuRenderEngine::open_for_frame(info.width, info.height).expect("gpu");
+    gpu.set_render_scale(scale);
+    gpu.set_scale_filter(scale_filter);
+    gpu.warmup().expect("warmup pipelines");
+    println!("NATIVE-MF-BENCH (Media Foundation NV12, NLE_ENABLE_FFMPEG off)");
+    println!("input={input_path}");
+    println!(
+        "video={}x{} fps={}/{} duration_ticks={} measured_frames={frames} warmup={warmup} layers={layers} blur={blur} scale={scale:?} filter={scale_filter:?} async_readback={async_readback} hardware={}",
+        info.width, info.height, info.fps_num, info.fps_den, info.duration_ticks, info.is_hardware
+    );
+    println!(
+        "adapter={} software={} timestamp_query={}",
+        gpu.adapter_name(),
+        gpu.is_software(),
+        gpu.timestamp_supported()
+    );
+
+    let fps_den = info.fps_den.max(1);
+    let fps_num = info.fps_num.max(1);
+    let ticks_per_frame = (TICKS_PER_SECOND as i64) * (fps_den as i64) / (fps_num as i64).max(1);
+    let loop_frames = if ticks_per_frame > 0 && info.duration_ticks > 0 {
+        (info.duration_ticks / ticks_per_frame).max(1)
+    } else {
+        1
+    };
+    let matrix = if info.height > 576 {
+        YuvMatrix::Bt709
+    } else {
+        YuvMatrix::Bt601
+    };
+    let range = YuvRange::Limited;
+    let params = layer_params(layers);
+    let y_bytes = (info.width as usize) * (info.height as usize);
+    let uv_bytes = y_bytes / 2;
+    let mut y_plane = vec![0u8; y_bytes];
+    let mut uv_plane = vec![0u8; uv_bytes];
+    let mut sync_ms = Vec::with_capacity(frames as usize);
+    let mut upload_ms = Vec::with_capacity(frames as usize);
+    let mut decode_ms = Vec::with_capacity(frames as usize);
+
+    for index in 0..warmup + frames {
+        let pts = frame_pts((index as i64 % loop_frames) as u32, fps_num, fps_den);
+        let t_dec = Instant::now();
+        let frame = decoder
+            .decode_nv12(pts, &mut y_plane, &mut uv_plane)
+            .unwrap_or_else(|err| panic!("native mf decode {index}: {err}"));
+        let dec = elapsed_ms(t_dec);
+        let t_up = Instant::now();
+        let source = gpu
+            .upload_nv12_frame(
+                0,
+                frame.width,
+                frame.height,
+                matrix,
+                range,
+                &y_plane[..frame.y_bytes.min(y_plane.len())],
+                &uv_plane[..frame.uv_bytes.min(uv_plane.len())],
+            )
+            .expect("mf nv12 upload");
+        let up = elapsed_ms(t_up);
+        let sources = vec![source; layers];
+        let output = gpu
+            .render_external_layers(frame.width, frame.height, &sources, &params, blur)
+            .expect("mf composite");
+        let t_sync = Instant::now();
+        let timing = gpu.wait_idle().expect("mf wait");
+        let sync = elapsed_ms(t_sync);
+        let (ow, oh) = gpu.output_size(frame.width, frame.height);
+        if async_readback {
+            gpu.stage_readback(output, ow, oh).expect("mf stage");
+            let mut delayed = Vec::new();
+            let _ = gpu.take_delayed_readback(&mut delayed);
+        } else {
+            let _ = gpu.read_rgba(output, ow, oh).expect("mf readback");
+        }
+        if index >= warmup {
+            decode_ms.push(dec);
+            upload_ms.push(up);
+            sync_ms.push(sync.max(timing.wait_ms));
+        }
+    }
+    if async_readback {
+        let mut tail = Vec::new();
+        let mut flushed = 0u32;
+        while gpu.flush_delayed_readback(&mut tail).expect("mf flush").is_some() {
+            flushed += 1;
+        }
+        println!("async_readback_flushed={flushed}");
+    }
+    println!(
+        "PATH B  GPU  decode_avg_ms={:.3} upload_avg_ms={:.3} gpu_sync_avg_ms={:.3} gpu_sync_p99_ms={:.3}",
+        avg(&decode_ms),
+        avg(&upload_ms),
+        avg(&sync_ms),
+        p99(&sync_ms)
+    );
+    let pool = gpu.pool_stats();
+    println!(
+        "VRAM   hit_rate={:.4} gpu_texture_creates={} active_vram_mb={:.2} binding_rebuilds={} evictions={}",
+        pool.hit_rate(),
+        gpu.gpu_texture_creates(),
+        pool.active_vram_mb(),
+        gpu.binding_rebuilds(),
+        pool.evictions
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1477,3 +1633,108 @@ fn generate_synthetic_prores_mov(width: u16, height: u16, total_frames: u32) -> 
     );
     path
 }
+
+fn write_embedded_mf_sample() -> String {
+    const SAMPLE: &[u8] = &[
+        0, 0, 0, 32, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 2, 0,
+        105, 115, 111, 109, 105, 115, 111, 50, 97, 118, 99, 49, 109, 112, 52, 49,
+        0, 0, 0, 8, 102, 114, 101, 101, 0, 0, 2, 116, 109, 100, 97, 116,
+        0, 0, 0, 2, 9, 16, 0, 0, 0, 23, 103, 66, 192, 11, 149, 160,
+        163, 126, 72, 64, 0, 0, 3, 0, 64, 0, 0, 15, 3, 104, 34, 17,
+        168, 0, 0, 0, 4, 104, 206, 60, 128, 0, 0, 0, 51, 6, 5, 47,
+        2, 248, 97, 80, 252, 112, 65, 114, 183, 50, 72, 243, 167, 42, 61, 52,
+        77, 105, 99, 114, 111, 115, 111, 102, 116, 32, 72, 46, 50, 54, 52, 32,
+        69, 110, 99, 111, 100, 101, 114, 32, 86, 49, 46, 53, 46, 51, 0, 128,
+        0, 0, 0, 235, 6, 5, 231, 203, 178, 19, 146, 152, 115, 67, 218, 168,
+        166, 199, 66, 152, 53, 108, 245, 115, 114, 99, 58, 51, 32, 104, 58, 57,
+        48, 32, 119, 58, 49, 54, 48, 32, 102, 112, 115, 58, 51, 48, 46, 48,
+        48, 48, 32, 112, 102, 58, 54, 54, 32, 108, 118, 108, 58, 50, 32, 98,
+        58, 48, 32, 98, 113, 112, 58, 51, 32, 103, 111, 112, 58, 57, 48, 32,
+        105, 100, 114, 58, 57, 48, 32, 115, 108, 99, 58, 49, 32, 99, 109, 112,
+        58, 48, 32, 114, 99, 58, 49, 32, 113, 112, 58, 50, 54, 32, 114, 97,
+        116, 101, 58, 50, 48, 48, 48, 48, 48, 32, 112, 101, 97, 107, 58, 48,
+        32, 98, 117, 102, 102, 58, 55, 53, 48, 48, 48, 32, 114, 101, 102, 58,
+        49, 32, 115, 114, 99, 104, 58, 51, 50, 32, 97, 115, 114, 99, 104, 58,
+        49, 32, 115, 117, 98, 112, 58, 49, 32, 112, 97, 114, 58, 54, 32, 51,
+        32, 51, 32, 114, 110, 100, 58, 48, 32, 99, 97, 98, 97, 99, 58, 48,
+        32, 108, 112, 58, 50, 32, 99, 116, 110, 116, 58, 48, 32, 97, 117, 100,
+        58, 49, 32, 108, 97, 116, 58, 48, 32, 119, 114, 107, 58, 56, 32, 118,
+        117, 105, 58, 49, 32, 108, 121, 114, 58, 49, 32, 60, 60, 0, 128, 0,
+        0, 0, 51, 101, 136, 128, 75, 201, 138, 223, 125, 247, 223, 125, 247, 223,
+        93, 117, 215, 93, 117, 215, 93, 117, 215, 93, 117, 215, 93, 117, 215, 93,
+        117, 215, 93, 117, 215, 93, 117, 215, 93, 117, 215, 93, 117, 215, 93, 117,
+        215, 93, 117, 215, 93, 120, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 3, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 5, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 7, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 9, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 11, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 13, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 15, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 6,
+        97, 154, 17, 151, 131, 216, 0, 0, 0, 2, 9, 48, 0, 0, 0, 7,
+        97, 154, 19, 133, 120, 61, 128, 0, 0, 0, 2, 9, 48, 0, 0, 0,
+        7, 97, 154, 21, 130, 94, 15, 96, 0, 0, 0, 2, 9, 48, 0, 0,
+        0, 7, 97, 154, 23, 131, 94, 15, 96, 0, 0, 0, 2, 9, 48, 0,
+        0, 0, 7, 97, 154, 25, 129, 23, 131, 216, 0, 0, 0, 2, 9, 48,
+        0, 0, 0, 7, 97, 154, 27, 129, 87, 131, 216, 0, 0, 0, 2, 9,
+        48, 0, 0, 0, 7, 97, 154, 29, 129, 87, 131, 216, 0, 0, 3, 94,
+        109, 111, 111, 118, 0, 0, 0, 108, 109, 118, 104, 100, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 232, 0, 0, 1, 244,
+        0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+        0, 0, 2, 137, 116, 114, 97, 107, 0, 0, 0, 92, 116, 107, 104, 100,
+        0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+        0, 0, 0, 0, 0, 0, 1, 244, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 160, 0, 0,
+        0, 90, 0, 0, 0, 0, 0, 36, 101, 100, 116, 115, 0, 0, 0, 28,
+        101, 108, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 244,
+        0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 1, 109, 100, 105, 97,
+        0, 0, 0, 32, 109, 100, 104, 100, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 60, 0, 0, 0, 30, 0, 85, 196, 0, 0,
+        0, 0, 0, 45, 104, 100, 108, 114, 0, 0, 0, 0, 0, 0, 0, 0,
+        118, 105, 100, 101, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        86, 105, 100, 101, 111, 72, 97, 110, 100, 108, 101, 114, 0, 0, 0, 1,
+        172, 109, 105, 110, 102, 0, 0, 0, 20, 118, 109, 104, 100, 0, 0, 0,
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 36, 100, 105, 110,
+        102, 0, 0, 0, 28, 100, 114, 101, 102, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0, 12, 117, 114, 108, 32, 0, 0, 0, 1, 0, 0, 1,
+        108, 115, 116, 98, 108, 0, 0, 0, 184, 115, 116, 115, 100, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 168, 97, 118, 99, 49, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 160, 0, 90, 0, 72, 0, 0, 0, 72, 0,
+        0, 0, 0, 0, 0, 0, 1, 21, 76, 97, 118, 99, 54, 49, 46, 49,
+        57, 46, 49, 48, 49, 32, 104, 50, 54, 52, 95, 109, 102, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 24, 255, 255, 0, 0, 0, 46, 97,
+        118, 99, 67, 1, 66, 192, 11, 255, 225, 0, 23, 103, 66, 192, 11, 149,
+        160, 163, 126, 72, 64, 0, 0, 3, 0, 64, 0, 0, 15, 3, 104, 34,
+        17, 168, 1, 0, 4, 104, 206, 60, 128, 0, 0, 0, 16, 112, 97, 115,
+        112, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 20, 98, 116, 114,
+        116, 0, 0, 0, 0, 0, 3, 13, 64, 0, 0, 38, 192, 0, 0, 0,
+        24, 115, 116, 116, 115, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0,
+        15, 0, 0, 2, 0, 0, 0, 0, 20, 115, 116, 115, 115, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 28, 115, 116, 115,
+        99, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0,
+        15, 0, 0, 0, 1, 0, 0, 0, 80, 115, 116, 115, 122, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 1, 134, 0, 0, 0,
+        16, 0, 0, 0, 16, 0, 0, 0, 16, 0, 0, 0, 16, 0, 0, 0,
+        16, 0, 0, 0, 16, 0, 0, 0, 16, 0, 0, 0, 16, 0, 0, 0,
+        17, 0, 0, 0, 17, 0, 0, 0, 17, 0, 0, 0, 17, 0, 0, 0,
+        17, 0, 0, 0, 17, 0, 0, 0, 20, 115, 116, 99, 111, 0, 0, 0,
+        0, 0, 0, 0, 1, 0, 0, 0, 48, 0, 0, 0, 97, 117, 100, 116,
+        97, 0, 0, 0, 89, 109, 101, 116, 97, 0, 0, 0, 0, 0, 0, 0,
+        33, 104, 100, 108, 114, 0, 0, 0, 0, 0, 0, 0, 0, 109, 100, 105,
+        114, 97, 112, 112, 108, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 44, 105, 108, 115, 116, 0, 0, 0, 36, 169, 116, 111, 111, 0, 0,
+        0, 28, 100, 97, 116, 97, 0, 0, 0, 1, 0, 0, 0, 0, 76, 97,
+        118, 102, 54, 49, 46, 55, 46, 49, 48, 51,
+    ];
+    let path = std::env::temp_dir().join("eh-render-bench-mf.mp4");
+    std::fs::write(&path, SAMPLE).expect("write embedded mf sample");
+    path.to_string_lossy().to_string()
+}
+

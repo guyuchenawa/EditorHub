@@ -2288,8 +2288,6 @@ impl GpuRenderEngine {
         if !self.pending_prores.iter().any(Option::is_some) {
             return Ok(false);
         }
-        let _ = self.pipelines.ensure_prores_idct().map_err(RenderError::Gpu)?;
-        let _ = self.pipelines.ensure_prores_yuv422().map_err(RenderError::Gpu)?;
         let idct_pipe = self.pipelines.ensure_prores_idct().map_err(RenderError::Gpu)?.clone();
         let yuv422_pipe = self.pipelines.ensure_prores_yuv422().map_err(RenderError::Gpu)?.clone();
 
