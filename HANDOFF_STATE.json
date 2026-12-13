@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "IDLE",
-    "current_spec":  "EH-RENDER-MODERN-001 (P0)",
-    "current_step":  "P0 Release build, CTest (9/9), vram_4k_steady (1/1) & 4K real_media_bench (83.50x speedup) verified",
+    "status":  "RUNNING",
+    "current_spec":  "EH-RENDER-MODERN-001 / EH-RENDER-UI-001",
+    "current_step":  "Merged feat/cursor-collab (P1+P2+P2.5) and wired zero-readback GpuRenderEngine into nle-app \u0026 nle-ui preview/export (all tests + CTest + C11 ABI + headless-smoke PASS)",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "2e1167a",
-    "last_heartbeat_utc":  "2026-12-13T02:12:00Z",
+    "last_checkpoint_commit":  "2165701681f868a2c86a1b893bbb62cd303c5229",
+    "last_heartbeat_utc":  "2026-12-13T04:48:24Z",
     "lease_timeout_minutes":  10,
-    "handoff_reason":  "NONE",
-    "next_exact_action":  "All P0 Release & 4K benchmark gates passed; ready for next feature or optimization."
+    "handoff_reason":  null,
+    "next_exact_action":  "Await cursor-partner HANDOFF for EH-RENDER-BENCH-P25 (4K matrix bench + P2.5 regression tests + CI check) and integrate"
 }
