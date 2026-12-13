@@ -37,6 +37,29 @@ jobs:
         run: |
           $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
           gcc -std=c11 -Wall -Wextra -Wpedantic -Werror -fsyntax-only cpp/nle-engine/include/nle_engine_c_api.h
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: CTest (MinGW-w64 Ninja, pure native fallback)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
+          cmake -S cpp/nle-engine -B cpp/nle-engine/build_fallback -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_C_COMPILER=gcc `
+            -DCMAKE_CXX_COMPILER=g++ `
+            -DNLE_BUILD_TESTS=ON `
+            -DNLE_ENABLE_FFMPEG=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build cpp/nle-engine/build_fallback
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir cpp/nle-engine/build_fallback --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Provision native header deps (skip FFmpeg)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/setup_native_deps.ps1 -SkipFfmpeg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: CTest (MinGW-w64 Ninja)
         shell: pwsh
@@ -47,13 +70,17 @@ jobs:
             -DCMAKE_C_COMPILER=gcc `
             -DCMAKE_CXX_COMPILER=g++ `
             -DNLE_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build cpp/nle-engine/build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ctest --test-dir cpp/nle-engine/build --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Dependency guardrails
         shell: pwsh
         run: |
           $tree = cargo tree -p nle-core --depth 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host $tree
           foreach ($dep in @("serde ", "serde_json ", "thiserror ", "uuid ")) {
             if ($tree -notmatch [regex]::Escape($dep.Trim())) { throw "nle-core is missing $dep" }
@@ -77,13 +104,16 @@ jobs:
             if (-not (Test-Path $path)) { throw "render regression missing: $path" }
           }
           cargo test -p nle-render --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --workspace --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Headless smoke
         shell: pwsh
         run: |
           $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
           cargo run -p nle-app --target x86_64-pc-windows-gnu -- --headless-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Release binary and asset budget
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -91,6 +121,7 @@ jobs:
         run: |
           $env:PATH = "C:\msys64\mingw64\bin;" + $env:PATH
           cargo build --release -p nle-app --target x86_64-pc-windows-gnu
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $exe = Get-Item "target\x86_64-pc-windows-gnu\release\nle-app.exe"
           if ($exe.Length -ge 60MB) { throw "nle-app.exe is $($exe.Length) bytes" }
           $assetBytes = 0L

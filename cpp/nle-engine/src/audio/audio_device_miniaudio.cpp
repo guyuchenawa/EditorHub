@@ -1,5 +1,6 @@
 #include "audio/audio_engine.hpp"
 
+#include <cmath>
 #include <new>
 
 #ifdef NLE_HAS_MINIAUDIO
@@ -166,7 +167,7 @@ void AudioEngine::on_capture_frames(const float* in_interleaved, size_t frame_co
         const float a = in_interleaved[i] < 0.0f ? -in_interleaved[i] : in_interleaved[i];
         if (a > peak) peak = a;
     }
-    const float db = (peak > 1e-6f) ? (20.0f * __builtin_log10f(peak)) : -96.0f;
+    const float db = (peak > 1e-6f) ? (20.0f * std::log10(peak)) : -96.0f;
     capture_level_db_.store(db, std::memory_order_relaxed);
 }
 
@@ -207,23 +208,6 @@ void AudioEngine::stop_capture() noexcept {
     std::lock_guard<std::mutex> lock(device_mutex_);
     capture_backend_.reset();
     capture_running_.store(false, std::memory_order_release);
-}
-
-void miniaudio_capture_callback(
-    ma_device* device,
-    void* output,
-    const void* input,
-    ma_uint32 frame_count
-) {
-    (void)output;
-    if (!device || !input || frame_count == 0) {
-        return;
-    }
-    auto* engine = static_cast<AudioEngine*>(device->pUserData);
-    if (!engine) {
-        return;
-    }
-    engine->on_capture_frames(static_cast<const float*>(input), static_cast<size_t>(frame_count));
 }
 
 } // namespace nle::audio
