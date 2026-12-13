@@ -80,9 +80,31 @@ fn apply_grade(rgb_in: vec3<f32>) -> vec3<f32> {
     return clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn srgb_to_linear_channel(c: f32) -> f32 {
+    if (c <= 0.04045) {
+        return c / 12.92;
+    }
+    return pow((c + 0.055) / 1.055, 2.4);
+}
+
+// flags.z == 1: layer sources are display-referred sRGB; convert to linear.
+// flags.w (already_linear_base) != 0: base_tex is already linear; skip EOTF.
+// The present pass applies the OETF. Pass already_linear only for base_tex.
+fn working_rgb(rgb: vec3<f32>, already_linear: bool) -> vec3<f32> {
+    if (u.flags.z == 0u || already_linear) {
+        return rgb;
+    }
+    return vec3<f32>(
+        srgb_to_linear_channel(rgb.r),
+        srgb_to_linear_channel(rgb.g),
+        srgb_to_linear_channel(rgb.b),
+    );
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let base = textureSample(base_tex, lin_sampler, in.uv);
+    let base_rgb = working_rgb(base.rgb, u.flags.w != 0u);
     let anchor = u.anchor.xy;
     let pos = u.m0.xy;
     let scale = max(abs(u.m0.zw), vec2<f32>(1e-4));
@@ -103,41 +125,41 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     let sampled = textureSample(layer_tex, lin_sampler, clamp(src_uv, vec2<f32>(0.0), vec2<f32>(1.0)));
     let layer_a = select(0.0, sampled.a, inside) * clamp(u.grade1.z, 0.0, 1.0);
-    let layer_rgb = apply_grade(sampled.rgb);
+    let layer_rgb = apply_grade(working_rgb(sampled.rgb, false));
 
     var blended = layer_rgb;
     switch (u.flags.x) {
-        case 1u: { blended = base.rgb * layer_rgb; }
-        case 2u: { blended = vec3<f32>(1.0) - (vec3<f32>(1.0) - base.rgb) * (vec3<f32>(1.0) - layer_rgb); }
+        case 1u: { blended = base_rgb * layer_rgb; }
+        case 2u: { blended = vec3<f32>(1.0) - (vec3<f32>(1.0) - base_rgb) * (vec3<f32>(1.0) - layer_rgb); }
         case 3u: {
             blended = vec3<f32>(
-                overlay_channel(base.r, layer_rgb.r),
-                overlay_channel(base.g, layer_rgb.g),
-                overlay_channel(base.b, layer_rgb.b),
+                overlay_channel(base_rgb.r, layer_rgb.r),
+                overlay_channel(base_rgb.g, layer_rgb.g),
+                overlay_channel(base_rgb.b, layer_rgb.b),
             );
         }
-        case 4u: { blended = min(base.rgb + layer_rgb, vec3<f32>(1.0)); }
+        case 4u: { blended = min(base_rgb + layer_rgb, vec3<f32>(1.0)); }
         case 5u: {
             blended = vec3<f32>(
-                soft_light_channel(base.r, layer_rgb.r),
-                soft_light_channel(base.g, layer_rgb.g),
-                soft_light_channel(base.b, layer_rgb.b),
+                soft_light_channel(base_rgb.r, layer_rgb.r),
+                soft_light_channel(base_rgb.g, layer_rgb.g),
+                soft_light_channel(base_rgb.b, layer_rgb.b),
             );
         }
         case 6u: {
             blended = vec3<f32>(
-                overlay_channel(layer_rgb.r, base.r),
-                overlay_channel(layer_rgb.g, base.g),
-                overlay_channel(layer_rgb.b, base.b),
+                overlay_channel(layer_rgb.r, base_rgb.r),
+                overlay_channel(layer_rgb.g, base_rgb.g),
+                overlay_channel(layer_rgb.b, base_rgb.b),
             );
         }
-        case 7u: { blended = min(base.rgb, layer_rgb); }
-        case 8u: { blended = max(base.rgb, layer_rgb); }
-        case 9u: { blended = abs(base.rgb - layer_rgb); }
+        case 7u: { blended = min(base_rgb, layer_rgb); }
+        case 8u: { blended = max(base_rgb, layer_rgb); }
+        case 9u: { blended = abs(base_rgb - layer_rgb); }
         default: { blended = layer_rgb; }
     }
 
-    let out_rgb = mix(base.rgb, blended, clamp(layer_a, 0.0, 1.0));
+    let out_rgb = mix(base_rgb, blended, clamp(layer_a, 0.0, 1.0));
     let out_a = clamp(base.a + layer_a * (1.0 - base.a), 0.0, 1.0);
     return vec4<f32>(out_rgb, out_a);
 }

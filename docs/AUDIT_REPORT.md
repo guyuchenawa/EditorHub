@@ -179,3 +179,49 @@ if (width > (std::numeric_limits<size_t>::max() / 4) / height) {
 ```
 
 LOW: `detect_beats_pcm` rejects a null pointer, `channels == 0`, and `frame_count < 1024`, but it does not reject a `frame_count * channels` product that would wrap `size_t`. Callers pass an explicit channel count, and this function is not on the audio callback.
+
+## EH-RENDER-MODERN-001 — 4K baseline and P1/P2
+
+Auditor: `cursor-partner`. Branch `feat/cursor-collab` fast-forwarded to `2e1167a` before this pass. Writable scope was `crates/nle-render/src/`, `examples/`, `tests/`, and this file. `cpp/`, `nle-engine-ffi`, `nle-core`, `nle-ui`, and `nle-app` were not edited.
+
+The Release A/B below was measured on the pre-P0 compositor (`846f430`) against `D:\ysjfvpa\4k59.94fps.mov`, 3840×2160, 60000/1001, 10 warmup + 120 frames, 4 layers, blur, Radeon 500 / Vulkan, timestamp queries on. P0 on `eac6e1f` later removed the CPU NV12 pack. This pass did not repeat that 15-minute capture. `D:\ysjfvpa\4k119.88fps .mov` was not timed.
+
+| Stage | Avg ms | P99 ms |
+| --- | ---: | ---: |
+| Decode | 278.253 | 345.522 |
+| CPU composite + grade + blur | 5717.085 | 6579.468 |
+| CPU total | 5995.337 | 6861.977 |
+| NV12 pack + GPU upload | 355.273 | 463.173 |
+| GPU wait | 42.712 | 45.267 |
+| GPU timestamp | 30.278 | — |
+| Readback | 34.434 | 39.428 |
+| GPU total | 710.672 | 850.523 |
+
+CPU 0.17 fps, GPU sync 1.41 fps, sustained pipeline 1.50 fps, speedup 8.44×. Pool hit rate 0.9930, 7 texture creates, 122.61 MB active, 1 binding rebuild, 0 evictions. 60 fps and 30 fps pass rates were 0%. The shading time is the timestamp query, not a claim against a full NLE preview.
+
+P1 landed in `crates/nle-render`:
+
+- `read_rgba_into` writes into a caller `Vec<u8>`. `stage_readback` / `take_delayed_readback` return frame N-2 after three staged copies. `read_rgba` still returns a `Vec<u8>`.
+- `RenderScale::{Full, Half, Quarter}` composites at full, half, or quarter resolution. 3840×2160 half is 1920×1080 and quarter is 960×540.
+- `DEFAULT_VRAM_BUDGET` is 512 MiB. `vram_budget_for` returns 1024 MiB at 4K and 512 MiB below that. `open_for_frame` uses it.
+
+P2 landed in the same crate:
+
+- Up to 8 layers. `render_plan` consumes `RenderGraphPlan`. `first_visible_layer` skips draws under a fully opaque, uncropped, axis-aligned Normal layer.
+- Chroma key, vignette, chromatic aberration, grain, and transitions run through `PostFx` on the existing WGSL. Default is off.
+- Internal targets are `Rgba16Float` when the adapter reports a filterable renderable format, otherwise `Rgba8Unorm`. The linear path blends in linear light and the present pass applies ACES, the sRGB OETF, and triangular dither into an RGBA8 texture.
+- `ScaleFilter::{Bilinear, Bicubic, Lanczos}` selects the blur upsample kernel.
+
+`cargo test -p nle-render` passed, including `vram_4k_steady` (evictions 0, creates stable, binding rebuilds stable) and `p1_p2_preview`. `cargo check -p nle-render --example real_media_bench` finished with no warnings.
+
+## EH-RENDER-MODERN-002 — color fix and 4K follow-up
+
+Reviewed handoff `4bad458`. This pass stays inside `crates/nle-render` and `docs/AUDIT_REPORT.md`.
+
+- Linear composite no longer runs the sRGB EOTF on a ping-pong target that is already linear. `flags.w` marks that base. A four-layer 50% gray stack is checked against a single EOTF.
+- Present tone map defaults to none. ACES and Reinhard are explicit `ToneMapMode` values.
+- Bicubic and Lanczos upsample as a horizontal pass plus a vertical pass. The intermediate target returns to the pool. A second frame does not allocate or evict.
+- Chroma uses a bilinear sampler. P010 is `R16Unorm` / `Rg16Unorm` when `TEXTURE_FORMAT_16BIT_NORM` is enabled, and `upload_p010_frame` returns an error when it is not.
+- `flush_delayed_readback` drains the last in-flight copies. `real_media_bench` accepts `--scale`, `--scale-filter`, and `--async-readback`.
+
+`cargo test -p nle-render` passed again, including the four-layer gray check, the Lanczos reuse check, and the P010 check. `cargo check -p nle-render --example real_media_bench` finished with no warnings.

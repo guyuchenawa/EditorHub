@@ -13,7 +13,8 @@ use nle_engine_ffi::{
     EngineConfig, NleEngine,
 };
 use nle_render::{
-    GpuRenderEngine, LayerParams, YuvMatrix, YuvRange, MASK_GRADE, MASK_LUT,
+    GpuRenderEngine, LayerParams, RenderScale, ScaleFilter, YuvMatrix, YuvRange, MASK_GRADE,
+    MASK_LUT,
 };
 
 fn main() {
@@ -23,6 +24,9 @@ fn main() {
     let mut layers = 4usize;
     let mut blur = false;
     let mut out_mp4: Option<String> = None;
+    let mut scale = RenderScale::Full;
+    let mut scale_filter = ScaleFilter::Bilinear;
+    let mut async_readback = false;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -32,9 +36,34 @@ fn main() {
             "--layers" => layers = args.next().and_then(|v| v.parse().ok()).unwrap_or(4),
             "--blur" => blur = true,
             "--out-mp4" => out_mp4 = args.next(),
+            "--scale" => {
+                scale = match args.next().as_deref() {
+                    Some("full") => RenderScale::Full,
+                    Some("half") => RenderScale::Half,
+                    Some("quarter") => RenderScale::Quarter,
+                    other => {
+                        eprintln!("--scale expects full, half, or quarter, got {other:?}");
+                        std::process::exit(2);
+                    }
+                };
+            }
+            "--scale-filter" => {
+                scale_filter = match args.next().as_deref() {
+                    Some("bilinear") => ScaleFilter::Bilinear,
+                    Some("bicubic") => ScaleFilter::Bicubic,
+                    Some("lanczos") => ScaleFilter::Lanczos,
+                    other => {
+                        eprintln!(
+                            "--scale-filter expects bilinear, bicubic, or lanczos, got {other:?}"
+                        );
+                        std::process::exit(2);
+                    }
+                };
+            }
+            "--async-readback" => async_readback = true,
             "--help" => {
                 println!(
-                    "usage: real_media_bench [--input file.mp4] [--frames 120] [--warmup 10] [--layers 4] [--blur] [--out-mp4 out.mp4]"
+                    "usage: real_media_bench [--input file.mp4] [--frames 120] [--warmup 10] [--layers 4] [--blur] [--scale full|half|quarter] [--scale-filter bilinear|bicubic|lanczos] [--async-readback] [--out-mp4 out.mp4]"
                 );
                 return;
             }
@@ -66,11 +95,13 @@ fn main() {
     println!("EH-RENDER-BENCH-009 (P0 direct NV12 + persistent decoder + single-submit)");
     println!("input={input_path}");
     println!(
-        "video={}x{} fps={}/{} duration_ticks={} measured_frames={frames} warmup={warmup} layers={layers} blur={blur}",
+        "video={}x{} fps={}/{} duration_ticks={} measured_frames={frames} warmup={warmup} layers={layers} blur={blur} scale={scale:?} filter={scale_filter:?} async_readback={async_readback}",
         info.width, info.height, info.fps_num, info.fps_den, info.duration_ticks
     );
 
     let mut gpu = GpuRenderEngine::open(512 * 1024 * 1024).expect("gpu");
+    gpu.set_render_scale(scale);
+    gpu.set_scale_filter(scale_filter);
     gpu.warmup().expect("warmup pipelines");
     println!(
         "adapter={} software={} timestamp_query={}",
@@ -159,12 +190,26 @@ fn main() {
             .render_external_layers(width, height, &sources, &params, blur)
             .expect("gpu composite");
         let timing = gpu.wait_idle().expect("wait_idle");
+        let (out_w, out_h) = gpu.output_size(width, height);
         let t_rb = Instant::now();
-        let pixels = gpu.read_rgba(output, width, height).expect("readback");
-        let readback_ms = elapsed_ms(t_rb);
-        if out_mp4.is_some() {
-            exported.push(pixels);
+        if async_readback {
+            gpu.stage_readback(output, out_w, out_h).expect("stage readback");
+            let mut delayed = Vec::new();
+            if gpu
+                .take_delayed_readback(&mut delayed)
+                .expect("take readback")
+                .is_some()
+                && out_mp4.is_some()
+            {
+                exported.push(delayed);
+            }
+        } else {
+            let pixels = gpu.read_rgba(output, out_w, out_h).expect("readback");
+            if out_mp4.is_some() {
+                exported.push(pixels);
+            }
         }
+        let readback_ms = elapsed_ms(t_rb);
         gpu_decode.push(decode_ms);
         gpu_upload.push(upload_ms);
         gpu_sync.push(timing.wait_ms);
@@ -197,6 +242,22 @@ fn main() {
         blur,
     );
     let pool = gpu.pool_stats();
+
+    if async_readback {
+        let mut flushed = 0u32;
+        let mut tail = Vec::new();
+        while gpu
+            .flush_delayed_readback(&mut tail)
+            .expect("flush readback")
+            .is_some()
+        {
+            flushed += 1;
+            if out_mp4.is_some() {
+                exported.push(std::mem::take(&mut tail));
+            }
+        }
+        println!("async_readback_flushed={flushed}");
+    }
 
     if let Some(path) = out_mp4 {
         export_mp4(&path, &exported, info.width, info.height, fps_num, fps_den);

@@ -117,7 +117,11 @@ fn bench_resolution(
         .render_layers(width, height, &warmup_layers, true)
         .expect("warmup render");
     assert!(!warmup_stats.skipped);
-    assert_eq!(warmup_stats.passes, 7);
+    assert!(
+        warmup_stats.passes == 7 || warmup_stats.passes == 8,
+        "unexpected pass count {}",
+        warmup_stats.passes
+    );
     assert_eq!(warmup_stats.clears, 1);
 
     let tex_after_warmup = engine.gpu_texture_creates();
