@@ -18,6 +18,7 @@ use crate::commands::{
     AiFrameSlot, AppScreen, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
     PreviewScale, TimelineTool, UiCommand, UiSnapshot,
 };
+use crate::{PreviewScaleFilter, PreviewToneMap};
 use crate::encoder_view::EncoderWorkspaceState;
 use crate::home::HomeHubState;
 use crate::icons::Icon;
@@ -3230,6 +3231,42 @@ impl NleWorkspaceUi {
                             ],
                         ) {
                             self.emit(UiCommand::SetPreviewScale(scale));
+                        }
+                        ui.add_space(6.0);
+                        let mut filter = snap.preview_scale_filter;
+                        let filter_label = match filter {
+                            PreviewScaleFilter::Bilinear => "Bilinear",
+                            PreviewScaleFilter::Bicubic => "Bicubic",
+                            PreviewScaleFilter::Lanczos => "Lanczos",
+                        };
+                        egui::ComboBox::from_id_salt("preview_scale_filter")
+                            .width(74.0)
+                            .selected_text(filter_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut filter, PreviewScaleFilter::Bilinear, "Bilinear");
+                                ui.selectable_value(&mut filter, PreviewScaleFilter::Bicubic, "Bicubic");
+                                ui.selectable_value(&mut filter, PreviewScaleFilter::Lanczos, "Lanczos");
+                            });
+                        if filter != snap.preview_scale_filter {
+                            self.emit(UiCommand::SetPreviewScaleFilter(filter));
+                        }
+                        ui.add_space(4.0);
+                        let mut tone = snap.preview_tone_map;
+                        let tone_label = match tone {
+                            PreviewToneMap::None => "TM: Off",
+                            PreviewToneMap::Aces => "TM: ACES",
+                            PreviewToneMap::Reinhard => "TM: Reinhard",
+                        };
+                        egui::ComboBox::from_id_salt("preview_tone_map")
+                            .width(84.0)
+                            .selected_text(tone_label)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut tone, PreviewToneMap::None, "TM: Off");
+                                ui.selectable_value(&mut tone, PreviewToneMap::Aces, "TM: ACES");
+                                ui.selectable_value(&mut tone, PreviewToneMap::Reinhard, "TM: Reinhard");
+                            });
+                        if tone != snap.preview_tone_map {
+                            self.emit(UiCommand::SetPreviewToneMap(tone));
                         }
                     });
                 });

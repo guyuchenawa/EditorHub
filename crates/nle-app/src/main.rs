@@ -6,6 +6,7 @@
 mod ai_controller;
 mod auto_test;
 mod file_dialog;
+mod gpu_preview;
 mod gpu_telemetry;
 mod screenshot_audit;
 mod settings_store;
@@ -58,8 +59,8 @@ use nle_ui::{
     AiFrameSlot, AppScreen, AudioMeterView, EncoderCodecInfoView, EncoderQueueJobView,
     EncoderQueueSummaryView, GpuPreviewTexture, LoudnessMetricsView, MidiDeviceView,
     ModelEntryView, NleWorkspaceUi, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame,
-    PreviewScale, RasterLayerView, ScriptEffectView, SettingsDiagnosticsView, UiCommand,
-    UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
+    PreviewScale, PreviewScaleFilter, PreviewToneMap, RasterLayerView, ScriptEffectView,
+    SettingsDiagnosticsView, UiCommand, UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
 };
 use settings_store::{clear_cache_directories, compute_dirs_total_bytes, SettingsStore};
 use tokio::sync::mpsc;
@@ -364,6 +365,9 @@ struct AppController {
     gpu_preview_last_pooled: Option<(PooledTextureId, u32, u32)>,
     gpu_budget_scene_size: Option<(u32, u32)>,
     preview_render_scale: RenderScale,
+    preview_scale_filter: PreviewScaleFilter,
+    preview_tone_map: PreviewToneMap,
+    native_router: gpu_preview::NativeDecodeRouter,
     audio_waveform_peaks: Vec<f32>,
     texture_pool: GpuTexturePool,
     gpu_monitor: gpu_telemetry::GpuTelemetryMonitor,
@@ -658,6 +662,9 @@ impl AppController {
             gpu_preview_last_pooled: None,
             gpu_budget_scene_size: None,
             preview_render_scale: RenderScale::Full,
+            preview_scale_filter: PreviewScaleFilter::Bilinear,
+            preview_tone_map: PreviewToneMap::None,
+            native_router: gpu_preview::NativeDecodeRouter::new(),
             audio_waveform_peaks,
             texture_pool: GpuTexturePool::new(vram_budget_bytes),
             gpu_monitor: gpu_telemetry::GpuTelemetryMonitor::new(),
@@ -2206,6 +2213,34 @@ impl AppController {
                         };
                         self.status_banner = format!("Preview resolution set to {label}");
                     }
+                }
+                UiCommand::SetPreviewScaleFilter(filter) => {
+                    self.preview_scale_filter = filter;
+                    let next_filter = gpu_preview::preview_filter_to_render(filter);
+                    if let Some(gpu) = self.gpu_engine.as_mut() {
+                        gpu.set_scale_filter(next_filter);
+                    }
+                    self.cached_preview_key = None;
+                    let label = match filter {
+                        PreviewScaleFilter::Bilinear => "Bilinear",
+                        PreviewScaleFilter::Bicubic => "Bicubic",
+                        PreviewScaleFilter::Lanczos => "Lanczos",
+                    };
+                    self.status_banner = format!("Preview scale filter set to {label}");
+                }
+                UiCommand::SetPreviewToneMap(mode) => {
+                    self.preview_tone_map = mode;
+                    let next_mode = gpu_preview::preview_tone_map_to_render(mode);
+                    if let Some(gpu) = self.gpu_engine.as_mut() {
+                        gpu.set_tone_map(next_mode);
+                    }
+                    self.cached_preview_key = None;
+                    let label = match mode {
+                        PreviewToneMap::None => "Off",
+                        PreviewToneMap::Aces => "ACES",
+                        PreviewToneMap::Reinhard => "Reinhard",
+                    };
+                    self.status_banner = format!("Preview tone map set to {label}");
                 }
                 UiCommand::ExportCurrentFramePpm => {
                     let seq = self.project.active_sequence();
@@ -4741,7 +4776,12 @@ impl AppController {
             Ok(mut gpu) => {
                 let _ = gpu.warmup();
                 gpu.set_render_scale(self.preview_render_scale);
-                gpu.set_tone_map(ToneMapMode::None);
+                gpu.set_scale_filter(gpu_preview::preview_filter_to_render(
+                    self.preview_scale_filter,
+                ));
+                gpu.set_tone_map(gpu_preview::preview_tone_map_to_render(
+                    self.preview_tone_map,
+                ));
                 self.gpu_budget_scene_size = Some((seq.width, seq.height));
                 self.gpu_engine = Some(gpu);
                 self.wgpu_render_state = Some(render_state);
@@ -4824,6 +4864,7 @@ impl AppController {
 
     fn render_plan_on_gpu_engine(
         engine: &NleEngine,
+        native_router: &mut gpu_preview::NativeDecodeRouter,
         project: &Project,
         raster_doc: &RasterDocument,
         photo_overlay_on_video: bool,
@@ -4865,6 +4906,10 @@ impl AppController {
                             return None;
                         }
                         gpu.upload_rgba_frame(slot, pw, ph, prgba).ok()?
+                    } else if let Some(native_tex) =
+                        native_router.try_upload_frame(slot, &decode_uri, *source_pts, gpu)
+                    {
+                        native_tex
                     } else if let Ok(nv12) = engine.decode_frame_nv12(&decode_uri, *source_pts) {
                         let matrix = yuv_matrix_from_code(nv12.color_matrix());
                         let range = yuv_range_from_code(nv12.color_range());
@@ -5028,6 +5073,7 @@ impl AppController {
         for plan in &plans {
             let Some((tex_id, w, h)) = Self::render_plan_on_gpu_engine(
                 &self.engine,
+                &mut self.native_router,
                 &self.project,
                 &self.raster_doc,
                 self.photo_overlay_on_video,
@@ -5063,6 +5109,9 @@ impl AppController {
 
         gpu.set_render_scale(saved_scale);
         gpu.set_scale_filter(saved_filter);
+        gpu.set_tone_map(gpu_preview::preview_tone_map_to_render(
+            self.preview_tone_map,
+        ));
 
         if ok && out_frames.len() == plans.len() {
             Some((out_w, out_h, out_frames))
@@ -5162,6 +5211,8 @@ impl AppController {
                 extra = extra.wrapping_mul(0x100000001b3);
             };
             mix_u64(self.preview_render_scale.divisor() as u64);
+            mix_u64(self.preview_scale_filter as u64);
+            mix_u64(self.preview_tone_map as u64);
             mix_u64(u64::from(self.photo_overlay_on_video));
             mix_u64(self.photo_generation as u64);
             mix_u64(u64::from(self.project.proxy_playback_enabled));
@@ -5200,10 +5251,15 @@ impl AppController {
                     }
                     let rendered = if let Some(gpu) = self.gpu_engine.as_mut() {
                         gpu.set_render_scale(self.preview_render_scale);
-                        gpu.set_scale_filter(ScaleFilter::Bilinear);
-                        gpu.set_tone_map(ToneMapMode::None);
+                        gpu.set_scale_filter(gpu_preview::preview_filter_to_render(
+                            self.preview_scale_filter,
+                        ));
+                        gpu.set_tone_map(gpu_preview::preview_tone_map_to_render(
+                            self.preview_tone_map,
+                        ));
                         Self::render_plan_on_gpu_engine(
                             &self.engine,
+                            &mut self.native_router,
                             &self.project,
                             &self.raster_doc,
                             self.photo_overlay_on_video,
@@ -5676,6 +5732,8 @@ impl AppController {
             preview_frame: self.cached_preview.clone(),
             gpu_preview: self.gpu_preview_info,
             preview_scale: render_scale_to_preview(self.preview_render_scale),
+            preview_scale_filter: self.preview_scale_filter,
+            preview_tone_map: self.preview_tone_map,
             active_placeholder_overlay,
             i2v_first_frame_ready: self.pending_first_frame_base64.is_some(),
             i2v_last_frame_ready: self.pending_last_frame_base64.is_some(),
@@ -8813,6 +8871,58 @@ DOMAIN_MAX 1.0 1.0 1.0
                 assert_eq!(frame.len(), (w * h * 4) as usize);
             }
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_scale_filter_and_tone_map_commands_update_snapshot_and_invalidate_cache() {
+        let dir = make_temp_project_dir("preview_filter_tonemap");
+        let mut ctrl = AppController::new(dir.clone()).expect("init AppController");
+        ctrl.app_screen = AppScreen::Workspace(WorkspaceMode::Video);
+
+        let snap0 = ctrl.build_snapshot();
+        assert_eq!(snap0.preview_scale_filter, PreviewScaleFilter::Bilinear);
+        assert_eq!(snap0.preview_tone_map, PreviewToneMap::None);
+        let key0 = ctrl.cached_preview_key.clone().expect("cached key after preview");
+
+        // Switch scale filter -> invalidates cache and updates snapshot & cache hash
+        ctrl.cmd_tx
+            .send(UiCommand::SetPreviewScaleFilter(PreviewScaleFilter::Lanczos))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.cached_preview_key.is_none());
+        assert!(ctrl.status_banner.contains("Lanczos"));
+
+        let snap1 = ctrl.build_snapshot();
+        assert_eq!(snap1.preview_scale_filter, PreviewScaleFilter::Lanczos);
+        let key1 = ctrl.cached_preview_key.clone().expect("re-evaluated key");
+        assert_ne!(key0.extra_hash, key1.extra_hash);
+
+        // Switch tone map -> invalidates cache and updates snapshot & cache hash
+        ctrl.cmd_tx
+            .send(UiCommand::SetPreviewToneMap(PreviewToneMap::Aces))
+            .unwrap();
+        ctrl.process_ui_commands();
+        assert!(ctrl.cached_preview_key.is_none());
+        assert!(ctrl.status_banner.contains("ACES"));
+
+        let snap2 = ctrl.build_snapshot();
+        assert_eq!(snap2.preview_tone_map, PreviewToneMap::Aces);
+        let key2 = ctrl.cached_preview_key.clone().expect("re-evaluated key");
+        assert_ne!(key1.extra_hash, key2.extra_hash);
+
+        ctrl.cmd_tx
+            .send(UiCommand::SetPreviewScaleFilter(PreviewScaleFilter::Bicubic))
+            .unwrap();
+        ctrl.cmd_tx
+            .send(UiCommand::SetPreviewToneMap(PreviewToneMap::Reinhard))
+            .unwrap();
+        ctrl.process_ui_commands();
+        let snap3 = ctrl.build_snapshot();
+        assert_eq!(snap3.preview_scale_filter, PreviewScaleFilter::Bicubic);
+        assert_eq!(snap3.preview_tone_map, PreviewToneMap::Reinhard);
+        assert!(snap3.preview_frame.is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -30,3 +30,7 @@ Thumbs.db
 # External reference skills cloned locally (nested git repo / large PDF)
 /.agent/skills/platform-design/
 
+
+# Local temp & UI audit artifacts
+.tmp.driveupload/
+/artifacts/

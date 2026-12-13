@@ -247,6 +247,24 @@ pub enum PreviewScale {
     Quarter,
 }
 
+/// Preview GPU scaling filter mirrored to `nle_render::ScaleFilter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewScaleFilter {
+    #[default]
+    Bilinear,
+    Bicubic,
+    Lanczos,
+}
+
+/// Preview GPU tone mapping mode mirrored to `nle_render::ToneMapMode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PreviewToneMap {
+    #[default]
+    None,
+    Aces,
+    Reinhard,
+}
+
 /// Zero-readback GPU preview texture registered directly with `egui_wgpu::Renderer`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuPreviewTexture {
@@ -287,6 +305,8 @@ pub struct UiSnapshot {
     pub preview_frame: Option<PreviewFrame>,
     pub gpu_preview: Option<GpuPreviewTexture>,
     pub preview_scale: PreviewScale,
+    pub preview_scale_filter: PreviewScaleFilter,
+    pub preview_tone_map: PreviewToneMap,
     pub active_placeholder_overlay: Option<(f32, String, bool)>,
     pub i2v_first_frame_ready: bool,
     pub i2v_last_frame_ready: bool,
@@ -1065,4 +1085,8 @@ pub enum UiCommand {
     },
     /// Switches Program Monitor GPU preview composite scale (`Full` / `1/2` / `1/4`).
     SetPreviewScale(PreviewScale),
+    /// Switches Program Monitor GPU scaling filter (`Bilinear` / `Bicubic` / `Lanczos`).
+    SetPreviewScaleFilter(PreviewScaleFilter),
+    /// Switches Program Monitor GPU tone mapping (`None` / `ACES` / `Reinhard`).
+    SetPreviewToneMap(PreviewToneMap),
 }

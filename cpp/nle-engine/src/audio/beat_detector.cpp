@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <numbers>
 
 namespace nle::audio {
@@ -40,18 +41,25 @@ std::vector<float> downmix_mono(
     const float* interleaved_pcm,
     std::size_t frame_count,
     uint32_t channels) {
-    std::vector<float> mono(frame_count, 0.0f);
     if (!interleaved_pcm || frame_count == 0 || channels == 0) {
-        return mono;
+        return {};
     }
-    const float inv_ch = 1.0f / static_cast<float>(channels);
+    if (frame_count > std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(channels)) {
+        return {};
+    }
+    std::vector<float> mono(frame_count, 0.0f);
+    const double inv_ch = 1.0 / static_cast<double>(channels);
     for (std::size_t i = 0; i < frame_count; ++i) {
-        float sum = 0.0f;
-        const std::size_t base = i * channels;
+        double sum = 0.0;
+        const std::size_t base = i * static_cast<std::size_t>(channels);
         for (uint32_t c = 0; c < channels; ++c) {
-            sum += interleaved_pcm[base + c];
+            const float s = interleaved_pcm[base + c];
+            if (std::isfinite(s)) {
+                sum += static_cast<double>(s);
+            }
         }
-        mono[i] = sum * inv_ch;
+        const double avg = sum * inv_ch;
+        mono[i] = std::isfinite(avg) ? static_cast<float>(avg) : 0.0f;
     }
     return mono;
 }
@@ -64,7 +72,8 @@ BeatDetectResult detect_beats_pcm(
     uint32_t channels,
     uint32_t sample_rate_hz) {
     BeatDetectResult out;
-    if (!interleaved_pcm || frame_count < 1024 || channels == 0 || sample_rate_hz == 0) {
+    if (!interleaved_pcm || frame_count < 1024 || channels == 0 || sample_rate_hz == 0 ||
+        frame_count > std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(channels)) {
         return out;
     }
 
@@ -117,7 +126,7 @@ BeatDetectResult detect_beats_pcm(
     }
 
     const double max_flux = *std::max_element(flux.begin(), flux.end());
-    if (max_flux <= 1e-9) {
+    if (!std::isfinite(max_flux) || max_flux <= 1e-9) {
         return out;
     }
     for (double& v : flux) {
@@ -183,7 +192,9 @@ std::vector<SilenceRange> detect_silences_pcm(
     float min_silence_ms,
     float padding_ms) {
     std::vector<SilenceRange> out;
-    if (!interleaved_pcm || frame_count == 0 || channels == 0 || sample_rate_hz == 0) {
+    if (!interleaved_pcm || frame_count == 0 || channels == 0 || sample_rate_hz == 0 ||
+        !std::isfinite(threshold_db) || !std::isfinite(min_silence_ms) || !std::isfinite(padding_ms) ||
+        frame_count > std::numeric_limits<std::size_t>::max() / static_cast<std::size_t>(channels)) {
         return out;
     }
 

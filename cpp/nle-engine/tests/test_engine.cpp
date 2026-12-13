@@ -201,6 +201,53 @@ void test_lut_3d_cube_and_color_processing() {
     NLE_EXPECT(nle_lut_load_cube_memory(bad_cube.data(), bad_cube.size(), &bad_lut) == NLE_ERR_PARSE);
     NLE_EXPECT(bad_lut == nullptr);
 
+    // Non-finite DOMAIN_MIN, DOMAIN_MAX, and RGB entries must return NLE_ERR_PARSE and leave out_lut == nullptr
+    const std::string nan_min_cube =
+        "LUT_3D_SIZE 2\n"
+        "DOMAIN_MIN nan 0.0 0.0\n"
+        "DOMAIN_MAX 1.0 1.0 1.0\n"
+        "0.0 0.0 0.0\n"
+        "1.0 0.0 0.0\n"
+        "0.0 1.0 0.0\n"
+        "1.0 1.0 0.0\n"
+        "0.0 0.0 1.0\n"
+        "1.0 0.0 1.0\n"
+        "0.0 1.0 1.0\n"
+        "1.0 1.0 1.0\n";
+    NleLutHandle* non_finite_lut = nullptr;
+    NLE_EXPECT(nle_lut_load_cube_memory(nan_min_cube.data(), nan_min_cube.size(), &non_finite_lut) == NLE_ERR_PARSE);
+    NLE_EXPECT(non_finite_lut == nullptr);
+
+    const std::string inf_max_cube =
+        "LUT_3D_SIZE 2\n"
+        "DOMAIN_MIN 0.0 0.0 0.0\n"
+        "DOMAIN_MAX 1.0 inf 1.0\n"
+        "0.0 0.0 0.0\n"
+        "1.0 0.0 0.0\n"
+        "0.0 1.0 0.0\n"
+        "1.0 1.0 0.0\n"
+        "0.0 0.0 1.0\n"
+        "1.0 0.0 1.0\n"
+        "0.0 1.0 1.0\n"
+        "1.0 1.0 1.0\n";
+    NLE_EXPECT(nle_lut_load_cube_memory(inf_max_cube.data(), inf_max_cube.size(), &non_finite_lut) == NLE_ERR_PARSE);
+    NLE_EXPECT(non_finite_lut == nullptr);
+
+    const std::string ninf_rgb_cube =
+        "LUT_3D_SIZE 2\n"
+        "DOMAIN_MIN 0.0 0.0 0.0\n"
+        "DOMAIN_MAX 1.0 1.0 1.0\n"
+        "0.0 -inf 0.0\n"
+        "1.0 0.0 0.0\n"
+        "0.0 1.0 0.0\n"
+        "1.0 1.0 0.0\n"
+        "0.0 0.0 1.0\n"
+        "1.0 0.0 1.0\n"
+        "0.0 1.0 1.0\n"
+        "1.0 1.0 1.0\n";
+    NLE_EXPECT(nle_lut_load_cube_memory(ninf_rgb_cube.data(), ninf_rgb_cube.size(), &non_finite_lut) == NLE_ERR_PARSE);
+    NLE_EXPECT(non_finite_lut == nullptr);
+
     nle_lut_destroy(lut);
 
     // BT.709 NV12 -> RGBA8: Y=16, U=128, V=128 => pure black; Y=235, U=128, V=128 => pure white

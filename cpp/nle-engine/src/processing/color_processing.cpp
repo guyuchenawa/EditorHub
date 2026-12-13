@@ -173,11 +173,13 @@ NleStatus Lut3D::parse_cube(std::string_view cube_text, Lut3D& out_lut) {
             parsed.grid_size_ = sz;
             parsed.table_.reserve(static_cast<size_t>(sz) * sz * sz);
         } else if (token == "DOMAIN_MIN") {
-            if (!(ls >> parsed.domain_min_[0] >> parsed.domain_min_[1] >> parsed.domain_min_[2])) {
+            if (!(ls >> parsed.domain_min_[0] >> parsed.domain_min_[1] >> parsed.domain_min_[2]) ||
+                !std::isfinite(parsed.domain_min_[0]) || !std::isfinite(parsed.domain_min_[1]) || !std::isfinite(parsed.domain_min_[2])) {
                 return NLE_ERR_PARSE;
             }
         } else if (token == "DOMAIN_MAX") {
-            if (!(ls >> parsed.domain_max_[0] >> parsed.domain_max_[1] >> parsed.domain_max_[2])) {
+            if (!(ls >> parsed.domain_max_[0] >> parsed.domain_max_[1] >> parsed.domain_max_[2]) ||
+                !std::isfinite(parsed.domain_max_[0]) || !std::isfinite(parsed.domain_max_[1]) || !std::isfinite(parsed.domain_max_[2])) {
                 return NLE_ERR_PARSE;
             }
         } else if (token == "LUT_1D_SIZE") {
@@ -191,7 +193,7 @@ NleStatus Lut3D::parse_cube(std::string_view cube_text, Lut3D& out_lut) {
             } catch (...) {
                 return NLE_ERR_PARSE;
             }
-            if (!(ls >> g >> b)) {
+            if (!(ls >> g >> b) || !std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
                 return NLE_ERR_PARSE;
             }
             parsed.table_.push_back(RgbFloat{r, g, b});

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
+#include <new>
 #include <vector>
 
 namespace nle::processing {
@@ -59,6 +61,10 @@ NleStatus apply_fx_rgba8(
     if (!rgba || width == 0 || height == 0) {
         return NLE_ERR_INVALID_ARG;
     }
+    if (static_cast<size_t>(width) > (std::numeric_limits<size_t>::max() / 4u) / static_cast<size_t>(height)) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    try {
 
     const size_t total_px = static_cast<size_t>(width) * height;
 
@@ -262,6 +268,9 @@ NleStatus apply_fx_rgba8(
             return NLE_ERR_INVALID_ARG;
     }
     return NLE_OK;
+    } catch (const std::bad_alloc&) {
+        return NLE_ERR_INTERNAL;
+    }
 }
 
 NleStatus apply_transition_rgba8(
@@ -273,6 +282,9 @@ NleStatus apply_transition_rgba8(
     uint32_t width,
     uint32_t height) noexcept {
     if (!from_rgba || !to_rgba || !out_rgba || width == 0 || height == 0) {
+        return NLE_ERR_INVALID_ARG;
+    }
+    if (static_cast<size_t>(width) > (std::numeric_limits<size_t>::max() / 4u) / static_cast<size_t>(height)) {
         return NLE_ERR_INVALID_ARG;
     }
     const float u = std::clamp(t, 0.0f, 1.0f);

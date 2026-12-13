@@ -27,6 +27,7 @@ pub use commands::{
     AiFrameSlot, AppScreen, AudioMeterView, EncoderCodecInfoView, EncoderQueueJobView,
     EncoderQueueSummaryView, GpuInfoView, GpuPreviewTexture, LoudnessMetricsView, MidiDeviceView,
     ModelEntryView, ParamFieldView, ParamKindView, PluginSummaryView, PreviewFrame, PreviewScale,
+    PreviewScaleFilter, PreviewToneMap,
     RasterLayerView, ScriptEffectView, SettingsDiagnosticsView, TimelineTool, UiCommand,
     UiSnapshot, VramPoolView, Vst3EntryView, WorkspacePreset,
 };
@@ -74,6 +75,8 @@ mod tests {
             preview_frame: None,
             gpu_preview: None,
             preview_scale: PreviewScale::Full,
+            preview_scale_filter: PreviewScaleFilter::Bilinear,
+            preview_tone_map: PreviewToneMap::None,
             active_placeholder_overlay: None,
             i2v_first_frame_ready: false,
             i2v_last_frame_ready: false,
