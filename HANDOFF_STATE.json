@@ -1,12 +1,12 @@
 {
     "active_lead":  "antigravity-lead",
-    "status":  "COMPLETED",
-    "current_spec":  "PROGRESS.md",
-    "current_step":  "All 7H milestones complete (8/8 gate PASS)",
+    "status":  "HANDOFF_REQUESTED",
+    "current_spec":  "EH-RENDER-MODERN-001 (P0)",
+    "current_step":  "P0 persistent NV12 decode \u0026 single-submit GPU pass committed (eac6e1f); manual handoff to desktop Antigravity App for full Release build \u0026 4K re-bench",
     "last_checkpoint_branch":  "main",
-    "last_checkpoint_commit":  "db1f863d7f2b03233093dd6a82e787a8ccc99b14",
-    "last_heartbeat_utc":  "2026-12-11T15:23:09Z",
+    "last_checkpoint_commit":  "eac6e1f5cda07ff316265fd07d9393dc4ebd2045",
+    "last_heartbeat_utc":  "2026-12-13T01:39:12Z",
     "lease_timeout_minutes":  10,
-    "handoff_reason":  null,
-    "next_exact_action":  "Ready for user review"
+    "handoff_reason":  "MANUAL_HANDOFF",
+    "next_exact_action":  "In desktop Antigravity App (D:\\editor, branch main): $env:PATH = \"D:\\editor\\.ffmpeg\\bin;$env:PATH\"; cmake --build D:\\editor\\cpp\\nle-engine\\build --config Release; ctest --test-dir D:\\editor\\cpp\\nle-engine\\build --output-on-failure; cargo build --release -p nle-app; cargo run --release --example real_media_bench -p nle-render -- --input D:\\ysjfvpa\\4k59.94fps.mov --frames 120 --warmup 10 --layers 4 --blur"
 }
