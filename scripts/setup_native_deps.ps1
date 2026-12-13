@@ -164,6 +164,13 @@ if (-not $SkipMiniaudio) {
             foreach ($mUrl in $miniaudioUrls) {
                 try {
                     Invoke-CurlDownload -Url $mUrl -OutFile $tmpMiniaudio
+                    if ((Get-Item $tmpMiniaudio).Length -le 100000) {
+                        throw "Downloaded miniaudio.h is smaller than expected minimum size"
+                    }
+                    $headerPreview = Get-Content -Path $tmpMiniaudio -TotalCount 40 -ErrorAction Stop | Out-String
+                    if ($headerPreview -notmatch 'miniaudio') {
+                        throw "Downloaded miniaudio.h failed validation check"
+                    }
                     $downloaded = $true
                     break
                 } catch {
@@ -172,10 +179,6 @@ if (-not $SkipMiniaudio) {
             }
             if (-not $downloaded) {
                 throw "Failed to download miniaudio.h from all candidate URLs"
-            }
-            $headerPreview = Get-Content -Path $tmpMiniaudio -TotalCount 40 -ErrorAction Stop | Out-String
-            if ($headerPreview -notmatch 'miniaudio') {
-                throw "Downloaded miniaudio.h failed validation check"
             }
             Move-Item -Path $tmpMiniaudio -Destination $MiniaudioHeader -Force
             Write-Info "miniaudio.h installed at $MiniaudioHeader ($((Get-Item $MiniaudioHeader).Length) bytes)"
@@ -227,8 +230,8 @@ if (-not $SkipThirdPartyHeaders) {
             MinBytes = 20000
             MatchPattern = 'pocketfft'
             Urls = @(
-                'https://gitlab.mpcdf.mpg.de/mtr/pocketfft/-/raw/cpp/pocketfft_hdronly.h',
-                'https://raw.githubusercontent.com/mreineck/pocketfft/cpp/pocketfft_hdronly.h'
+                'https://raw.githubusercontent.com/mreineck/pocketfft/cpp/pocketfft_hdronly.h',
+                'https://gitlab.mpcdf.mpg.de/mtr/pocketfft/-/raw/cpp/pocketfft_hdronly.h'
             )
         },
         @{
@@ -275,6 +278,13 @@ if (-not $SkipThirdPartyHeaders) {
                 foreach ($u in $spec.Urls) {
                     try {
                         Invoke-CurlDownload -Url $u -OutFile $tmpFile
+                        if ((Get-Item $tmpFile).Length -lt $spec.MinBytes) {
+                            throw "Downloaded $($spec.Name) is smaller than $($spec.MinBytes) bytes"
+                        }
+                        $preview = Get-Content -Path $tmpFile -TotalCount 120 -ErrorAction Stop | Out-String
+                        if ($preview -notmatch $spec.MatchPattern) {
+                            throw "Downloaded $($spec.Name) failed validation check"
+                        }
                         $downloaded = $true
                         break
                     } catch {
@@ -283,10 +293,6 @@ if (-not $SkipThirdPartyHeaders) {
                 }
                 if (-not $downloaded) {
                     throw "Failed to download $($spec.Name) from all candidate URLs"
-                }
-                $preview = Get-Content -Path $tmpFile -TotalCount 120 -ErrorAction Stop | Out-String
-                if ($preview -notmatch $spec.MatchPattern) {
-                    throw "Downloaded $($spec.Name) failed validation check"
                 }
                 Move-Item -Path $tmpFile -Destination $dstPath -Force
                 Write-Info "$($spec.Name) installed at $dstPath ($((Get-Item $dstPath).Length) bytes)"
